@@ -146,11 +146,7 @@ ORB 코너를 장기 KLT로 억지 추적하거나, KLT 코너로 재방문 매�
 
 ### M7. 자체 커널 치환 (Ceres → `float32` / Arena) & DSP 프로파일링
 - **작업:** 검증 완료된 Ceres Local BA / pose-only를 `float32` + arena allocator 기반 자체 커널(`1/d` 스칼라 `1×1` Schur, `vio_test` core 자산 활용)로 치환하고 Ceres `double` 해와 정밀도 대조. phase별 연산 수·arena 메모리 피크 리포트, 활성 서브맵 상한 튜닝, 착탈식 Sparse Stereo 옵션 검증.
-- **완료 조건:** Ceres 기준선 대비 정확도 동등성 확인, EuRoC kidnapped / 인위적 암전(0.5 s / 3 s) 시나리오에서 침묵 실패(silent failure) 0, 복구 성공률 검증.
-
-### M7. 임베디드 / DSP 정량 프로파일링 & 착탈식 확장
-- **작업:** core hot path `float32` 전면 검증(double 대비 정밀도 차이 기록), arena 메모리 피크·phase별 연산 수 리포트 작성, 활성 서브맵 상한 튜닝, 착탈식 Sparse Stereo 옵션 검증.
-- **완료 조건:** 목표 DSP SRAM/사이클 예산 대비 여유율 및 병목 커널 목록 확정.
+- **완료 조건:** Ceres 기준선 대비 정확도 동등성 확인, 목표 DSP SRAM/사이클 예산 대비 여유율 및 병목 커널 목록 확정.
 
 ---
 
@@ -158,4 +154,4 @@ ORB 코너를 장기 KLT로 억지 추적하거나, KLT 코너로 재방문 매�
 
 - 각 마일스톤 결과는 `reports/M<n>.md`에 **목표 · 변경 내용 · 커밋/설정 · 정량 표(기준선 대비) · 실패 사례 및 원인 · 채택/기각 판정** 순으로 기록한다.
 - 마일스톤 진행 중 파생된 작업과 ablation 백로그는 `TODO.md`에서 관리한다.
-- 핵심 설계 판단과 실패 원인 분석은 `considerations.md`에 누적 정리한다.
+- **`considerations.md` (읽기 전용 참조):** 핵심 설계 판단, 리뷰 의견, 실패 원인 분석은 별도 관리 주체가 `considerations.md`에 작성·갱신한다. **개발/구현 측에서는 `considerations.md`를 수정하지 말고 읽기 전용으로만 참조한다.**
