@@ -1,0 +1,102 @@
+# TODO
+
+`dev_plan.md` 마일스톤 진행 중에 생긴 할 일과 ablation 백로그. 끝난 항목은 `[x]`로 표시하고 결과 위치(`reports/M<n>.md`, `results/...`)를 적는다.
+
+- 설계 판단·리뷰·실패 원인 분석은 `considerations.md`(별도 관리 주체, 차후 작성 예정)에 있다. 개발 측은 읽기만 한다. `vio_test`의 문서(`considerations.md` 포함)와 결과는 참고 자료일 뿐 구속력은 없다. 근거가 있으면 다르게 판단해도 된다.
+- `vio_test`는 `/home/wooddoll/Workspace/vio_test`를 말한다.
+
+## 시작 전 결정·확인 (2026-12-05)
+
+- [x] `vio_test` 자산 재사용 방식: **필요할 때 소스 복사**(복사 시 출처 파일·커밋 hash 기록, 2026-12-05 결정). 후보: `core/`(`imu`, `ransac2pt`, `hamming`, `pose_only`, `triangulate`, `arena`, `opcount`), `pipeline/posegraph.cpp`, `pipeline/dataset.cpp`
+- [ ] 평가 도구 재사용 범위: `tools/eval_rpe.py`, `eval_segments.py`, `covis_check.py`, `loop_check.py`, `scripts/prepare_euroc.sh`, `lib_seq.sh`
+- [ ] 의존성 버전 고정: OpenCV, Eigen, Ceres (라이선스 BSD/MPL2/Apache 확인 후 `reports/M0.md`에 기록)
+- [ ] 기준선 수치 출처 고정: `vio_test` E8 커밋 hash(`7c6288e` 기준)와 결과 CSV 경로, ORB-SLAM3 stereo 최종·인과적 궤적(`vio_ws`, 저장소 밖)
+
+## M0. 프로젝트 골격 · 기준선 · 평가 하네스
+
+- [ ] CMake 골격: `core/`(DSP 이식 대상), `slam/`(1단계 Ceres 구현), `tools/`, `scripts/`, `tests/`
+- [ ] 결정적 오프라인 실행기 (단일 스레드, 고정 시드, 프레임 드롭·시작 오프셋 섭동 옵션)
+- [ ] 데이터 로더: EuRoC(`gt_openvins.csv`), OpenLORIS (시간 동기·td 확인 포함)
+- [ ] 출력 규약: 인과적 `odom` 궤적, 최종 KF 궤적, `map → odom` 변환, phase별 시간·문제 크기 CSV, commit hash·설정 헤더
+- [ ] 평가 스크립트: ATE(SE3/Sim3), RPE 1/5/10 m(이동·회전), 재방문 p50/p90, 리셋 수 요약표
+- [ ] 섭동 반복 세트 정의 (시작 오프셋 + 5% 프레임 드롭, 시퀀스당 반복 수)
+- [ ] 기준선 표: E8 VIO, E8 VIO + 4-DoF PG(yaw 게이트 2°), ORB-SLAM3 stereo (최종/인과적)
+- [ ] 완료 조건: 단일 스크립트로 EuRoC 11개 평가표 + 리셋·시간 요약
+
+## M1. 순수 시각 ORB-SLAM MVP (IMU 없음)
+
+- [ ] `Map` / `Keyframe` / `MapPoint` 자료구조 (점당 descriptor `K ≤ 4` + 관측 방향 `n_k` + 거리 범위)
+- [ ] 다중 descriptor 추가 규칙 (관측 각도 `> 25–30°` 또는 해밍 `> 35`), 시선 근접 1~2개 비교, 점 간 ratio test
+- [ ] 공시 그래프 (가중치 = 공유 MapPoint 수), 1·2차 이웃 조회
+- [ ] `SearchLocalPoints`: 투영 + 시야각·거리 필터 + 좁은 반경 매칭
+- [ ] 공시 삼각측량: 에피폴라·시차·재투영 검사, 최소 깊이·시차 하한, 다중 뷰 일관성
+  - [ ] 참고: 잔여 검출점 장거리(`n-2..n-5`) 억지 매칭은 E8에서 스케일 수축을 일으켰다 (`vio_test/considerations.md` 1절)
+  - [ ] 진단: 생성 점 깊이 분포와 GT 대비 `Z_est / Z_true` 덤프 (근거리 오매칭 유입률)
+- [ ] Ceres 6-DoF 공시 Local BA: 자유 KF + 고정 고리 전체 관측, Huber, 2-pass 3 px drop, BA 후 `R` 정규직교화
+  - [ ] 점 파라미터화 옵션: `1/d`(자유 KF host) / XYZ — 같은 바이너리 플래그
+- [ ] MapPoint Culling (3 KF 내 관측 `< 3`, `found/visible < 0.25`), KF Culling (90% 중복)
+- [ ] 판정: `1/d` vs XYZ (RPE `±3%`, ATE·재방문 악화 없음, dev_plan M1)
+
+## M2. 비키프레임 KLT 브리지 & 3종 특징점
+
+- [ ] KLT 전용점(GFTT, 빈 셀 보충) / ORB 전용점 / 공용점 분리 및 수명 관리
+- [ ] 공용점 연결: KF ORB와 인접 KLT 트랙 매칭, 해당 KF 관측은 KLT 좌표 1개만 등록
+- [ ] 자이로 예측 + 단기 KLT (FB 0.5 px), Ceres pose-only (Huber + 2-pass)
+- [ ] KF 생성 판정: 유효 3D 점 하한, 시차, 시간 간격
+- [ ] Local BA 관측 가중치 차등: `σ_klt ≈ 0.5 px`, `σ_orb ≈ 1.0·s^octave`
+- [ ] ablation: `octave 0` 서브픽셀 보정, KLT 점 수(150/300), 가중치 차등 on/off
+- [ ] 비용 비교: 프레임당 프론트엔드 시간 (M1 매 프레임 ORB 대비)
+
+## M3. IMU 통합 & 2단계 초기화
+
+- [ ] IMU preintegration 연결 (`vio_test` core), 공시 Local BA에 IMU 잔차·속도·공유 bias
+- [ ] 2단계 초기화: 시각 초기 지도 → 중력/스케일/bias 정렬 (전환 조건: dev_plan 2.5절)
+  - [ ] 전환 조건 튜닝: KF 수, 성숙점 수, 시차 20 px, 가속도 여기 0.25 m/s², 정렬 잔차
+  - [ ] 시각 초기 구간 KF 간 거리 비율(GT Sim3) 0.95~1.05 감시
+- [ ] 정지 ZUPT: IMU 분산 + 광류 임계로 KF 생성 차단
+- [ ] 섭동 세트 리셋 검사 (E8 기준 2/110 이하)
+- [ ] 확인: 고정 KF가 없는 관성 Local BA에서 KF 간 IMU 사전적분 보관 비용 (E8 "다음 후보 (1)")
+
+## M4. MIH 루프 클로저 & 4-DoF Pose Graph
+
+- [ ] MIH 통합 (16-bit × 16조각, stop-bucket), 다중 descriptor 색인
+- [ ] 2차 검증: 2-point 4-DoF PnP + 2회 연속 일치 + yaw 일관성 게이트 2°
+- [ ] 4-DoF Pose Graph (yaw σ 3°, 순차 yaw σ 0.1°/m, Huber 3σ), `map → odom` 분리 출력
+- [ ] GT 오수락 검사 (위치 `> 0.3 m` 또는 yaw `> 5°`), 출처별(투영 / 자세 예측 없는 검색) 분리 집계
+  - [ ] 0% 목표용 추가 게이트 후보: 최소 지지 inlier 수 하한, 지지점 공간 분산 (E8 잔여 오수락 1.2%, 지지점 2~4개 사례)
+- [ ] 비용: 시도당 검색 시간 p50/max (E8 MIH 4~7 ms, 최대 67 ms 기준)
+
+## M5. 장기 주행 & 다중 세션
+
+- [ ] 이어 붙인 시퀀스 실행기: `MH_01→05`, `V1_01→03`, `V2_01→03`
+- [ ] 지도 직렬화 (pose, multi-desc MapPoint, 공시 링크; 이미지 제외) 및 재세션 재위치
+- [ ] OpenLORIS 평가 (평면, 정지, 제자리 회전, 다중 세션)
+- [ ] MapPoint Aging (반복 투영·연속 매칭 실패 점 삭제)
+- [ ] 휠 오도메트리 약결합 (옵션, Huber 게이트)
+- [ ] 메모리·KF당 시간 O(1) 확인 (활성 서브맵 상한 `MAX_LOCAL_KF`, `MAX_FIXED_KF`, `MAX_ACTIVE_PTS`)
+
+## M6. 추적 실패 복구
+
+- [ ] Health Gate (BA cost, 속도/위치 점프, bias 상한) — 신호 추가 시 오탐 검사 재실행
+- [ ] IMU-only coast-through 0.5 s 상한, 출력에 상태 플래그·공분산
+- [ ] 재위치 우선 복구 (MIH + 2-point PnP, 자세 고정 재초기화; `up_c`는 원시 IMU에서)
+- [ ] 게이트된 안전 재초기화
+- [ ] 시나리오: kidnapped, 암전 0.5 s / 3 s
+
+## M7. 자체 커널 치환 & DSP 프로파일링
+
+- [ ] Local BA / pose-only를 `float32` + arena + `1×1` Schur로 치환, Ceres `double` 해와 대조
+- [ ] phase별 연산 수·arena 피크 리포트 (`vio_test` `opcount` 재사용)
+- [ ] 활성 서브맵 상한 튜닝, 병목 커널 목록
+- [ ] 착탈식 Sparse Stereo 옵션 검증
+
+## ablation 백로그 (마일스톤 밖)
+
+- [ ] MIH 조각 비트 수 12 / 14 / 16 (메모리 vs recall)
+- [ ] descriptor 수 `K` = 1 / 2 / 4 (재방문 recall, 오매칭, 메모리)
+- [ ] 고정 고리 크기 (`kf_fixed` 8 / 15 / 20)
+- [ ] 영상 밝기 전처리 (CLAHE 등, `vio_test/reports/X_clahe.md` 결과 참조)
+
+## 정리/결정 대기
+
+- [ ] `vio_test` 미해결 항목 중 이식 시 재확인할 것: core `ba_marginalize` `vision_pivot` 기본값(M7에서 marginalization을 쓰지 않으면 해당 없음), BA 후 `R` 정규직교성 누적

@@ -25,7 +25,8 @@
 - **2단계 구현 전략 (Baseline-First):**
   - **1단계 (알고리즘 검증, M0~M5):** 이 저장소는 추후 DSP 이식 전 **알고리즘 구조 자체의 타당성을 빠르게 검증하는 베이스라인**이다. OpenCV, Eigen, **Ceres Solver**(Local BA / Pose Graph / Pose-only) 등 허용적 라이선스(BSD/Apache/MIT) 라이브러리를 적극 사용해 구현 속도와 디버깅 편의성을 최우선으로 둔다.
   - **2단계 (DSP 커널 치환, M7):** 알고리즘 구조와 정확도가 검증된 뒤, Ceres/Eigen 기반 hot path를 `float32` + arena allocator 기반 자체 커널(`1×1` Schur, `vio_test` core 자산 재사용)로 순차 치환하고 정밀도·연산량·메모리를 검증한다.
-- 기존에 직접 작성한 모듈(`vio_test`의 IMU preintegration, 중력 정렬 2-point PnP, MIH 루프 검색, 4-DoF Pose Graph 등)은 그대로 재사용·개선한다.
+- 기존에 직접 작성한 모듈(`vio_test`의 IMU preintegration, 중력 정렬 2-point PnP, MIH 루프 검색, 4-DoF Pose Graph 등)은 **필요할 때 소스를 복사**해 재사용·개선한다(복사 시 출처 파일과 `vio_test` 커밋 hash를 기록).
+- `vio_test`의 문서(`considerations.md` 포함)와 실험 결과는 **참고 자료**다. 이 문서의 수치·판단은 출발점으로 쓰되, light_slam에서 근거가 생기면 다르게 판단해도 된다.
 
 ### 1.2 DSP 이식 대비 설계 규약 (M0~M5는 구조 호환 유지, M7에서 커널 치환)
 | 항목 | 1단계 (M0~M5, 검증) | 2단계 (M7, DSP 이식 대비) |
@@ -100,12 +101,20 @@ ORB 코너를 장기 KLT로 억지 추적하거나, KLT 코너로 재방문 매�
 - **2단계 초기화:** 단안 IMU 동시 초기화의 불안정성(특히 평면·저가속 주행)을 피하기 위해:
   1. 시각(또는 휠 스케일) 기반으로 초기 10~15 KF 지도를 안정적으로 구축.
   2. 충분한 회전·가속이 누적되면 중력 방향, 초기 스케일, 자이로/가속도 바이어스를 정렬해 관성 Local BA로 전환.
-- **착탈식 다중 색인 해싱(MIH) 루프 클로저 & 전역 일관성 (`odom` vs `map`)
+- **시각 초기 구간 스케일 감시 (E8 시각 전용 지도 스케일 표류 교훈):** 시각 전용 구간은 짧게 유지하고, 오프라인 평가에서 GT Sim3 정렬 기준 **인접 KF 간 거리 비율 0.95~1.05**를 벗어나면 초기화 품질 실패로 기록한다(E8 `0.67×` 수축 재발 감지용).
+- **관성 전환 조건 (초기값, M3에서 튜닝):** 다음을 모두 만족할 때 전환하고, 하나라도 미달이면 시각 구간을 연장한다(최대 KF 수 초과 시 게이트된 재초기화).
+  - 초기 지도 KF 수 `≥ 10`, 3뷰 이상 관측된 성숙 `MapPoint` `≥ 25`(`vio_test` `vi_init`의 `min_points`, `min_obs` 기준 재사용).
+  - window 회전 보상 시차 중앙값 `≥ 20 px`(`vio_test` `min_parallax_px`).
+  - 가속도 여기: 중력 제거 가속도 노름의 표준편차 `≥ 0.25 m/s²`(평면·저가속 로봇청소기에서 미달 시 휠 스케일 사용).
+  - 정렬 후 잔차 검사: 중력 크기 오차 `< 2%`, 스케일 추정의 반복 간 변화 `< 2%`.
+
+### 2.6 착탈식 다중 색인 해싱(MIH) 루프 클로저 & 전역 일관성 (`odom` vs `map`)
 - **1차 후보 검색 — 다중 색인 해싱(MIH, `vio_test` 재사용):**
   - GPL 어휘 파일과 사전 학습이 필요한 BoW 대신, 256-bit ORB descriptor를 **16-bit 조각 16개**로 나눠 각 테이블에 색인하고 조각이 하나라도 일치하는 지도점만 꺼내 해밍 거리를 계산한다.
   - 단일 쌍(해밍 $\le 40$) recall ~72%지만 KF당 수백 개 점 투표에서는 손실이 거의 없으며, 점당 다중 descriptor(3~4개)도 그대로 색인에 추가할 수 있다.
   - 흔한 패턴 버킷에 점이 몰리는 최악 지연을 막기 위해 **버킷당 최대 조회 수 상한(stop-bucket)**을 두고, 추후 DSP 메모리 제약에 따라 조각 비트 수(예: 12~14 bit)를 조절할 수 있게 설계한다.
-- **2차 기하 검증:** 투표 상위 후보 KF 이웃의 `MapPoint`와 다중 descriptor 매칭 → **중력 정렬 2-point 4-DoF PnP** + **2회 연속 일치 게이트**.
+- **2차 기하 검증:** 투표 상위 후보 KF 이웃의 `MapPoint`와 다중 descriptor 매칭 → **중력 정렬 2-point 4-DoF PnP** + **2회 연속 일치 게이트** + **yaw 일관성 게이트**(측정 상대 yaw와 현재 pose graph 추정의 차이 `> 2°`이면 기각; `vio_test` E8에서 오수락 3.0% → 1.2%, 지표 손실 노이즈 수준).
+  - 남은 오수락(E8 1.2%, host KF 지지점 2~4개인 경우 포함)을 0으로 내리기 위해 **최소 지지 inlier 수 하한**과 지지점의 공간 분산 검사를 추가 후보로 둔다(M4에서 GT 검사로 판정).
 - **4-DoF Pose Graph:** VIO/Local BA의 인접 KF 상대 운동 엣지 + PnP 루프 엣지(yaw $\sigma = 3^\circ$, 순차 yaw $\sigma = 0.1^\circ/\text{m}$, Huber $3\sigma$)로 전역 정합(초기 버전은 Ceres 또는 기존 `vio_test` PCG 솔버 사용).
 - **좌표계 분리:** 실시간 제어용 연속 궤적(`odom`)은 점프 없이 유지하고, 루프/재위치 보정량은 `map → odom` 4-DoF 변환으로 분리 출력한다.
 - **비활성 KF 압축:** 활성 서브맵 밖의 과거 KF는 원본 이미지를 즉시 폐기하고 `(pose, multi-desc MapPoint, 공시 링크)`만 보관한다.
@@ -123,6 +132,7 @@ ORB 코너를 장기 KLT로 억지 추적하거나, KLT 코너로 재방문 매�
 ### M1. 순수 시각 ORB-SLAM MVP (IMU 없음, Ceres 기반)
 - **작업:** `Map` / `Keyframe` / `MapPoint`(점당 다중 descriptor $K \le 4$ + 관측 방향), 공시 그래프, `SearchLocalPoints`, 공시 삼각측량, MapPoint/KF Culling, **Ceres 6-DoF 공시 Local BA**(`1/d` 자유 KF host vs XYZ 대조, 고정 고리 전체 관측 포함, 2-pass 3 px outlier drop).
 - **완료 조건:** EuRoC 11개에서 IMU 없이도 스케일 수축·발산 없이 동작하고, `1/d`(자유 KF host)가 XYZ와 동등한 정확도·재방문 일관성을 보임을 확인.
+  - **`1/d` vs XYZ 동등성 판정 (초기값):** 같은 바이너리·섭동 반복 세트 기준으로 국소 RPE 1 / 5 / 10 m(이동·회전) 차이 **`±3%` 이내**, ATE·재방문 p50/p90 **악화 없음**(`+3%` 이내). E8에서 재host가 ATE −15% 대신 RPE +4~6%로 기각된 전례가 있으므로, ATE 개선만으로 RPE 악화를 상쇄하지 않는다.
 
 ### M2. 비키프레임 KLT 브리지 & 3종 특징점 통합
 - **작업:** KLT 전용점(GFTT) + ORB 전용점 + 공용점 분리, 비키프레임 단기 KLT(FB 0.5 px) + Ceres pose-only, 통합 공시 Local BA(종류·옥타브 가중치 차등), 선택적 `octave 0` 서브픽셀 보정 ablation.
@@ -130,10 +140,10 @@ ORB 코너를 장기 KLT로 억지 추적하거나, KLT 코너로 재방문 매�
 
 ### M3. 관성(IMU) 통합 & 2단계 초기화
 - **작업:** IMU preintegration(`vio_test` core 재사용), Ceres 공시 Local BA에 IMU 잔차·속도·공유 bias 통합, 2단계 초기화(시각 초기 지도 → 중력/스케일/바이어스 정렬), 정지 ZUPT KF 차단, BA 후 `R` 정규직교화.
-- **완료 조건:** EuRoC 11개 + 섭동 반복 세트에서 리셋 0(또는 E8 VIO 이하), **E8 VIO 대비 ATE/재방문 개선 + 국소 RPE 동등**.
+- **완료 조건:** EuRoC 11개 + 섭동 반복 세트에서 리셋 0(또는 E8 VIO 이하), **E8 VIO 대비 ATE/재방문 개선 + 국소 RPE 동등**, 시각 초기 구간 KF 간 거리 비율 0.95~1.05 유지(2.5절 전환 조건 기준).
 
 ### M4. 다중 색인 해싱(MIH) 루프 클로저 & 4-DoF Pose Graph
-- **작업:** `vio_test`의 MIH(16-bit × 16조각, stop-bucket 적용) 루프 후보 검색 통합 + 점당 다중 descriptor 색인 연동, 2-point PnP + 2회 연속 일치 + 4-DoF Pose Graph 통합, **GT 상대 자세 기반 오수락률 검사**.
+- **작업:** `vio_test`의 MIH(16-bit × 16조각, stop-bucket 적용) 루프 후보 검색 통합 + 점당 다중 descriptor 색인 연동, 2-point PnP + 2회 연속 일치 + yaw 일관성 게이트(2°) + 4-DoF Pose Graph 통합, **GT 상대 자세 기반 오수락률 검사**(`vio_test` `tools/loop_check.py` 기준: 위치 오차 `> 0.3 m` 또는 yaw 오차 `> 5°`를 오수락으로 집계).
 - **완료 조건:** 루프 검색 실시간 비용 확보, GT 오수락 0%, 최종 궤적 재방문 오차 ORB-SLAM3 stereo 최종 궤적과 동등 수준, 국소 RPE 악화 없음.
 
 ### M5. 실내 로봇 장기 주행 & 다중 세션 (OpenLORIS · 이어 붙인 시퀀스)
@@ -154,4 +164,5 @@ ORB 코너를 장기 KLT로 억지 추적하거나, KLT 코너로 재방문 매�
 
 - 각 마일스톤 결과는 `reports/M<n>.md`에 **목표 · 변경 내용 · 커밋/설정 · 정량 표(기준선 대비) · 실패 사례 및 원인 · 채택/기각 판정** 순으로 기록한다.
 - 마일스톤 진행 중 파생된 작업과 ablation 백로그는 `TODO.md`에서 관리한다.
-- **`considerations.md` (읽기 전용 참조):** 핵심 설계 판단, 리뷰 의견, 실패 원인 분석은 별도 관리 주체가 `considerations.md`에 작성·갱신한다. **개발/구현 측에서는 `considerations.md`를 수정하지 말고 읽기 전용으로만 참조한다.**
+- **`considerations.md` (읽기 전용 참조):** 핵심 설계 판단, 리뷰 의견, 실패 원인 분석은 별도 관리 주체가 이 저장소의 `considerations.md`에 작성·갱신한다(차후 작성 예정). **개발/구현 측에서는 `considerations.md`를 생성·수정하지 말고 읽기 전용으로만 참조한다.**
+  - `vio_test/considerations.md`(E8 M6 스케일 수축·교체 구조 기각 원인 분석)는 참고만 하며 구속력은 없다.
