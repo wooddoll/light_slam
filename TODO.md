@@ -7,21 +7,22 @@
 
 ## 시작 전 결정·확인 (2026-12-05)
 
-- [x] `vio_test` 자산 재사용 방식: **필요할 때 소스 복사**(복사 시 출처 파일·커밋 hash 기록, 2026-12-05 결정). 후보: `core/`(`imu`, `ransac2pt`, `hamming`, `pose_only`, `triangulate`, `arena`, `opcount`), `pipeline/posegraph.cpp`, `pipeline/dataset.cpp`
-- [ ] 평가 도구 재사용 범위: `tools/eval_rpe.py`, `eval_segments.py`, `covis_check.py`, `loop_check.py`, `scripts/prepare_euroc.sh`, `lib_seq.sh`
-- [ ] 의존성 버전 고정: OpenCV, Eigen, Ceres (라이선스 BSD/MPL2/Apache 확인 후 `reports/M0.md`에 기록)
-- [ ] 기준선 수치 출처 고정: `vio_test` E8 커밋 hash(`7c6288e` 기준)와 결과 CSV 경로, ORB-SLAM3 stereo 최종·인과적 궤적(`vio_ws`, 저장소 밖)
+- [x] `vio_test` 자산 재사용 방식: **필요할 때 소스 복사**(복사 시 출처 파일·커밋 hash 기록, 2026-12-05 결정). 후보: `core/`(`imu`, `ransac2pt`, `hamming`, `pose_only`, `triangulate`, `arena`, `opcount`), `pipeline/posegraph.cpp`
+- [x] 평가 도구: `tools/eval_rpe.py` → `tools/eval.py`로 복사·수정 (reports/M0.md 3절). `loop_check.py`, `covis_check.py`는 M4/M1에서 필요 시 복사
+- [x] 의존성: Eigen 3.4, OpenCV 4.5.4, Ceres 2.2.0 (`vio-ros2:humble` 이미지, reports/M0.md)
+- [x] 기준선 고정: `vio_test` `7c6288e` E8 runs → `scripts/import_baselines.sh`, 표 `results/M0/baseline_table.md`
 
-## M0. 프로젝트 골격 · 기준선 · 평가 하네스
+## M0. 프로젝트 골격 · 기준선 · 평가 하네스 ✅ (reports/M0.md)
 
-- [ ] CMake 골격: `core/`(DSP 이식 대상), `slam/`(1단계 Ceres 구현), `tools/`, `scripts/`, `tests/`
-- [ ] 결정적 오프라인 실행기 (단일 스레드, 고정 시드, 프레임 드롭·시작 오프셋 섭동 옵션)
-- [ ] 데이터 로더: EuRoC(`gt_openvins.csv`), OpenLORIS (시간 동기·td 확인 포함)
-- [ ] 출력 규약: 인과적 `odom` 궤적, 최종 KF 궤적, `map → odom` 변환, phase별 시간·문제 크기 CSV, commit hash·설정 헤더
-- [ ] 평가 스크립트: ATE(SE3/Sim3), RPE 1/5/10 m(이동·회전), 재방문 p50/p90, 리셋 수 요약표
-- [ ] 섭동 반복 세트 정의 (시작 오프셋 + 5% 프레임 드롭, 시퀀스당 반복 수)
-- [ ] 기준선 표: E8 VIO, E8 VIO + 4-DoF PG(yaw 게이트 2°), ORB-SLAM3 stereo (최종/인과적)
-- [ ] 완료 조건: 단일 스크립트로 EuRoC 11개 평가표 + 리셋·시간 요약
+- [x] CMake 골격 (`slam/`, `apps/`, `tests/`, `tools/`, `scripts/`, `docker/`)
+- [x] 결정적 오프라인 실행기 `run_seq` (단일 스레드, 섭동 옵션), 결정성 바이트 일치 확인
+- [x] 로더: EuRoC(`gt_openvins.csv`), OpenLORIS(`calib.yaml`, `gt_imu.csv`)
+- [x] 출력 규약: `traj.txt`, `kf_traj.txt`, `map_odom.txt`, `events.log`, `timing.csv`, `run.txt`
+- [x] 평가: ATE, RPE 1/5/10 m, 재방문, 리셋, coverage, 시간 (`tools/eval.py`, `summarize.py`, `check_m0.py`)
+- [x] 섭동 세트: 오프셋 0~4 s × 시드 1,2 × 드롭 5% (110회)
+- [x] 기준선 표: E8 VIO / E8 PG(인과적·최종) / ORB-SLAM3 stereo(인과적·최종·루프 끔)
+- [ ] OpenLORIS 시간 동기(카메라-IMU td, GT 지연) 확인 — M3 IMU 통합 전에
+- [ ] 이어 붙인 시퀀스 실행기 — M5에서
 
 ## M1. 순수 시각 ORB-SLAM MVP (IMU 없음)
 

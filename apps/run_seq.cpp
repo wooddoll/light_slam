@@ -1,0 +1,142 @@
+// Deterministic offline runner (dev_plan M0).
+//
+//   run_seq --seq <dir> --out <run dir> [--config FILE] [--set key=value ...]
+//           [--start-offset S] [--drop-seed K --drop-prob P] [--gap T,D] [--commit HASH]
+//
+// Single thread, no wall-clock dependence: the same inputs give the same outputs.
+// Modes (run.mode):
+//   gt    writes the GT body pose for every frame (and every 10th frame as a keyframe). Checks
+//         input, timing and output formats against tools/eval.py: errors must be zero, and with
+//         gt.scale != 1 the translation RPE must equal |scale - 1|.
+//   slam  the SLAM system (M1 onwards; not implemented yet)
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include <opencv2/core.hpp>
+#include <opencv2/imgcodecs.hpp>
+
+#include "config.h"
+#include "dataset.h"
+#include "output.h"
+
+using namespace ls;
+
+namespace {
+void declare_options(Config *c)
+{
+    c->declare("run.mode", "gt", "gt | slam");
+    c->declare("run.max_frames", "0", "stop after this many frames (0: all)");
+    c->declare("run.load_images", "1", "decode every image (gt mode: measures I/O cost)");
+    c->declare("run.cv_threads", "1", "OpenCV threads (1 keeps runs deterministic)");
+    c->declare("gt.scale", "1.0", "gt mode: scale positions about the first pose (eval self-check)");
+    c->declare("gt.kf_every", "10", "gt mode: write every n-th frame to kf_traj.txt");
+}
+
+int usage(const Config &c)
+{
+    std::fprintf(stderr,
+                 "usage: run_seq --seq DIR --out DIR [--config FILE] [--set key=value ...]\n"
+                 "               [--start-offset S] [--drop-seed K --drop-prob P] [--gap T,D] [--commit HASH]\n"
+                 "options:\n%s",
+                 c.usage().c_str());
+    return 2;
+}
+}  // namespace
+
+int main(int argc, char **argv)
+{
+    Config cfg;
+    declare_options(&cfg);
+    std::string seq_dir, out_dir, commit = "unknown", err;
+    Perturb pt;
+    std::ostringstream cmdline;
+    for (int i = 0; i < argc; i++) cmdline << (i ? " " : "") << argv[i];
+    for (int i = 1; i < argc; i++) {
+        const std::string k = argv[i];
+        if (i + 1 >= argc) return usage(cfg);
+        const char *v = argv[++i];
+        if (k == "--seq") seq_dir = v;
+        else if (k == "--out") out_dir = v;
+        else if (k == "--commit") commit = v;
+        else if (k == "--config") {
+            if (!cfg.load_file(v, &err)) return std::fprintf(stderr, "%s\n", err.c_str()), 2;
+        } else if (k == "--set") {
+            if (!cfg.set(v, &err)) return std::fprintf(stderr, "%s\n", err.c_str()), 2;
+        } else if (k == "--start-offset") pt.start_offset = std::atof(v);
+        else if (k == "--drop-seed") pt.drop_seed = (unsigned)std::atoi(v);
+        else if (k == "--drop-prob") pt.drop_prob = std::atof(v);
+        else if (k == "--gap") {
+            if (std::sscanf(v, "%lf,%lf", &pt.gap_t, &pt.gap_d) != 2) return usage(cfg);
+        } else return usage(cfg);
+    }
+    if (seq_dir.empty() || out_dir.empty()) return usage(cfg);
+    if (!cfg.check_unknown(&err)) return std::fprintf(stderr, "%s\n", err.c_str()), 2;
+    const std::string mode = cfg.str("run.mode");
+    if (mode != "gt") {
+        std::fprintf(stderr, "run.mode=%s: not implemented yet (M1)\n", mode.c_str());
+        return 2;
+    }
+    cv::setNumThreads(cfg.integer("run.cv_threads"));
+
+    Sequence seq;
+    if (!seq.open(seq_dir, pt, &err)) return std::fprintf(stderr, "%s\n", err.c_str()), 1;
+    Output out;
+    if (!out.open(out_dir, &err)) return std::fprintf(stderr, "%s\n", err.c_str()), 1;
+    {
+        std::ostringstream o;
+        const Camera &c = seq.cam0();
+        o << "commit = " << commit << "\n"
+          << "cmdline = " << cmdline.str() << "\n"
+          << "sequence = " << seq.name() << " (" << seq.kind() << ", " << seq.n_frames() << " frames, imu " << seq.imu_rate()
+          << " Hz, cam0 " << c.width << "x" << c.height << " f " << c.fx << " " << c.fy << (c.model == CamModel::KB4 ? " kb4" : " radtan")
+          << (seq.has_cam1() ? ", cam1" : "") << ", gt " << seq.gt().size() << ")\n"
+          << "perturb = offset " << pt.start_offset << " drop " << pt.drop_seed << "/" << pt.drop_prob << " gap " << pt.gap_t << ","
+          << pt.gap_d << "\n"
+          << "[config]\n"
+          << cfg.dump();
+        out.write_run_info(o.str());
+    }
+    out.declare_columns({"io_ms", "total_ms", "n_imu"});
+
+    const int max_frames = cfg.integer("run.max_frames"), kf_every = std::max(1, cfg.integer("gt.kf_every"));
+    const bool load = cfg.flag("run.load_images");
+    const double scale = cfg.num("gt.scale");
+    bool have_origin = false;
+    double origin[3] = {0, 0, 0};
+    int n = 0, n_out = 0;
+    Frame f;
+    while (seq.next(&f)) {
+        if (max_frames > 0 && n >= max_frames) break;
+        const bool is_kf = (n % kf_every) == 0;
+        out.begin_frame(f.t, is_kf);
+        cv::Mat img;
+        if (load) {  // image I/O is timed apart: total_ms is the algorithm cost only
+            PhaseTimer io(&out, "io_ms");
+            img = cv::imread(f.path, cv::IMREAD_GRAYSCALE);
+            if (img.empty()) out.event("cannot read %s\n", f.path.c_str());
+        }
+        {
+            PhaseTimer total(&out, "total_ms");
+            GtPose g;
+            if (seq.gt_at(f.t, &g, seq.kind() == "openloris" ? 0.5 : 0.06)) {
+                if (!have_origin) std::memcpy(origin, g.p, sizeof origin), have_origin = true;
+                double p[3];
+                for (int a = 0; a < 3; a++) p[a] = origin[a] + scale * (g.p[a] - origin[a]);
+                out.pose(f.t, g.q, p);
+                if (is_kf) out.kf_pose(f.t, g.q, p);
+                n_out++;
+            }
+        }
+        out.value("n_imu", (double)f.imu.size());
+        out.end_frame();
+        n++;
+    }
+    out.event("run_seq: %s %d frames, %d poses written\n", seq.name().c_str(), n, n_out);
+    out.close();
+    return 0;
+}

@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""Accuracy, stability and cost of recorded runs (dev_plan M0, 1.3).
+
+Adapted from vio_test tools/eval_rpe.py (commit 3b15642, own code): run discovery by directory
+walk, OpenLORIS GT, reset cuts from light_slam events.log, coverage and timing columns added, GT
+attitude slerp-interpolated (was nearest sample: wrong by up to half a GT period at 9-27 Hz GT).
+
+A run directory is any directory holding the trajectory file (default traj.txt); its parent
+path relative to --root is the run name, its basename the sequence:
+    <root>/<name...>/<sequence>/traj.txt
+
+Metrics (all per run directory):
+  n_reset    resets ("reset at <t>" in events.log, or "failure detected at <t>" in a vio_test
+             vins.log); the trajectory is cut there, pairs never cross a cut and every segment
+             is aligned on its own. Segments shorter than 5 s are skipped
+  coverage   share of the GT time span (over the delivered images) covered by evaluated segments
+  ate6/ate4  ATE RMSE (m) after SE3 / 4-DoF (yaw + translation) alignment per segment, pooled
+  rpe<D>_t   translation error of the relative pose over D m of GT path, % of D (p50, p90)
+  rpe<D>_r   rotation error of that relative pose, deg (p50, p90)
+  rev_t/r    revisit error: pose j and an earlier pose i of the same segment at the same place
+             (GT within 1 m, optical axes within 30 deg, >= 10 s and >= 5 m of GT path apart), one j
+             per second; error of their relative pose vs GT, m / deg (p50, p90)
+  frame_ms   timing.csv total_ms (algorithm, image I/O excluded) per frame (p50, p90, max), kf_ms on keyframes (p50, p90), n_kf
+
+GT: EuRoC gt_openvins.csv (never the original state_groundtruth_estimate0), OpenLORIS gt_imu.csv.
+EuRoC MH attitude GT is not measured (Leica position only): rotation errors there carry GT error.
+
+  eval.py --root results/runs [--names REGEX] [--traj traj.txt] [--dist 1,5,10] --csv out.csv
+"""
+import argparse
+import bisect
+import csv
+import math
+import os
+import re
+
+import numpy as np
+
+DATA = os.environ.get("LS_DATA", os.path.expanduser("~/Workspace/vio_data"))
+CUT = re.compile(r"(?:reset|failure detected) at ([0-9.]+)")
+
+
+def quat_to_R(w, x, y, z):
+    n = math.sqrt(w * w + x * x + y * y + z * z)
+    w, x, y, z = w / n, x / n, y / n, z / n
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
+def rot_deg(R):
+    return math.degrees(math.acos(max(-1.0, min(1.0, (np.trace(R) - 1) / 2))))
+
+
+GT_CACHE = {}
+
+
+def gt_path(seq):
+    for p, gap in ((os.path.join(DATA, "euroc", seq, "gt_openvins.csv"), 0.06),
+                   (os.path.join(DATA, "openloris", "t265", seq, "gt_imu.csv"), 0.3)):
+        if os.path.exists(p):
+            return p, gap
+    return None, None
+
+
+def read_gt(seq):
+    if seq in GT_CACHE:
+        return GT_CACHE[seq]
+    p, gap = gt_path(seq)
+    if p is None:
+        GT_CACHE[seq] = None
+        return None
+    t, P, Q = [], [], []
+    for line in open(p):
+        if line.startswith("#") or not line.strip():
+            continue
+        v = line.split(",")
+        t.append(float(v[0]) * 1e-9)
+        P.append([float(x) for x in v[1:4]])
+        q = np.array([float(x) for x in v[4:8]])  # w x y z
+        Q.append(q / np.linalg.norm(q))
+    GT_CACHE[seq] = (np.array(t), np.array(P), np.array(Q), gap)
+    return GT_CACHE[seq]
+
+
+def image_span(seq):
+    for p in (os.path.join(DATA, "euroc", seq, "mav0", "cam0", "data.csv"),
+              os.path.join(DATA, "openloris", "t265", seq, "mav0", "cam0", "data.csv")):
+        if os.path.exists(p):
+            ts = [float(l.split(",")[0]) * 1e-9 for l in open(p) if l.strip() and not l.startswith("#")]
+            return ts[0], ts[-1]
+    return None
+
+
+def read_tum(p):
+    t, P, Q = [], [], []
+    for line in open(p):
+        v = line.split()
+        if len(v) != 8 or line.startswith("#"):
+            continue
+        t.append(float(v[0]))
+        P.append([float(x) for x in v[1:4]])
+        Q.append(quat_to_R(float(v[7]), float(v[4]), float(v[5]), float(v[6])))
+    return np.array(t), np.array(P), np.array(Q)
+
+
+def slerp(a, b, s):
+    d = float(np.dot(a, b))
+    if d < 0:
+        b, d = -b, -d
+    if d > 0.9995:
+        q = (1 - s) * a + s * b
+    else:
+        th = math.acos(d)
+        q = (math.sin((1 - s) * th) * a + math.sin(s * th) * b) / math.sin(th)
+    return q / np.linalg.norm(q)
+
+
+def associate(t, gt):
+    """GT pose (position linear, attitude slerp) at each t; mask of valid ones"""
+    tg, Pg, Qg, gap = gt
+    P = np.full((len(t), 3), np.nan)
+    R = np.zeros((len(t), 3, 3))
+    ok = np.zeros(len(t), bool)
+    for i, x in enumerate(t):
+        j = bisect.bisect_left(tg, x)
+        if j <= 0 or j >= len(tg) or tg[j] - tg[j - 1] > gap:
+            continue
+        s = (x - tg[j - 1]) / (tg[j] - tg[j - 1])
+        P[i] = Pg[j - 1] + s * (Pg[j] - Pg[j - 1])
+        R[i] = quat_to_R(*slerp(Qg[j - 1], Qg[j], s))
+        ok[i] = True
+    return P, R, ok
+
+
+def align(src, dst, yaw_only):
+    ms, md = src.mean(0), dst.mean(0)
+    A, B = src - ms, dst - md
+    if yaw_only:
+        num = np.sum(A[:, 0] * B[:, 1] - A[:, 1] * B[:, 0])
+        den = np.sum(A[:, 0] * B[:, 0] + A[:, 1] * B[:, 1])
+        th = math.atan2(num, den)
+        c, s = math.cos(th), math.sin(th)
+        Rm = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
+    else:
+        U, _, Vt = np.linalg.svd(A.T @ B)
+        D = np.eye(3)
+        D[2, 2] = np.sign(np.linalg.det(Vt.T @ U.T))
+        Rm = Vt.T @ D @ U.T
+    return Rm, md - Rm @ ms
+
+
+def pct(v, p):
+    return float(np.percentile(v, p)) if len(v) else math.nan
+
+
+def read_cuts(run_dir):
+    for name in ("events.log", "vins.log"):
+        p = os.path.join(run_dir, name)
+        if os.path.exists(p):
+            return sorted(float(m.group(1)) for m in CUT.finditer(open(p, errors="replace").read()))
+    return []
+
+
+def timing(run_dir):
+    """total_ms per frame (and io_ms p50) from timing.csv"""
+    p = os.path.join(run_dir, "timing.csv")
+    out = dict(frame_ms50=math.nan, frame_ms90=math.nan, frame_msmax=math.nan, kf_ms50=math.nan, kf_ms90=math.nan, n_kf=-1)
+    if not os.path.exists(p):
+        return out
+    tot, kf = [], []
+    with open(p) as f:
+        for r in csv.DictReader(f):
+            if "total_ms" not in r:
+                return out
+            x = float(r["total_ms"])
+            tot.append(x)
+            if r.get("is_kf") == "1":
+                kf.append(x)
+    if tot:
+        out.update(frame_ms50=pct(tot, 50), frame_ms90=pct(tot, 90), frame_msmax=max(tot), kf_ms50=pct(kf, 50), kf_ms90=pct(kf, 90), n_kf=len(kf))
+    return out
+
+
+def evaluate(run_dir, seq, dists, traj_name):
+    gt = read_gt(seq)
+    tp = os.path.join(run_dir, traj_name)
+    if gt is None or not os.path.exists(tp):
+        return None
+    t, P, Q = read_tum(tp)
+    cuts = read_cuts(run_dir)
+    out = {"n_reset": len(cuts), "span_s": 0.0, "coverage": 0.0, "ate4": math.nan, "ate6": math.nan}
+    out.update(timing(run_dir))
+    rpe = {d: ([], []) for d in dists}
+    rev = ([], [])
+    if len(t) >= 10:
+        Pg, Rg, ok = associate(t, gt)
+        edges = [-math.inf] + cuts + [math.inf]
+        sq4 = sq6 = 0.0
+        n_al = 0
+        span = 0.0
+        for a, b in zip(edges[:-1], edges[1:]):
+            idx = np.where((t > a) & (t <= b) & ok)[0]
+            if len(idx) < 10 or t[idx[-1]] - t[idx[0]] < 5.0:
+                continue
+            span += t[idx[-1]] - t[idx[0]]
+            for yaw_only in (True, False):
+                Rm, tm = align(P[idx], Pg[idx], yaw_only)
+                e2 = np.sum((P[idx] @ Rm.T + tm - Pg[idx]) ** 2, 1).sum()
+                if yaw_only:
+                    sq4 += e2
+                else:
+                    sq6 += e2
+            n_al += len(idx)
+            seg = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(Pg[idx], axis=0), axis=1))])
+            # revisit pairs
+            last = -1e9
+            for jj in range(len(idx)):
+                j = idx[jj]
+                if t[j] - last < 1.0:
+                    continue
+                em = (t[idx[:jj]] < t[j] - 10.0) & (seg[:jj] < seg[jj] - 5.0)
+                early = idx[:jj][em]
+                if len(early) == 0:
+                    continue
+                d = np.linalg.norm(Pg[early] - Pg[j], axis=1)
+                fwd = np.einsum("nij,i->nj", Rg[early], Rg[j][:, 2])[:, 2]
+                cand = np.where((d < 1.0) & (fwd > math.cos(math.radians(30))))[0]
+                if len(cand) == 0:
+                    continue
+                i = early[cand[np.argmin(d[cand])]]
+                last = t[j]
+                Rgr = Rg[i].T @ Rg[j]
+                pgr = Rg[i].T @ (Pg[j] - Pg[i])
+                pe = Q[i].T @ (P[j] - P[i])
+                rev[0].append(float(np.linalg.norm(pe - pgr)))
+                rev[1].append(rot_deg(Rgr.T @ (Q[i].T @ Q[j])))
+            # RPE over D m of GT path
+            for dd in dists:
+                j = 0
+                for k in range(len(idx)):
+                    if j <= k:
+                        j = k + 1
+                    while j < len(idx) and seg[j] - seg[k] < dd:
+                        j += 1
+                    if j >= len(idx):
+                        break
+                    i0, i1 = idx[k], idx[j]
+                    Re = Q[i0].T @ Q[i1]
+                    pe = Q[i0].T @ (P[i1] - P[i0])
+                    Rgr = Rg[i0].T @ Rg[i1]
+                    pgr = Rg[i0].T @ (Pg[i1] - Pg[i0])
+                    pt = Rgr.T @ (pe - pgr)
+                    rpe[dd][0].append(100.0 * float(np.linalg.norm(pt)) / (seg[j] - seg[k]))
+                    rpe[dd][1].append(rot_deg(Rgr.T @ Re))
+        if n_al:
+            out.update(ate4=math.sqrt(sq4 / n_al), ate6=math.sqrt(sq6 / n_al))
+        out["span_s"] = span
+        sp = image_span(seq)
+        if sp:
+            g0, g1 = max(sp[0], gt[0][0]), min(sp[1], gt[0][-1])
+            out["coverage"] = span / (g1 - g0) if g1 > g0 else math.nan
+    out.update(rev_t50=pct(rev[0], 50), rev_t90=pct(rev[0], 90), rev_r50=pct(rev[1], 50), rev_r90=pct(rev[1], 90), rev_n=len(rev[0]))
+    for dd in dists:
+        out[f"rpe{dd:g}_t50"] = pct(rpe[dd][0], 50)
+        out[f"rpe{dd:g}_t90"] = pct(rpe[dd][0], 90)
+        out[f"rpe{dd:g}_r50"] = pct(rpe[dd][1], 50)
+        out[f"rpe{dd:g}_r90"] = pct(rpe[dd][1], 90)
+        out[f"rpe{dd:g}_n"] = len(rpe[dd][0])
+    return out
+
+
+def keys_for(dists):
+    return (["name", "sequence", "n_reset", "coverage", "span_s", "ate6", "ate4"]
+            + [f"rpe{d:g}_{k}" for d in dists for k in ("t50", "t90", "r50", "r90", "n")]
+            + ["rev_t50", "rev_t90", "rev_r50", "rev_r90", "rev_n",
+               "frame_ms50", "frame_ms90", "frame_msmax", "kf_ms50", "kf_ms90", "n_kf"])
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--root", required=True)
+    ap.add_argument("--names", default=".*", help="regex on the run name")
+    ap.add_argument("--traj", default="traj.txt")
+    ap.add_argument("--dist", default="1,5,10")
+    ap.add_argument("--csv")
+    a = ap.parse_args()
+    dists = [float(x) for x in a.dist.split(",")]
+    rows = []
+    for dirpath, _, files in sorted(os.walk(a.root)):
+        if a.traj not in files:
+            continue
+        rel = os.path.relpath(dirpath, a.root)
+        name, seq = os.path.dirname(rel), os.path.basename(rel)
+        if not name or not re.fullmatch(a.names, name):
+            continue
+        r = evaluate(dirpath, seq, dists, a.traj)
+        if r:
+            r.update(name=name, sequence=seq)
+            rows.append(r)
+    rows.sort(key=lambda r: (r["name"], r["sequence"]))
+    keys = keys_for(dists)
+    if a.csv:
+        os.makedirs(os.path.dirname(os.path.abspath(a.csv)), exist_ok=True)
+        with open(a.csv, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=keys)
+            w.writeheader()
+            for r in rows:
+                w.writerow({k: (round(r[k], 5) if isinstance(r[k], float) else r[k]) for k in keys})
+    print("run | seq | reset | cov | ate6 | ate4 | " + " | ".join(f"rpe{d:g} t50 % / r50 deg" for d in dists) + " | rev t50/t90 m | frame ms p50")
+    for r in rows:
+        print(f"{r['name']} | {r['sequence']} | {r['n_reset']} | {r['coverage']:.2f} | {r['ate6']:.3f} | {r['ate4']:.3f} | "
+              + " | ".join(f"{r[f'rpe{d:g}_t50']:.2f} / {r[f'rpe{d:g}_r50']:.2f}" for d in dists)
+              + f" | {r['rev_t50']:.3f}/{r['rev_t90']:.3f} n{r['rev_n']} | {r['frame_ms50']:.2f}")
+
+
+if __name__ == "__main__":
+    main()
