@@ -1,32 +1,37 @@
 #!/usr/bin/env bash
 # Run one configuration over a sequence set (inside the container: docker/run.sh scripts/run_set.sh ...).
 #
-#   scripts/run_set.sh NAME [--seqs euroc|openloris|"SEQ ..."] [--perturb] [-- run_seq args...]
+#   scripts/run_set.sh NAME [--seqs euroc|openloris|"SEQ ..."] [--perturb] [-j N] [-- run_seq args...]
 #
 # Clean runs go to results/runs/NAME/<seq>/, the stability set (--perturb) to
-# results/runs/NAME.p/o<offset>_s<seed>/<seq>/. Runs are serial (deterministic, one core).
+# results/runs/NAME.p/o<offset>_s<seed>/<seq>/. Every run is single-threaded and deterministic;
+# -j N runs N of them at once (default 1; timing columns are then less clean).
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 NAME=$1; shift
-SEQS=("${EUROC_SEQS[@]}"); PERTURB=0; EXTRA=()
+SEQS=("${EUROC_SEQS[@]}"); PERTURB=0; EXTRA=(); JOBS=1
 while [ $# -gt 0 ]; do
     case "$1" in
         --seqs) shift
                 case "$1" in euroc) SEQS=("${EUROC_SEQS[@]}") ;; openloris) SEQS=("${OPENLORIS_SEQS[@]}") ;; *) read -ra SEQS <<< "$1" ;; esac ;;
         --perturb) PERTURB=1 ;;
+        -j) shift; JOBS=$1 ;;
         --) shift; EXTRA=("$@"); break ;;
         *) echo "unknown argument $1" >&2; exit 2 ;;
     esac
     shift
 done
-BIN="$LS_ROOT/build/apps/run_seq"
+BIN="${LS_BIN:-$LS_ROOT/build/apps/run_seq}"
 COMMIT=$(git_commit)
 run_one() {  # out_dir seq [perturb args]
     local out=$1 seq=$2; shift 2
+    while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n || true; done
     mkdir -p "$out"
-    if ! "$BIN" --seq "$(seq_dir "$seq")" --out "$out" --commit "$COMMIT" "$@" "${EXTRA[@]}" > "$out/stdout.txt" 2>&1; then
-        echo "FAILED: $out (see stdout.txt)" >&2
-    fi
+    (
+        if ! "$BIN" --seq "$(seq_dir "$seq")" --out "$out" --commit "$COMMIT" "$@" "${EXTRA[@]}" > "$out/stdout.txt" 2>&1; then
+            echo "FAILED: $out (see stdout.txt)" >&2
+        fi
+    ) &
 }
 for seq in "${SEQS[@]}"; do
     if [ $PERTURB -eq 0 ]; then
@@ -39,3 +44,4 @@ for seq in "${SEQS[@]}"; do
         done; done
     fi
 done
+wait

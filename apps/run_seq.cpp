@@ -8,11 +8,12 @@
 //   gt    writes the GT body pose for every frame (and every 10th frame as a keyframe). Checks
 //         input, timing and output formats against tools/eval.py: errors must be zero, and with
 //         gt.scale != 1 the translation RPE must equal |scale - 1|.
-//   slam  the SLAM system (M1 onwards; not implemented yet)
+//   slam  the SLAM system (slam/system.h): monocular ORB SLAM without IMU (M1)
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -23,6 +24,7 @@
 #include "config.h"
 #include "dataset.h"
 #include "output.h"
+#include "system.h"
 
 using namespace ls;
 
@@ -35,6 +37,7 @@ void declare_options(Config *c)
     c->declare("run.cv_threads", "1", "OpenCV threads (1 keeps runs deterministic)");
     c->declare("gt.scale", "1.0", "gt mode: scale positions about the first pose (eval self-check)");
     c->declare("gt.kf_every", "10", "gt mode: write every n-th frame to kf_traj.txt");
+    SystemParams::declare(c);
 }
 
 int usage(const Config &c)
@@ -77,8 +80,8 @@ int main(int argc, char **argv)
     if (seq_dir.empty() || out_dir.empty()) return usage(cfg);
     if (!cfg.check_unknown(&err)) return std::fprintf(stderr, "%s\n", err.c_str()), 2;
     const std::string mode = cfg.str("run.mode");
-    if (mode != "gt") {
-        std::fprintf(stderr, "run.mode=%s: not implemented yet (M1)\n", mode.c_str());
+    if (mode != "gt" && mode != "slam") {
+        std::fprintf(stderr, "unknown run.mode=%s\n", mode.c_str());
         return 2;
     }
     cv::setNumThreads(cfg.integer("run.cv_threads"));
@@ -101,15 +104,21 @@ int main(int argc, char **argv)
           << cfg.dump();
         out.write_run_info(o.str());
     }
-    out.declare_columns({"io_ms", "total_ms", "n_imu"});
+    std::vector<std::string> cols = {"io_ms", "total_ms", "n_imu"};
+    std::unique_ptr<System> sys;
+    if (mode == "slam") {
+        for (auto &c : System::timing_columns()) cols.push_back(c);
+        sys.reset(new System(seq.cam0(), SystemParams::from(cfg), &out));
+    }
+    out.declare_columns(cols);
 
     const int max_frames = cfg.integer("run.max_frames"), kf_every = std::max(1, cfg.integer("gt.kf_every"));
-    const bool load = cfg.flag("run.load_images");
+    const bool load = cfg.flag("run.load_images") || sys;
     const double scale = cfg.num("gt.scale");
     bool have_origin = false;
     double origin[3] = {0, 0, 0};
     int n = 0, n_out = 0;
-    Frame f;
+    InputFrame f;
     while (seq.next(&f)) {
         if (max_frames > 0 && n >= max_frames) break;
         const bool is_kf = (n % kf_every) == 0;
@@ -120,7 +129,16 @@ int main(int argc, char **argv)
             img = cv::imread(f.path, cv::IMREAD_GRAYSCALE);
             if (img.empty()) out.event("cannot read %s\n", f.path.c_str());
         }
-        {
+        if (sys) {
+            PhaseTimer total(&out, "total_ms");
+            SE3 Twb;
+            if (!img.empty() && sys->track(f.t, img, &Twb)) {
+                const Eigen::Quaterniond q = Twb.q();
+                const double qa[4] = {q.w(), q.x(), q.y(), q.z()};
+                out.pose(f.t, qa, Twb.t.data());
+                n_out++;
+            }
+        } else {
             PhaseTimer total(&out, "total_ms");
             GtPose g;
             if (seq.gt_at(f.t, &g, seq.kind() == "openloris" ? 0.5 : 0.06)) {
@@ -136,6 +154,7 @@ int main(int argc, char **argv)
         out.end_frame();
         n++;
     }
+    if (sys) sys->finish();
     out.event("run_seq: %s %d frames, %d poses written\n", seq.name().c_str(), n, n_out);
     out.close();
     return 0;

@@ -233,7 +233,7 @@ bool Sequence::open(const std::string &dir, const Perturb &pt, std::string *err)
     return true;
 }
 
-bool Sequence::next(Frame *f)
+bool Sequence::next(InputFrame *f)
 {
     if (ki_ >= img_.size()) return false;
     f->t = img_[ki_].first;

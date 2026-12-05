@@ -1,7 +1,13 @@
 add_library(light_slam
+  camera.cpp
   config.cpp
   dataset.cpp
+  orb_features.cpp
+  map.cpp
+  matcher.cpp
+  optimizer.cpp
   output.cpp
+  system.cpp
 )
 target_include_directories(light_slam PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(light_slam PUBLIC Eigen3::Eigen ${OpenCV_LIBS} Ceres::ceres)

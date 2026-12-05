@@ -1,0 +1,104 @@
+// Map: keyframes, map points with several descriptors, covisibility graph (dev_plan 2.2, M1).
+//
+// Storage: the Map owns every KeyFrame and MapPoint (unique_ptr, never freed during a run; bad
+// ones are flagged). Iteration is always in id order so runs are deterministic.
+#ifndef LIGHT_SLAM_MAP_H
+#define LIGHT_SLAM_MAP_H
+
+#include <map>
+#include <memory>
+#include <vector>
+
+#include "orb_features.h"
+#include "geometry.h"
+
+namespace ls {
+
+class KeyFrame;
+
+struct MapParams {
+    int max_desc = 4;              // descriptors kept per point (dev_plan 2.2: K <= 4)
+    double desc_angle_deg = 30.0;  // add a descriptor if the view differs by more than this ...
+    int desc_hamming = 35;         // ... or its distance to all stored ones exceeds this
+};
+
+class MapPoint {
+public:
+    struct Desc {
+        uint8_t d[32];
+        Vec3 n;             // unit viewing direction (point - camera centre) when stored
+        double dist = 0;    // distance when stored
+        int octave = 0;
+    };
+
+    long id = 0;
+    Vec3 X = Vec3::Zero();
+    std::vector<Desc> descs;
+    std::map<KeyFrame *, int> obs;  // keyframe -> keypoint index (ordered by pointer: iterate via sorted_obs())
+    KeyFrame *ref = nullptr;        // keyframe that created it
+    long first_kf = 0;
+    int n_visible = 1, n_found = 1;
+    bool bad = false;
+    MapPoint *replaced = nullptr;
+    // viewing statistics (ORB-SLAM: scale invariance range and mean normal)
+    Vec3 normal = Vec3::UnitZ();
+    double min_dist = 0, max_dist = 0;
+    long last_frame_seen = -1, track_frame = -1, local_for = -1, fuse_for = -1;  // bookkeeping (frame / keyframe ids)
+
+    std::vector<std::pair<KeyFrame *, int>> sorted_obs() const;
+    double found_ratio() const { return (double)n_found / n_visible; }
+    // smallest Hamming distance between d and the 1-2 stored descriptors closest in viewing
+    // direction to view (unit vector camera -> point); all descriptors if view is zero
+    int distance(const uint8_t *d, const Vec3 &view) const;
+    int predict_level(double dist, const Pyramid &pyr) const;
+};
+
+class KeyFrame {
+public:
+    long id = 0, frame_id = 0;
+    double t = 0;
+    SE3 T_cw;
+    std::shared_ptr<const Features> f;
+    std::vector<MapPoint *> mps;
+    bool bad = false;
+    std::map<KeyFrame *, int> covis;            // weights
+    std::vector<KeyFrame *> ordered;            // by weight desc, then id
+    long local_ba_for = -1, fixed_ba_for = -1, local_track_for = -1, fuse_for = -1;
+
+    std::vector<KeyFrame *> best_covis(int n) const;
+    int n_tracked(int min_obs) const;
+    double median_depth() const;
+};
+
+class Map {
+public:
+    KeyFrame *new_keyframe();
+    MapPoint *new_point(const Vec3 &X, KeyFrame *ref);
+
+    // observation bookkeeping (both directions)
+    void add_obs(MapPoint *p, KeyFrame *k, int idx);
+    void erase_obs(MapPoint *p, KeyFrame *k);  // point becomes bad below 2 observations
+    void set_bad(MapPoint *p);
+    void set_bad(KeyFrame *k);
+    void replace(MapPoint *p, MapPoint *by);  // p's observations move to by (fuse)
+
+    // descriptors and viewing statistics from the observations (dev_plan 2.2 rule)
+    void add_descriptor(MapPoint *p, KeyFrame *k, int idx, const Pyramid &pyr) const;
+    void update_normal_depth(MapPoint *p, const Pyramid &pyr) const;
+    void update_covis(KeyFrame *k) const;
+
+    std::vector<KeyFrame *> keyframes() const;  // good ones, id order
+    std::vector<MapPoint *> points() const;
+    size_t n_keyframes() const;
+    void clear();
+
+    MapParams params;
+
+private:
+    std::vector<std::unique_ptr<KeyFrame>> kfs_;
+    std::vector<std::unique_ptr<MapPoint>> mps_;
+    long next_kf_ = 0, next_mp_ = 0;
+};
+
+}  // namespace ls
+#endif

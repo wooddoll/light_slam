@@ -20,6 +20,11 @@ Metrics (all per run directory):
   rev_t/r    revisit error: pose j and an earlier pose i of the same segment at the same place
              (GT within 1 m, optical axes within 30 deg, >= 10 s and >= 5 m of GT path apart), one j
              per second; error of their relative pose vs GT, m / deg (p50, p90)
+  --sim3     (monocular without IMU, M1) every segment is first scaled by its Sim3 (Umeyama)
+             scale, so all metrics are scale-free; extra columns:
+  scale      Sim3 scale of the (longest) segment, estimate -> GT
+  sdrift     scale drift: est / GT path length over 10 m GT windows (step 1 m) after the segment
+             scale, |ratio - 1| in % (p50, p90); 0 for a scale-consistent trajectory
   frame_ms   timing.csv total_ms (algorithm, image I/O excluded) per frame (p50, p90, max), kf_ms on keyframes (p50, p90), n_kf
 
 GT: EuRoC gt_openvins.csv (never the original state_groundtruth_estimate0), OpenLORIS gt_imu.csv.
@@ -133,6 +138,16 @@ def associate(t, gt):
     return P, R, ok
 
 
+def sim3_scale(src, dst):
+    """Umeyama scale of src -> dst (rotation free)"""
+    A, B = src - src.mean(0), dst - dst.mean(0)
+    U, S, Vt = np.linalg.svd(A.T @ B)
+    D = np.eye(3)
+    D[2, 2] = np.sign(np.linalg.det(Vt.T @ U.T))
+    va = np.sum(A ** 2) / len(A)
+    return float(np.trace(np.diag(S) @ D) / len(A) / va) if va > 0 else 1.0
+
+
 def align(src, dst, yaw_only):
     ms, md = src.mean(0), dst.mean(0)
     A, B = src - ms, dst - md
@@ -173,23 +188,28 @@ def timing(run_dir):
         for r in csv.DictReader(f):
             if "total_ms" not in r:
                 return out
+            if not r["total_ms"]:
+                continue  # unfinished last row of a run still in progress
             x = float(r["total_ms"])
             tot.append(x)
-            if r.get("is_kf") == "1":
+            # slam runs: a keyframe is a frame that ran local mapping; gt runs: the is_kf marker
+            if ("lm_ms" in r and r["lm_ms"] and float(r["lm_ms"]) > 0) or ("lm_ms" not in r and r.get("is_kf") == "1"):
                 kf.append(x)
     if tot:
         out.update(frame_ms50=pct(tot, 50), frame_ms90=pct(tot, 90), frame_msmax=max(tot), kf_ms50=pct(kf, 50), kf_ms90=pct(kf, 90), n_kf=len(kf))
     return out
 
 
-def evaluate(run_dir, seq, dists, traj_name):
+def evaluate(run_dir, seq, dists, traj_name, sim3=False):
     gt = read_gt(seq)
     tp = os.path.join(run_dir, traj_name)
     if gt is None or not os.path.exists(tp):
         return None
     t, P, Q = read_tum(tp)
     cuts = read_cuts(run_dir)
-    out = {"n_reset": len(cuts), "span_s": 0.0, "coverage": 0.0, "ate4": math.nan, "ate6": math.nan}
+    out = {"n_reset": len(cuts), "span_s": 0.0, "coverage": 0.0, "ate4": math.nan, "ate6": math.nan, "scale": math.nan}
+    sdr = []
+    best_len = 0.0
     out.update(timing(run_dir))
     rpe = {d: ([], []) for d in dists}
     rev = ([], [])
@@ -204,6 +224,12 @@ def evaluate(run_dir, seq, dists, traj_name):
             if len(idx) < 10 or t[idx[-1]] - t[idx[0]] < 5.0:
                 continue
             span += t[idx[-1]] - t[idx[0]]
+            if sim3:
+                sc = sim3_scale(P[idx], Pg[idx])
+                if t[idx[-1]] - t[idx[0]] > best_len:
+                    best_len, out["scale"] = t[idx[-1]] - t[idx[0]], sc
+                c = P[idx].mean(0)
+                P[idx] = c + sc * (P[idx] - c)
             for yaw_only in (True, False):
                 Rm, tm = align(P[idx], Pg[idx], yaw_only)
                 e2 = np.sum((P[idx] @ Rm.T + tm - Pg[idx]) ** 2, 1).sum()
@@ -213,6 +239,16 @@ def evaluate(run_dir, seq, dists, traj_name):
                     sq6 += e2
             n_al += len(idx)
             seg = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(Pg[idx], axis=0), axis=1))])
+            if sim3:  # scale drift over 10 m GT windows
+                est = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P[idx], axis=0), axis=1))])
+                k0 = 0
+                for x0 in np.arange(0.0, seg[-1] - 10.0, 1.0):
+                    while seg[k0] < x0:
+                        k0 += 1
+                    k1 = int(np.searchsorted(seg, x0 + 10.0))
+                    if k1 >= len(seg):
+                        break
+                    sdr.append(100.0 * abs((est[k1] - est[k0]) / (seg[k1] - seg[k0]) - 1.0))
             # revisit pairs
             last = -1e9
             for jj in range(len(idx)):
@@ -260,6 +296,7 @@ def evaluate(run_dir, seq, dists, traj_name):
         if sp:
             g0, g1 = max(sp[0], gt[0][0]), min(sp[1], gt[0][-1])
             out["coverage"] = span / (g1 - g0) if g1 > g0 else math.nan
+    out.update(sdrift50=pct(sdr, 50), sdrift90=pct(sdr, 90))
     out.update(rev_t50=pct(rev[0], 50), rev_t90=pct(rev[0], 90), rev_r50=pct(rev[1], 50), rev_r90=pct(rev[1], 90), rev_n=len(rev[0]))
     for dd in dists:
         out[f"rpe{dd:g}_t50"] = pct(rpe[dd][0], 50)
@@ -274,7 +311,7 @@ def keys_for(dists):
     return (["name", "sequence", "n_reset", "coverage", "span_s", "ate6", "ate4"]
             + [f"rpe{d:g}_{k}" for d in dists for k in ("t50", "t90", "r50", "r90", "n")]
             + ["rev_t50", "rev_t90", "rev_r50", "rev_r90", "rev_n",
-               "frame_ms50", "frame_ms90", "frame_msmax", "kf_ms50", "kf_ms90", "n_kf"])
+               "scale", "sdrift50", "sdrift90", "frame_ms50", "frame_ms90", "frame_msmax", "kf_ms50", "kf_ms90", "n_kf"])
 
 
 def main():
@@ -284,6 +321,7 @@ def main():
     ap.add_argument("--traj", default="traj.txt")
     ap.add_argument("--dist", default="1,5,10")
     ap.add_argument("--csv")
+    ap.add_argument("--sim3", action="store_true", help="scale-free metrics (monocular without IMU)")
     a = ap.parse_args()
     dists = [float(x) for x in a.dist.split(",")]
     rows = []
@@ -294,7 +332,7 @@ def main():
         name, seq = os.path.dirname(rel), os.path.basename(rel)
         if not name or not re.fullmatch(a.names, name):
             continue
-        r = evaluate(dirpath, seq, dists, a.traj)
+        r = evaluate(dirpath, seq, dists, a.traj, a.sim3)
         if r:
             r.update(name=name, sequence=seq)
             rows.append(r)
@@ -311,7 +349,8 @@ def main():
     for r in rows:
         print(f"{r['name']} | {r['sequence']} | {r['n_reset']} | {r['coverage']:.2f} | {r['ate6']:.3f} | {r['ate4']:.3f} | "
               + " | ".join(f"{r[f'rpe{d:g}_t50']:.2f} / {r[f'rpe{d:g}_r50']:.2f}" for d in dists)
-              + f" | {r['rev_t50']:.3f}/{r['rev_t90']:.3f} n{r['rev_n']} | {r['frame_ms50']:.2f}")
+              + f" | {r['rev_t50']:.3f}/{r['rev_t90']:.3f} n{r['rev_n']} | {r['frame_ms50']:.2f}"
+              + (f" | s {r['scale']:.3f} drift {r['sdrift50']:.1f}/{r['sdrift90']:.1f}%" if a.sim3 else ""))
 
 
 if __name__ == "__main__":

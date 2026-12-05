@@ -1,0 +1,337 @@
+#include "optimizer.h"
+
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cmath>
+#include <cstdlib>
+#include <map>
+#include <memory>
+
+#include <ceres/ceres.h>
+
+#include "ba_costs.h"
+
+namespace ls {
+namespace {
+using namespace ba;
+
+ceres::Solver::Options solver_options(int iters, bool schur)
+{
+    ceres::Solver::Options o;
+    o.linear_solver_type = schur ? ceres::DENSE_SCHUR : ceres::DENSE_QR;  // <= ~40 keyframes: dense reduced system
+    o.max_num_iterations = iters;
+    o.num_threads = 1;
+    o.minimizer_progress_to_stdout = false;
+    o.logging_type = ceres::SILENT;
+    return o;
+}
+
+struct ObsRef {
+    ceres::ResidualBlockId id;
+    MapPoint *p;
+    KeyFrame *k;
+    int idx;
+};
+
+// the BA core shared by local and global BA
+BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vector<KeyFrame *> &fixed_kfs,
+               const std::vector<MapPoint *> &pts, const PinholeCamera &cam, const Pyramid &pyr, const BaParams &p, int iters1,
+               int iters2)
+{
+    BaStats st;
+    st.n_free = (int)free_kfs.size(), st.n_fixed = (int)fixed_kfs.size();
+    std::map<KeyFrame *, std::unique_ptr<PoseBlock>> poses;
+    std::map<KeyFrame *, bool> is_free;
+    for (auto *k : free_kfs) poses[k].reset(new PoseBlock), poses[k]->set(k->T_cw), is_free[k] = true;
+    for (auto *k : fixed_kfs) poses[k].reset(new PoseBlock), poses[k]->set(k->T_cw), is_free[k] = false;
+
+    ceres::Problem::Options po;
+    po.manifold_ownership = ceres::DO_NOT_TAKE_OWNERSHIP;
+    po.loss_function_ownership = ceres::DO_NOT_TAKE_OWNERSHIP;
+    ceres::Problem prob(po);
+    PoseManifold pman;
+    ceres::LossFunction *loss = new ceres::HuberLoss(std::sqrt(p.huber2));  // shared by all residuals, freed here
+    for (auto &kv : poses) prob.AddParameterBlock(kv.second->x, 7, &pman);
+
+    const bool inv = p.point == "invdepth";
+    std::vector<std::array<double, 3>> X(pts.size());
+    std::vector<double> rho(pts.size(), 0.0);
+    std::vector<KeyFrame *> host(pts.size(), nullptr);
+    std::vector<char> used(pts.size(), 0);  // point has residuals in this problem
+    std::vector<Vec3> bearing(pts.size());
+    std::vector<ObsRef> obs;
+    std::vector<std::pair<MapPoint *, KeyFrame *>> pre_out;
+    for (size_t i = 0; i < pts.size(); i++) {
+        MapPoint *mp = pts[i];
+        if (!mp->X.allFinite()) continue;  // never feed a broken point to the solver
+        const auto so = mp->sorted_obs();
+        if (inv) {
+            int best_oct = 99;
+            for (auto &o : so) {
+                if (!is_free.count(o.first) || !is_free[o.first]) continue;
+                const int oc = o.first->f->kps[o.second].octave;
+                if (oc < best_oct) best_oct = oc, host[i] = o.first;
+            }
+            if (!host[i]) continue;
+            const Vec3 Xh = host[i]->T_cw * mp->X;
+            if (Xh.z() <= 1e-6) {
+                host[i] = nullptr;  // not parameterized: skipped (and not written back)
+                continue;
+            }
+            const Vec2 n = cam.normalize(host[i]->f->kpu[mp->obs.at(host[i])]);
+            bearing[i] = Vec3(n.x(), n.y(), 1.0);
+            rho[i] = 1.0 / Xh.z();
+        } else {
+            X[i] = {mp->X.x(), mp->X.y(), mp->X.z()};
+        }
+        int n_res = 0;
+        // the point as this parameterization starts it (invdepth: on the host ray)
+        const Vec3 X0 = inv ? Vec3(host[i]->T_cw.inv() * Vec3(bearing[i] / rho[i])) : mp->X;
+        for (auto &o : so) {
+            auto it = poses.find(o.first);
+            if (it == poses.end()) continue;
+            if (inv && o.first == host[i]) continue;
+            // a view with the start point behind it would make the initial cost not evaluable:
+            // that observation is dropped as an outlier up front
+            if ((o.first->T_cw * X0).z() < 1e-6) {
+                pre_out.push_back({mp, o.first});
+                continue;
+            }
+            const int oc = o.first->f->kps[o.second].octave;
+            const Vec2 &u = o.first->f->kpu[o.second];
+            PoseBlock *pb = it->second.get();
+            ceres::ResidualBlockId id;
+            if (inv) {
+                PoseBlock *hb = poses[host[i]].get();
+                id = prob.AddResidualBlock(new ReprojInvDepth(Proj(u, 1.0 / pyr.s[oc], cam), bearing[i]), loss, hb->x, pb->x, &rho[i]);
+            } else {
+                id = prob.AddResidualBlock(new ReprojXYZ(Proj(u, 1.0 / pyr.s[oc], cam)), loss, pb->x, X[i].data());
+            }
+            obs.push_back({id, mp, o.first, o.second});
+            n_res++;
+        }
+        if (n_res == 0) {
+            if (inv) host[i] = nullptr;
+            continue;
+        }
+        if (inv) prob.SetParameterLowerBound(&rho[i], 0, 1e-6);
+        used[i] = 1;
+        st.n_points++;
+    }
+    st.n_obs = (int)obs.size();
+    // gauge
+    bool any_fixed = false;
+    for (auto &kv : poses)
+        if (!is_free[kv.first]) {
+            prob.SetParameterBlockConstant(kv.second->x);
+            any_fixed = true;
+        }
+    if (!any_fixed && !free_kfs.empty()) {
+        KeyFrame *k0 = *std::min_element(free_kfs.begin(), free_kfs.end(), [](KeyFrame *a, KeyFrame *b) { return a->id < b->id; });
+        prob.SetParameterBlockConstant(poses[k0]->x);
+    }
+    if (obs.empty()) {
+        delete loss;
+        return st;
+    }
+
+    auto point_of = [&](size_t i) -> Vec3 {
+        if (inv) {
+            const SE3 Th = poses[host[i]]->get();
+            return Th.inv() * Vec3(bearing[i] / rho[i]);
+        }
+        return Vec3(X[i][0], X[i][1], X[i][2]);
+    };
+    std::map<MapPoint *, size_t> pidx;
+    for (size_t i = 0; i < pts.size(); i++) pidx[pts[i]] = i;
+    auto is_outlier = [&](const ObsRef &o) {
+        const SE3 T = poses[o.k]->get();
+        const Vec3 Xc = T * point_of(pidx[o.p]);
+        if (Xc.z() <= 0) return true;
+        const int oc = o.k->f->kps[o.idx].octave;
+        const double th = p.outlier_px * pyr.s[oc];
+        return (cam.project(Xc) - o.k->f->kpu[o.idx]).squaredNorm() > th * th;
+    };
+
+    ceres::Solver::Summary sum;
+    ceres::Solve(solver_options(iters1, true), &prob, &sum);
+    st.cost0 = sum.initial_cost;
+    if (std::getenv("LS_BA_DEBUG"))
+        std::fprintf(stderr, "ba pass1: %s | eval res %.1f jac %.1f lin %.1f total %.1f ms\n", sum.BriefReport().c_str(),
+                     1e3 * sum.residual_evaluation_time_in_seconds, 1e3 * sum.jacobian_evaluation_time_in_seconds,
+                     1e3 * sum.linear_solver_time_in_seconds, 1e3 * sum.total_time_in_seconds);
+    std::vector<char> out(obs.size(), 0);
+    for (size_t j = 0; j < obs.size(); j++)
+        if (is_outlier(obs[j])) {
+            out[j] = 1;
+            prob.RemoveResidualBlock(obs[j].id);
+        }
+    if (prob.NumResidualBlocks() > 0) {
+        ceres::Solve(solver_options(iters2, true), &prob, &sum);
+    }
+    st.cost1 = sum.final_cost;
+    // divergence guard: nothing is written back if the solution looks broken
+    {
+        const bool finite = std::isfinite(st.cost0) && std::isfinite(st.cost1);
+        if (!finite || !sum.IsSolutionUsable()) {
+            char b[200];
+            std::snprintf(b, sizeof b, "cost not finite / unusable (cost0 %g cost1 %g, %s)", st.cost0, st.cost1, sum.message.c_str());
+            st.reject_reason = b;
+        }
+        for (auto *k : free_kfs) {
+            if (!st.reject_reason.empty()) break;
+            const SE3 Tn = poses[k]->get();
+            const double depth = std::max(1e-6, k->median_depth());
+            const double move = (Tn.center() - k->T_cw.center()).norm();
+            const double rot = Eigen::AngleAxisd(Tn.R * k->T_cw.R.transpose()).angle() * 180.0 / M_PI;
+            if (!Tn.t.allFinite() || move > p.guard_move * depth || rot > p.guard_rot_deg) {
+                char b[160];
+                std::snprintf(b, sizeof b, "keyframe %ld moved %.3f (depth %.3f) rotated %.1f deg", k->id, move, depth, rot);
+                st.reject_reason = b;
+            }
+        }
+        if (!st.reject_reason.empty()) {
+            st.rejected = true;
+            delete loss;
+            return st;
+        }
+    }
+    // scale change of this BA: length of the id-ordered chain of all keyframes (free and fixed)
+    {
+        std::vector<KeyFrame *> all(free_kfs);
+        all.insert(all.end(), fixed_kfs.begin(), fixed_kfs.end());
+        std::sort(all.begin(), all.end(), [](KeyFrame *a, KeyFrame *b) { return a->id < b->id; });
+        double l0 = 0, l1 = 0;
+        for (size_t i = 1; i < all.size(); i++) {
+            l0 += (all[i]->T_cw.center() - all[i - 1]->T_cw.center()).norm();
+            l1 += (poses[all[i]]->get().center() - poses[all[i - 1]]->get().center()).norm();
+        }
+        st.scale_ratio = l0 > 0 ? l1 / l0 : 1.0;
+    }
+    // final classification (also catches new outliers after pass 2) and write-back
+    for (auto &kv : poses)
+        if (is_free[kv.first]) kv.first->T_cw = kv.second->get();
+    for (size_t i = 0; i < pts.size(); i++) {
+        if (!used[i]) continue;
+        const Vec3 Xn = point_of(i);
+        if (Xn.allFinite()) pts[i]->X = Xn;
+    }
+    for (size_t j = 0; j < obs.size(); j++) {
+        if (!out[j]) {
+            const Vec3 Xc = obs[j].k->T_cw * obs[j].p->X;
+            const int oc = obs[j].k->f->kps[obs[j].idx].octave;
+            const double th = p.outlier_px * pyr.s[oc];
+            out[j] = Xc.z() <= 0 || (cam.project(Xc) - obs[j].k->f->kpu[obs[j].idx]).squaredNorm() > th * th;
+        }
+        if (out[j] && !obs[j].p->bad) {
+            map.erase_obs(obs[j].p, obs[j].k);
+            st.n_outliers++;
+        }
+    }
+    for (auto &po : pre_out)
+        if (!po.first->bad && po.first->obs.count(po.second)) {
+            map.erase_obs(po.first, po.second);
+            st.n_outliers++;
+        }
+    // host observations under invdepth are exact by construction but may now be off if the
+    // point was dropped elsewhere; nothing to do
+    for (auto *mp : pts)
+        if (!mp->bad) map.update_normal_depth(mp, pyr);
+    delete loss;
+    return st;
+}
+
+}  // namespace
+
+int optimize_pose(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double huber2)
+{
+    PoseBlock pb;
+    pb.set(f.T_cw);
+    ceres::Problem::Options po;
+    po.manifold_ownership = ceres::DO_NOT_TAKE_OWNERSHIP;
+    po.loss_function_ownership = ceres::DO_NOT_TAKE_OWNERSHIP;
+    PoseManifold pman;
+    ceres::HuberLoss loss(std::sqrt(huber2));
+    int inliers = 0;
+    std::vector<int> idx;
+    for (int i = 0; i < (int)f.mps.size(); i++)
+        if (f.mps[i] && !f.mps[i]->bad) idx.push_back(i);
+    if (idx.size() < 3) return 0;
+    std::vector<char> outl(f.mps.size(), 0);
+    for (int pass = 0; pass < 2; pass++) {
+        ceres::Problem prob(po);
+        prob.AddParameterBlock(pb.x, 7, &pman);
+        int n = 0;
+        for (int i : idx) {
+            if (outl[i]) continue;
+            const int oc = f.f->kps[i].octave;
+            prob.AddResidualBlock(new ReprojFixedPoint(Proj(f.f->kpu[i], 1.0 / pyr.s[oc], cam), f.mps[i]->X), &loss, pb.x);
+            n++;
+        }
+        if (n < 3) break;
+        ceres::Solver::Summary sum;
+        ceres::Solve(solver_options(10, false), &prob, &sum);
+        // classify all (an outlier of pass 1 may come back)
+        const SE3 T = pb.get();
+        inliers = 0;
+        for (int i : idx) {
+            const Vec3 Xc = T * f.mps[i]->X;
+            const int oc = f.f->kps[i].octave;
+            const double chi2 = Xc.z() <= 0 ? 1e9 : (cam.project(Xc) - f.f->kpu[i]).squaredNorm() * pyr.inv_s2[oc];
+            outl[i] = chi2 > huber2;
+            inliers += !outl[i];
+        }
+    }
+    f.T_cw = pb.get();
+    for (int i : idx) f.outlier[i] = outl[i];
+    return inliers;
+}
+
+BaStats local_ba(Map &map, KeyFrame *kf, const PinholeCamera &cam, const Pyramid &pyr, const BaParams &p)
+{
+    std::vector<KeyFrame *> free_kfs = {kf};
+    for (auto *k : kf->best_covis(p.max_free))
+        if (!k->bad) free_kfs.push_back(k);
+    for (auto *k : free_kfs) k->local_ba_for = kf->id;
+    std::vector<MapPoint *> pts;
+    for (auto *k : free_kfs)
+        for (auto *mp : k->mps)
+            if (mp && !mp->bad && mp->track_frame != -1000 - kf->id) {
+                mp->track_frame = -1000 - kf->id;  // dedupe marker (tracking uses ids >= 0)
+                pts.push_back(mp);
+            }
+    std::sort(pts.begin(), pts.end(), [](MapPoint *a, MapPoint *b) { return a->id < b->id; });
+    // fixed ring: other keyframes observing local points, by shared count
+    std::map<KeyFrame *, int> shared;
+    for (auto *mp : pts)
+        for (auto &o : mp->obs)
+            if (o.first->local_ba_for != kf->id && !o.first->bad) shared[o.first]++;
+    std::vector<std::pair<int, KeyFrame *>> ring;
+    for (auto &s : shared) ring.push_back({-s.second, s.first});
+    std::sort(ring.begin(), ring.end(), [](const auto &a, const auto &b) { return a.first != b.first ? a.first < b.first : a.second->id < b.second->id; });
+    std::vector<KeyFrame *> fixed_kfs;
+    for (size_t i = 0; i < ring.size() && (int)i < p.max_fixed; i++) fixed_kfs.push_back(ring[i].second);
+    // monocular gauge: with fewer than two fixed keyframes also fix the oldest free one
+    if (fixed_kfs.size() < 2 && free_kfs.size() > 1) {
+        auto it = std::min_element(free_kfs.begin(), free_kfs.end(), [](KeyFrame *a, KeyFrame *b) { return a->id < b->id; });
+        if (fixed_kfs.empty() || (*it)->id < kf->id) {
+            fixed_kfs.push_back(*it);
+            free_kfs.erase(it);
+        }
+    }
+    std::sort(free_kfs.begin(), free_kfs.end(), [](KeyFrame *a, KeyFrame *b) { return a->id < b->id; });
+    return run_ba(map, free_kfs, fixed_kfs, pts, cam, pyr, p, p.iters1, p.iters2);
+}
+
+BaStats global_ba(Map &map, const std::vector<KeyFrame *> &kfs, const PinholeCamera &cam, const Pyramid &pyr, const BaParams &p,
+                  int iters)
+{
+    std::vector<KeyFrame *> free_kfs(kfs.begin() + 1, kfs.end()), fixed_kfs = {kfs.front()};
+    std::vector<MapPoint *> pts = map.points();
+    BaParams q = p;
+    q.point = "xyz";
+    return run_ba(map, free_kfs, fixed_kfs, pts, cam, pyr, q, iters, iters);
+}
+
+}  // namespace ls

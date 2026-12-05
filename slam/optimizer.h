@@ -1,0 +1,61 @@
+// Ceres optimization (dev_plan 2.4.4, M1): pose-only for frames and the covisibility local BA.
+//
+// Residual: reprojection error in undistorted pixels, whitened by the octave scale
+// (sigma = scale^octave px), Huber loss (delta^2 = 5.991, chi2 2 DoF 95 %).
+//
+// Local BA point parameterizations (ba.point = xyz | invdepth):
+//   xyz       3 parameters per point
+//   invdepth  1/d along the bearing of a host keyframe, the host chosen among the FREE
+//             keyframes observing the point (finest octave, then oldest). The host observation
+//             is exact by construction; every other observation, free or fixed, is a residual.
+//             A fixed host would turn its ray into a hard constraint (vio_test E8 M6 lesson).
+// Two passes: solve, drop observations with error > outlier_px * scale^octave (or behind the
+// camera), solve again; dropped observations are removed from the map. A divergence guard
+// rejects the whole update (BaParams::guard_*).
+#ifndef LIGHT_SLAM_OPTIMIZER_H
+#define LIGHT_SLAM_OPTIMIZER_H
+
+#include <string>
+#include <vector>
+
+#include "camera.h"
+#include "frame.h"
+#include "map.h"
+
+namespace ls {
+
+struct BaParams {
+    std::string point = "xyz";   // xyz | invdepth
+    int max_free = 15;           // free covisible keyframes besides the current one
+    int max_fixed = 20;          // fixed keyframes (all their observations of local points)
+    double outlier_px = 3.0;     // level-0 pixels, scaled by the octave
+    int iters1 = 5, iters2 = 10;
+    double huber2 = 5.991;
+    // divergence guard (dev_plan 0, principle 1): the update is rejected (map left unchanged)
+    // if the cost is not finite or grew, or a free keyframe moved more than guard_move x its
+    // median scene depth or rotated more than guard_rot_deg
+    double guard_move = 0.3, guard_rot_deg = 10.0;
+};
+
+struct BaStats {
+    int n_free = 0, n_fixed = 0, n_points = 0, n_obs = 0, n_outliers = 0;
+    double cost0 = 0, cost1 = 0;
+    double scale_ratio = 1.0;  // free keyframe chain length after / before (scale change by this BA)
+    bool rejected = false;
+    std::string reject_reason;
+};
+
+// pose-only Gauss-Newton on the frame's matches; marks outliers in f.outlier and returns the
+// inlier count
+int optimize_pose(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double huber2 = 5.991);
+
+// covisibility local BA around kf (free: kf + best covisible up to max_free; fixed: other
+// keyframes observing the local points, up to max_fixed by shared count)
+BaStats local_ba(Map &map, KeyFrame *kf, const PinholeCamera &cam, const Pyramid &pyr, const BaParams &p);
+
+// BA over the given keyframes (all free except fixed_first) and all their points (init)
+BaStats global_ba(Map &map, const std::vector<KeyFrame *> &kfs, const PinholeCamera &cam, const Pyramid &pyr, const BaParams &p,
+                  int iters);
+
+}  // namespace ls
+#endif

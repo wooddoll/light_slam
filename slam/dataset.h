@@ -55,7 +55,7 @@ struct Perturb {
     double gap_t = -1.0, gap_d = 0.0;
 };
 
-struct Frame {
+struct InputFrame {
     double t;
     std::string path, path1;      // cam0 image, cam1 image (empty if none at this stamp)
     std::vector<ImuSample> imu;   // samples in (t_prev, t]
@@ -75,7 +75,7 @@ public:
     double imu_rate() const { return imu_rate_; }
     size_t n_frames() const { return img_.size(); }
 
-    bool next(Frame *f);
+    bool next(InputFrame *f);
 
     // GT body pose at t (position linear, rotation slerp); false outside the GT or across a GT
     // gap longer than max_gap s.

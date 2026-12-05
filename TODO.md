@@ -26,17 +26,25 @@
 
 ## M1. 순수 시각 ORB-SLAM MVP (IMU 없음)
 
-- [ ] `Map` / `Keyframe` / `MapPoint` 자료구조 (점당 descriptor `K ≤ 4` + 관측 방향 `n_k` + 거리 범위)
-- [ ] 다중 descriptor 추가 규칙 (관측 각도 `> 25–30°` 또는 해밍 `> 35`), 시선 근접 1~2개 비교, 점 간 ratio test
-- [ ] 공시 그래프 (가중치 = 공유 MapPoint 수), 1·2차 이웃 조회
-- [ ] `SearchLocalPoints`: 투영 + 시야각·거리 필터 + 좁은 반경 매칭
-- [ ] 공시 삼각측량: 에피폴라·시차·재투영 검사, 최소 깊이·시차 하한, 다중 뷰 일관성
+- [x] `Map` / `Keyframe` / `MapPoint` 자료구조 (점당 descriptor `K ≤ 4` + 관측 방향 `n_k` + 거리 범위)
+- [x] 다중 descriptor 추가 규칙 (관측 각도 `> 25–30°` 또는 해밍 `> 35`), 시선 근접 1~2개 비교, 점 간 ratio test
+- [x] 공시 그래프 (가중치 = 공유 MapPoint 수), 1·2차 이웃 조회
+- [x] `SearchLocalPoints`: 투영 + 시야각·거리 필터 + 좁은 반경 매칭
+- [x] 공시 삼각측량: 에피폴라·시차·재투영 검사, 최소 깊이·시차 하한, 다중 뷰 일관성
   - [ ] 참고: 잔여 검출점 장거리(`n-2..n-5`) 억지 매칭은 E8에서 스케일 수축을 일으켰다 (`vio_test/considerations.md` 1절)
-  - [ ] 진단: 생성 점 깊이 분포와 GT 대비 `Z_est / Z_true` 덤프 (근거리 오매칭 유입률)
-- [ ] Ceres 6-DoF 공시 Local BA: 자유 KF + 고정 고리 전체 관측, Huber, 2-pass 3 px drop, BA 후 `R` 정규직교화
-  - [ ] 점 파라미터화 옵션: `1/d`(자유 KF host) / XYZ — 같은 바이너리 플래그
-- [ ] MapPoint Culling (3 KF 내 관측 `< 3`, `found/visible < 0.25`), KF Culling (90% 중복)
-- [ ] 판정: `1/d` vs XYZ (RPE `±3%`, ATE·재방문 악화 없음, dev_plan M1)
+  - [x] 진단: 생성 점 깊이 분포 (추적 점 대비 비 `new_depth_ratio`). GT 대비 `Z_est / Z_true` 덤프는 아직
+- [x] Ceres 6-DoF 공시 Local BA: 자유 KF + 고정 고리 전체 관측, Huber, 2-pass 3 px drop, BA 후 `R` 정규직교화
+  - [x] 점 파라미터화 옵션: `1/d`(자유 KF host) / XYZ — 같은 바이너리 플래그
+- [x] MapPoint Culling (3 KF 내 관측 `< 3`, `found/visible < 0.25`), KF Culling (90% 중복)
+- [x] BA 발산 가드(cost 비유한·이동 0.3 × 깊이·회전 10° → 갱신 거부)와 1/d NaN 결함 수정 + 회귀 검사 (reports/M1.md 4절)
+- [x] 스케일 수축 1차: `tri.min_baseline 0.03` + `tri.starve_points 150` 기본값 채택 (섭동 붕괴 11 → 6, reports/M1.md 5~6절)
+  - [ ] 대가: 리셋 +6, MH ATE +37~44% — 원인 확인
+- [ ] 스케일 수축 2차 기제: 빠른 회전(45~70°/s) + 작은 이동 구간(V1_03 14~23 s, V1_02 섭동 실행) 원인 규명
+  - [ ] 후보: Local BA 창이 시간상 짧음(매 프레임 KF → 자유 KF 15개 = 0.75 s), 고정 KF 다양성, GT 대비 새 점 깊이 비
+- [x] ORB-SLAM3 순수 단안 기준선 11개 (reports/M1.md 7절). V1_02를 버티므로 V1_02 붕괴는 이 구현의 결함
+  - [ ] 한가한 머신에서 재실행(이번은 섭동 세트와 동시)
+- [x] 판정: `1/d` vs XYZ — 동등하지 않음, 기본 XYZ 유지 (MH 이득 / V1 악화·붕괴 10 vs 6·KF 시간 +10~50%, reports/M1.md 6절). 붕괴 수정 후 재판정
+- [ ] M1 완료 조건: V1_02 섭동 붕괴 0 (ORB-SLAM3 단안 수준)
 
 ## M2. 비키프레임 KLT 브리지 & 3종 특징점
 

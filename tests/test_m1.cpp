@@ -1,0 +1,168 @@
+// M1 unit checks: analytic BA Jacobians vs central differences through the pose manifold,
+// triangulation, and the map's descriptor rule.
+#include <cmath>
+#include <cstdio>
+#include <random>
+
+#include "ba_costs.h"
+#include "map.h"
+#include "optimizer.h"
+
+using namespace ls;
+static int fails = 0;
+#define EXPECT(c)                                                                              \
+    do {                                                                                      \
+        if (!(c)) std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c), fails++; \
+    } while (0)
+
+// numeric Jacobian of cost w.r.t. block b (tangent for poses via manifold Plus)
+static Eigen::MatrixXd numeric(const ceres::CostFunction &cf, std::vector<double *> blocks, int b, bool pose)
+{
+    const ba::PoseManifold man;
+    const int n = pose ? 6 : cf.parameter_block_sizes()[b];
+    const int sz = cf.parameter_block_sizes()[b];
+    Eigen::MatrixXd J(2, n);
+    std::vector<double> orig(blocks[b], blocks[b] + sz), xp(sz), xm(sz);
+    for (int k = 0; k < n; k++) {
+        const double h = 1e-6;
+        std::vector<double> d(n, 0.0);
+        d[k] = h;
+        if (pose) man.Plus(orig.data(), d.data(), xp.data());
+        else xp = orig, xp[k] += h;
+        d[k] = -h;
+        if (pose) man.Plus(orig.data(), d.data(), xm.data());
+        else xm = orig, xm[k] -= h;
+        double rp[2] = {0, 0}, rm[2] = {0, 0};
+        std::copy(xp.begin(), xp.end(), blocks[b]);
+        cf.Evaluate(blocks.data(), rp, nullptr);
+        std::copy(xm.begin(), xm.end(), blocks[b]);
+        cf.Evaluate(blocks.data(), rm, nullptr);
+        J(0, k) = (rp[0] - rm[0]) / (2 * h), J(1, k) = (rp[1] - rm[1]) / (2 * h);
+    }
+    std::copy(orig.begin(), orig.end(), blocks[b]);
+    return J;
+}
+
+static Eigen::MatrixXd analytic(const ceres::CostFunction &cf, std::vector<double *> blocks, int b, bool pose)
+{
+    std::vector<std::vector<double>> store;
+    std::vector<double *> J;
+    for (int sz : cf.parameter_block_sizes()) store.emplace_back(2 * sz), J.push_back(store.back().data());
+    double r[2];
+    cf.Evaluate(blocks.data(), r, J.data());
+    const int sz = cf.parameter_block_sizes()[b], n = pose ? 6 : sz;
+    Eigen::MatrixXd out(2, n);
+    for (int i = 0; i < 2; i++)
+        for (int k = 0; k < n; k++) out(i, k) = J[b][i * sz + k];
+    return out;
+}
+
+static void set_pose(double *x, const Eigen::Quaterniond &q, const Vec3 &t)
+{
+    x[0] = t.x(), x[1] = t.y(), x[2] = t.z(), x[3] = q.x(), x[4] = q.y(), x[5] = q.z(), x[6] = q.w();
+}
+
+static void test_jacobians()
+{
+    Camera c;
+    c.width = 752, c.height = 480, c.fx = 458, c.fy = 457, c.cx = 367, c.cy = 248;
+    c.T_bc[0] = c.T_bc[5] = c.T_bc[10] = c.T_bc[15] = 1;
+    PinholeCamera cam;
+    cam.init(c);
+    std::mt19937 rng(3);
+    std::uniform_real_distribution<double> U(-1, 1);
+    for (int trial = 0; trial < 20; trial++) {
+        const Eigen::Quaterniond q = Eigen::Quaterniond(Eigen::AngleAxisd(0.3 * U(rng), Vec3(U(rng), U(rng), U(rng)).normalized()));
+        const Eigen::Quaterniond qh = Eigen::Quaterniond(Eigen::AngleAxisd(0.3 * U(rng), Vec3(U(rng), U(rng), U(rng)).normalized()));
+        const Vec3 t(0.2 * U(rng), 0.2 * U(rng), 0.2 * U(rng)), th(0.2 * U(rng), 0.2 * U(rng), 0.2 * U(rng));
+        double P[7], Ph[7];
+        set_pose(P, q, t), set_pose(Ph, qh, th);
+        double X[3] = {0.5 * U(rng), 0.5 * U(rng), 3.0 + U(rng)};
+        const ba::Proj pr(Vec2(300 + 50 * U(rng), 200 + 50 * U(rng)), 1.0 / 1.2, cam);
+        ba::ReprojXYZ c1(pr);
+        std::vector<double *> b1 = {P, X};
+        EXPECT((analytic(c1, b1, 0, true) - numeric(c1, b1, 0, true)).norm() < 1e-4 * (1 + analytic(c1, b1, 0, true).norm()));
+        EXPECT((analytic(c1, b1, 1, false) - numeric(c1, b1, 1, false)).norm() < 1e-4 * (1 + analytic(c1, b1, 1, false).norm()));
+        ba::ReprojFixedPoint c2(pr, Vec3(X[0], X[1], X[2]));
+        std::vector<double *> b2 = {P};
+        EXPECT((analytic(c2, b2, 0, true) - numeric(c2, b2, 0, true)).norm() < 1e-4 * (1 + analytic(c2, b2, 0, true).norm()));
+        double rho[1] = {1.0 / (2.5 + U(rng))};
+        ba::ReprojInvDepth c3(pr, Vec3(0.1 * U(rng), 0.1 * U(rng), 1.0));
+        std::vector<double *> b3 = {Ph, P, rho};
+        for (int b = 0; b < 3; b++) {
+            const bool pose = b < 2;
+            const auto A = analytic(c3, b3, b, pose), N = numeric(c3, b3, b, pose);
+            EXPECT((A - N).norm() < 1e-4 * (1 + A.norm()));
+        }
+    }
+}
+
+static void test_triangulate()
+{
+    const SE3 T1, T2(Eigen::AngleAxisd(0.1, Vec3::UnitY()).toRotationMatrix(), Vec3(-0.3, 0.02, 0.01));
+    const Vec3 X(0.4, -0.2, 3.0);
+    const Vec3 a = T1 * X, b = T2 * X;
+    Vec3 Y;
+    EXPECT(triangulate(Vec2(a.x() / a.z(), a.y() / a.z()), T1, Vec2(b.x() / b.z(), b.y() / b.z()), T2, &Y));
+    EXPECT((Y - X).norm() < 1e-9);
+}
+
+
+// principle 1 regression: a point behind its would-be host keyframe must neither poison the map
+// with a non-finite position nor make later BAs fail (M1: 1/d BA rejected ~1000 times)
+static void test_ba_bad_point()
+{
+    for (const char *param : {"invdepth", "xyz"}) {
+        PinholeCamera cam;
+        cam.fx = cam.fy = 450, cam.cx = 376, cam.cy = 240;
+        cam.min_x = cam.min_y = 0, cam.max_x = 752, cam.max_y = 480, cam.width = 752, cam.height = 480;
+        Pyramid pyr;
+        pyr.init(1.2, 8);
+        Map map;
+        std::mt19937 rng(3);
+        std::uniform_real_distribution<double> ux(-2, 2), uz(3, 6);
+        std::vector<Vec3> X;
+        for (int i = 0; i < 150; i++) X.push_back(Vec3(ux(rng), ux(rng), uz(rng)));
+        X.push_back(Vec3(0.3, 0.1, -2.0));  // behind every camera
+        std::vector<KeyFrame *> kfs;
+        for (int k = 0; k < 4; k++) {
+            KeyFrame *kf = map.new_keyframe();
+            kf->T_cw = SE3(Mat3::Identity(), Vec3(-0.2 * k, 0, 0));
+            auto f = std::make_shared<Features>();
+            for (const Vec3 &x : X) {
+                const Vec3 Xc = kf->T_cw * x;
+                const Vec2 u = Xc.z() > 0 ? cam.project(Xc) : Vec2(300, 200);
+                cv::KeyPoint kp((float)u.x(), (float)u.y(), 31.f);
+                kp.octave = 0;
+                f->kps.push_back(kp);
+                f->kpu.push_back(u);
+            }
+            kf->f = f;
+            kf->mps.assign(X.size(), nullptr);
+            kfs.push_back(kf);
+        }
+        for (size_t i = 0; i < X.size(); i++) {
+            MapPoint *mp = map.new_point(X[i], kfs[0]);
+            for (int k = 0; k < 4; k++) map.add_obs(mp, kfs[k], (int)i);
+            map.update_normal_depth(mp, pyr);
+        }
+        for (auto *k : kfs) map.update_covis(k);
+        BaParams bp;
+        bp.point = param;
+        for (int rep = 0; rep < 2; rep++) {
+            const BaStats st = local_ba(map, kfs.back(), cam, pyr, bp);
+            EXPECT(!st.rejected);
+        }
+        for (auto *mp : map.points()) EXPECT(mp->X.allFinite());
+        for (auto *k : kfs) EXPECT(k->T_cw.t.allFinite());
+    }
+}
+
+int main()
+{
+    test_jacobians();
+    test_triangulate();
+    test_ba_bad_point();
+    std::printf("%s (%d failures)\n", fails ? "FAILED" : "OK", fails);
+    return fails ? 1 : 0;
+}

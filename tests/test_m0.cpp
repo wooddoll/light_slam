@@ -53,7 +53,7 @@ static void test_dataset(const std::string &data)
     CHECK(std::fabs(s.imu_rate() - 200.0) < 1.0);
     CHECK(s.gt().size() > 1000);
     const size_t n_all = s.n_frames();
-    ls::Frame f;
+    ls::InputFrame f;
     size_t n = 0, n1 = 0, imu = 0;
     double tp = -1;
     bool ordered = true;

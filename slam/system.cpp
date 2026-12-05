@@ -1,0 +1,638 @@
+#include "system.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <map>
+
+#include <opencv2/calib3d.hpp>
+
+namespace ls {
+
+void SystemParams::declare(Config *c)
+{
+    c->declare("orb.n_features", "1000", "ORB features per image");
+    c->declare("orb.scale", "1.2", "pyramid scale factor");
+    c->declare("orb.levels", "8", "pyramid levels");
+    c->declare("orb.fast_th", "20", "FAST threshold (retried with orb.fast_min if too few)");
+    c->declare("orb.fast_min", "7", "fallback FAST threshold");
+    c->declare("map.max_desc", "4", "descriptors per map point (dev_plan 2.2)");
+    c->declare("map.desc_angle_deg", "30", "new descriptor if the viewing direction differs more");
+    c->declare("map.desc_hamming", "35", "new descriptor if farther than this from all stored");
+    c->declare("match.ratio_local", "0.8", "Lowe ratio, local map search");
+    c->declare("ba.point", "xyz", "local BA point parameterization: xyz | invdepth (free keyframe host)");
+    c->declare("ba.max_free", "15", "free covisible keyframes in local BA (besides the new one)");
+    c->declare("ba.max_fixed", "20", "fixed keyframes in local BA");
+    c->declare("ba.outlier_px", "3.0", "local BA outlier threshold (level-0 px)");
+    c->declare("ba.guard_move", "0.3", "BA guard: max keyframe move / median depth per BA");
+    c->declare("ba.guard_rot_deg", "10", "BA guard: max keyframe rotation per BA (deg)");
+    c->declare("init.min_matches", "100", "initialization: minimum matches");
+    c->declare("init.min_tri", "50", "initialization: minimum triangulated points");
+    c->declare("init.min_parallax_deg", "1.0", "initialization: parallax of the 50th smallest point");
+    c->declare("track.th_motion", "15", "motion model search radius (px at level 0)");
+    c->declare("track.min_inliers", "30", "local map tracking inliers to accept a pose");
+    c->declare("track.lost_frames", "20", "frames lost before a map reset");
+    c->declare("kf.min_frames", "0", "frames between keyframes, minimum");
+    c->declare("kf.weak_ratio", "0", "bypass kf.min_frames when inliers < ratio x reference keyframe points (0 = off)");
+    c->declare("kf.max_frames", "20", "frames between keyframes, maximum");
+    c->declare("kf.ref_ratio", "0.9", "new keyframe when inliers < ratio x reference keyframe points");
+    c->declare("tri.neighbors", "20", "covisible keyframes searched for new points");
+    c->declare("tri.min_baseline", "0.03", "new points: keyframe pair baseline / neighbour median depth, minimum");
+    c->declare("tri.starve_points", "150", "below this many tracked points a keyframe triangulates with tri.min_baseline_starved");
+    c->declare("tri.min_baseline_starved", "0.01", "pair baseline / depth minimum while the map is starved");
+    c->declare("tri.min_parallax_deg", "1.0", "new point minimum parallax");
+    c->declare("cull.min_obs", "3", "map point culling: observations needed 2 keyframes after creation");
+    c->declare("cull.found_ratio", "0.25", "map point culling: found / visible minimum");
+    c->declare("kfcull.redundant", "0.9", "keyframe culling: share of points seen by >= 3 others");
+}
+
+SystemParams SystemParams::from(const Config &c)
+{
+    SystemParams p;
+    p.orb.n_features = c.integer("orb.n_features");
+    p.orb.scale = c.num("orb.scale");
+    p.orb.levels = c.integer("orb.levels");
+    p.orb.fast_th = c.integer("orb.fast_th");
+    p.orb.fast_min = c.integer("orb.fast_min");
+    p.map.max_desc = c.integer("map.max_desc");
+    p.map.desc_angle_deg = c.num("map.desc_angle_deg");
+    p.map.desc_hamming = c.integer("map.desc_hamming");
+    p.match.ratio_local = c.num("match.ratio_local");
+    p.ba.point = c.str("ba.point");
+    p.ba.max_free = c.integer("ba.max_free");
+    p.ba.max_fixed = c.integer("ba.max_fixed");
+    p.ba.outlier_px = c.num("ba.outlier_px");
+    p.ba.guard_move = c.num("ba.guard_move");
+    p.ba.guard_rot_deg = c.num("ba.guard_rot_deg");
+    p.init_min_matches = c.integer("init.min_matches");
+    p.init_min_tri = c.integer("init.min_tri");
+    p.init_min_parallax_deg = c.num("init.min_parallax_deg");
+    p.th_motion = c.num("track.th_motion");
+    p.min_inliers = c.integer("track.min_inliers");
+    p.lost_frames = c.integer("track.lost_frames");
+    p.kf_min_frames = c.integer("kf.min_frames");
+    p.kf_weak_ratio = c.num("kf.weak_ratio");
+    p.kf_max_frames = c.integer("kf.max_frames");
+    p.kf_ref_ratio = c.num("kf.ref_ratio");
+    p.tri_neighbors = c.integer("tri.neighbors");
+    p.tri_min_parallax_deg = c.num("tri.min_parallax_deg");
+    p.tri_min_baseline = c.num("tri.min_baseline");
+    p.tri_starve_points = c.integer("tri.starve_points");
+    p.tri_min_baseline_starved = c.num("tri.min_baseline_starved");
+    p.cull_min_obs = c.integer("cull.min_obs");
+    p.cull_found_ratio = c.num("cull.found_ratio");
+    p.kf_redundant = c.num("kfcull.redundant");
+    return p;
+}
+
+std::vector<std::string> System::timing_columns()
+{
+    return {"orb_ms", "track_ms", "lm_ms", "tri_ms", "fuse_ms", "ba_ms", "kfcull_ms", "n_kp", "n_inliers", "n_local_kf", "n_local_mp", "n_new_mp", "ba_free", "ba_fixed",
+            "ba_pts", "ba_obs", "ba_outliers", "ba_reject", "ba_scale", "new_depth_ratio", "new_near_frac", "n_kfs", "track_path", "lkf_age_med", "lkf_age_max", "ref_age", "tri_starved"};
+}
+
+namespace {
+double ms_since(std::chrono::steady_clock::time_point t0)
+{
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+}  // namespace
+
+System::System(const Camera &cam, const SystemParams &p, Output *out) : p_(p), matcher_(cam_, pyr_, p.match), out_(out)
+{
+    cam_.init(cam);
+    pyr_.init(p.orb.scale, p.orb.levels);
+    map_.params = p.map;
+}
+
+bool System::track(double t, const cv::Mat &img, SE3 *T_wb)
+{
+    auto t0 = std::chrono::steady_clock::now();
+    cur_ = Frame();
+    cur_.id = frame_id_++;
+    cur_.t = t;
+    cur_.f = extract_orb(img, cam_, p_.orb);
+    cur_.reset_matches();
+    out_->value("orb_ms", ms_since(t0));
+    out_->value("n_kp", (double)cur_.f->size());
+
+    auto t1 = std::chrono::steady_clock::now();
+    bool ok = false;
+    if (state_ == State::NotInit) {
+        initialize();
+        ok = state_ == State::Ok;
+        out_->value("track_ms", ms_since(t1));
+        if (ok) {
+            *T_wb = cur_.T_cw.inv() * cam_.T_bc.inv();
+            last_ = cur_, have_last_ = true;
+        }
+        return ok;
+    }
+    bool tracked = false;
+    if (state_ == State::Ok) {
+        tracked = have_vel_ ? track_motion() : false;
+        out_->value("track_path", tracked ? 1 : 2);
+        if (!tracked) tracked = track_reference();
+    } else {
+        tracked = track_reference();
+    }
+    if (tracked) tracked = track_local_map();
+    out_->value("track_ms", ms_since(t1));
+    out_->value("n_inliers", n_inliers_);
+
+    if (tracked) {
+        state_ = State::Ok;
+        lost_count_ = 0;
+        have_vel_ = have_last_;
+        if (have_last_) vel_ = cur_.T_cw * last_.T_cw.inv();
+        if (need_keyframe()) {
+            auto t2 = std::chrono::steady_clock::now();
+            KeyFrame *kf = create_keyframe();
+            local_mapping(kf);
+            out_->value("lm_ms", ms_since(t2));
+        }
+        // drop outliers before this frame becomes the last one
+        for (size_t i = 0; i < cur_.mps.size(); i++)
+            if (cur_.outlier[i]) cur_.mps[i] = nullptr;
+        last_ = cur_, have_last_ = true;
+        *T_wb = cur_.T_cw.inv() * cam_.T_bc.inv();
+        ok = true;
+    } else {
+        state_ = State::Lost;
+        have_vel_ = false;
+        lost_count_++;
+        if (map_.n_keyframes() <= 5 || lost_count_ > p_.lost_frames) reset("tracking lost");
+    }
+    out_->value("n_kfs", (double)map_.n_keyframes());
+    return ok;
+}
+
+void System::initialize()
+{
+    const Features &cf = *cur_.f;
+    if (!have_init_ref_) {
+        if ((int)cf.size() > p_.init_min_kps) init_ref_ = cur_, have_init_ref_ = true;
+        return;
+    }
+    if ((int)cf.size() <= p_.init_min_kps) {
+        have_init_ref_ = false;
+        return;
+    }
+    std::vector<int> m12;
+    const int nm = matcher_.search_init(*init_ref_.f, cf, p_.init_window, &m12);
+    if (nm < p_.init_min_matches) {
+        init_ref_ = cur_;  // restart from this frame
+        return;
+    }
+    std::vector<cv::Point2f> p1, p2;
+    std::vector<int> i1;
+    for (int i = 0; i < (int)m12.size(); i++)
+        if (m12[i] >= 0) {
+            p1.emplace_back((float)init_ref_.f->kpu[i].x(), (float)init_ref_.f->kpu[i].y());
+            p2.emplace_back((float)cf.kpu[m12[i]].x(), (float)cf.kpu[m12[i]].y());
+            i1.push_back(i);
+        }
+    const cv::Mat K = (cv::Mat_<double>(3, 3) << cam_.fx, 0, cam_.cx, 0, cam_.fy, cam_.cy, 0, 0, 1);
+    cv::Mat mask, R, tv;
+    cv::Mat E = cv::findEssentialMat(p1, p2, K, cv::RANSAC, 0.999, 1.0, mask);
+    if (E.empty() || E.rows != 3) return;
+    cv::recoverPose(E, p1, p2, K, R, tv, mask);
+    SE3 T21;
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 3; c++) T21.R(r, c) = R.at<double>(r, c);
+        T21.t[r] = tv.at<double>(r);
+    }
+    // triangulate and check
+    const SE3 T1;
+    std::vector<Vec3> X(p1.size());
+    std::vector<char> good(p1.size(), 0);
+    std::vector<double> par;
+    for (size_t k = 0; k < p1.size(); k++) {
+        if (!mask.at<uchar>((int)k)) continue;
+        const int i = i1[k], j = m12[i];
+        const Vec2 x1 = cam_.normalize(init_ref_.f->kpu[i]), x2 = cam_.normalize(cf.kpu[j]);
+        Vec3 Xw;
+        if (!triangulate(x1, T1, x2, T21, &Xw)) continue;
+        const Vec3 X2 = T21 * Xw;
+        if (Xw.z() <= 0 || X2.z() <= 0) continue;
+        const double e1 = (cam_.project(Xw) - init_ref_.f->kpu[i]).squaredNorm() * pyr_.inv_s2[init_ref_.f->kps[i].octave];
+        const double e2 = (cam_.project(X2) - cf.kpu[j]).squaredNorm() * pyr_.inv_s2[cf.kps[j].octave];
+        if (e1 > 5.991 || e2 > 5.991) continue;
+        const Vec3 r1 = Xw.normalized(), r2 = (Xw - T21.center()).normalized();
+        par.push_back(std::acos(std::min(1.0, r1.dot(r2))) * 180.0 / M_PI);
+        X[k] = Xw, good[k] = 1;
+    }
+    if ((int)par.size() < p_.init_min_tri) return;
+    std::sort(par.begin(), par.end());
+    const double p50 = par[std::min<size_t>(50, par.size() - 1)];
+    if (p50 < p_.init_min_parallax_deg) return;
+
+    // two keyframes and the map
+    KeyFrame *k0 = map_.new_keyframe(), *k1 = map_.new_keyframe();
+    k0->frame_id = init_ref_.id, k0->t = init_ref_.t, k0->T_cw = SE3(), k0->f = init_ref_.f, k0->mps.assign(init_ref_.f->size(), nullptr);
+    k1->frame_id = cur_.id, k1->t = cur_.t, k1->T_cw = T21, k1->f = cur_.f, k1->mps.assign(cf.size(), nullptr);
+    for (size_t k = 0; k < p1.size(); k++) {
+        if (!good[k]) continue;
+        const int i = i1[k], j = m12[i];
+        MapPoint *mp = map_.new_point(X[k], k0);
+        map_.add_obs(mp, k0, i);
+        map_.add_obs(mp, k1, j);
+        map_.add_descriptor(mp, k0, i, pyr_);
+        map_.add_descriptor(mp, k1, j, pyr_);
+        map_.update_normal_depth(mp, pyr_);
+    }
+    map_.update_covis(k0);
+    map_.update_covis(k1);
+    global_ba(map_, {k0, k1}, cam_, pyr_, p_.ba, 20);
+    // scale: median depth of k0 = 1
+    const double md = k0->median_depth();
+    if (md <= 0 || k1->n_tracked(1) < p_.init_min_tri) {
+        out_->event("init rejected at %.6f: median depth %.3f, tracked %d\n", cur_.t, md, k1->n_tracked(1));
+        map_.clear();
+        have_init_ref_ = false;
+        return;
+    }
+    const double s = 1.0 / md;
+    k1->T_cw.t *= s;
+    for (auto *mp : map_.points()) mp->X *= s, map_.update_normal_depth(mp, pyr_);
+    for (auto *mp : map_.points()) recent_mps_.push_back(mp);
+
+    cur_.T_cw = k1->T_cw;
+    for (int j = 0; j < (int)cf.size(); j++) cur_.mps[j] = k1->mps[j];
+    cur_.ref = k1;
+    ref_kf_ = k1;
+    last_kf_frame_ = cur_.id;
+    local_kfs_ = {k0, k1};
+    state_ = State::Ok;
+    have_vel_ = false;
+    have_init_ref_ = false;
+    out_->event("init at %.6f: %d matches, %zu points, parallax p50 %.2f deg (ref frame %.6f)\n", cur_.t, nm, map_.points().size(),
+                p50, init_ref_.t);
+}
+
+bool System::track_motion()
+{
+    cur_.T_cw = vel_ * last_.T_cw;
+    cur_.reset_matches();
+    int n = matcher_.search_by_projection(cur_, last_, p_.th_motion);
+    if (n < 20) {
+        cur_.reset_matches();
+        n = matcher_.search_by_projection(cur_, last_, 2 * p_.th_motion);
+    }
+    if (n < 20) return false;
+    const int inl = optimize_pose(cur_, cam_, pyr_);
+    for (size_t i = 0; i < cur_.mps.size(); i++)
+        if (cur_.outlier[i]) cur_.mps[i] = nullptr, cur_.outlier[i] = false;
+    return inl >= 10;
+}
+
+bool System::track_reference()
+{
+    if (!ref_kf_ || ref_kf_->bad) {
+        auto kfs = map_.keyframes();
+        if (kfs.empty()) return false;
+        ref_kf_ = kfs.back();
+    }
+    cur_.T_cw = have_last_ ? last_.T_cw : ref_kf_->T_cw;
+    cur_.reset_matches();
+    const int n = matcher_.search_keyframe(cur_, *ref_kf_);
+    if (n < 15) return false;
+    const int inl = optimize_pose(cur_, cam_, pyr_);
+    for (size_t i = 0; i < cur_.mps.size(); i++)
+        if (cur_.outlier[i]) cur_.mps[i] = nullptr, cur_.outlier[i] = false;
+    return inl >= 10;
+}
+
+void System::update_local_map()
+{
+    std::map<KeyFrame *, int> cnt;
+    for (size_t i = 0; i < cur_.mps.size(); i++) {
+        MapPoint *p = cur_.mps[i];
+        if (!p) continue;
+        if (p->bad) {
+            cur_.mps[i] = nullptr;
+            continue;
+        }
+        for (auto &o : p->obs) cnt[o.first]++;
+    }
+    local_kfs_.clear();
+    KeyFrame *best = nullptr;
+    int wbest = 0;
+    std::vector<std::pair<KeyFrame *, int>> v(cnt.begin(), cnt.end());
+    std::sort(v.begin(), v.end(), [](const auto &a, const auto &b) { return a.first->id < b.first->id; });
+    for (auto &c : v) {
+        if (c.first->bad) continue;
+        local_kfs_.push_back(c.first);
+        c.first->local_track_for = cur_.id;
+        if (c.second > wbest) wbest = c.second, best = c.first;
+    }
+    const size_t n1 = local_kfs_.size();
+    for (size_t i = 0; i < n1 && (int)local_kfs_.size() < p_.local_kf_max; i++)
+        for (auto *k : local_kfs_[i]->best_covis(10))
+            if (!k->bad && k->local_track_for != cur_.id) {
+                k->local_track_for = cur_.id;
+                local_kfs_.push_back(k);
+                break;  // ORB-SLAM: one new neighbour per keyframe
+            }
+    if (best) ref_kf_ = best, cur_.ref = best;
+    local_mps_.clear();
+    for (auto *k : local_kfs_)
+        for (auto *p : k->mps)
+            if (p && !p->bad && p->local_for != cur_.id) {
+                p->local_for = cur_.id;
+                local_mps_.push_back(p);
+            }
+    std::sort(local_mps_.begin(), local_mps_.end(), [](MapPoint *a, MapPoint *b) { return a->id < b->id; });
+}
+
+void System::search_local_points()
+{
+    for (auto *p : cur_.mps)
+        if (p && !p->bad) {
+            p->n_visible++;
+            p->last_frame_seen = cur_.id;
+            p->track_frame = -1;
+        }
+    const Vec3 Ow = cur_.T_cw.center();
+    int n_vis = 0;
+    for (auto *p : local_mps_) {
+        if (p->last_frame_seen == cur_.id || p->bad) continue;
+        const Vec3 Xc = cur_.T_cw * p->X;
+        if (Xc.z() <= 0) continue;
+        if (!cam_.in_bounds(cam_.project(Xc))) continue;
+        const Vec3 v = p->X - Ow;
+        const double d = v.norm();
+        if (d < 0.8 * p->min_dist || d > 1.2 * p->max_dist) continue;
+        if (p->normal.dot(v) < 0.5 * d) continue;
+        p->track_frame = cur_.id;
+        p->n_visible++;
+        n_vis++;
+    }
+    if (n_vis > 0) matcher_.search_local(cur_, local_mps_, 1.0);
+}
+
+bool System::track_local_map()
+{
+    update_local_map();
+    search_local_points();
+    optimize_pose(cur_, cam_, pyr_);
+    n_inliers_ = 0;
+    for (size_t i = 0; i < cur_.mps.size(); i++) {
+        MapPoint *p = cur_.mps[i];
+        if (!p) continue;
+        if (!cur_.outlier[i]) {
+            p->n_found++;
+            n_inliers_++;
+        }
+    }
+    out_->value("n_local_kf", (double)local_kfs_.size());
+    if (!local_kfs_.empty()) {
+        std::vector<double> age;
+        for (auto *k : local_kfs_) age.push_back(cur_.t - k->t);
+        std::sort(age.begin(), age.end());
+        out_->value("lkf_age_med", age[age.size() / 2]);
+        out_->value("lkf_age_max", age.back());
+    }
+    if (ref_kf_) out_->value("ref_age", cur_.t - ref_kf_->t);
+    out_->value("n_local_mp", (double)local_mps_.size());
+    return n_inliers_ >= p_.min_inliers;
+}
+
+bool System::need_keyframe() const
+{
+    const long since = cur_.id - last_kf_frame_;
+    const int min_obs = map_.n_keyframes() <= 2 ? 2 : 3;
+    const int ref_n = ref_kf_ ? ref_kf_->n_tracked(min_obs) : 0;
+    // rate limit, unless tracking is weakening (a keyframe then keeps the map attached)
+    const bool weak = n_inliers_ < p_.kf_weak_ratio * ref_n;
+    if (since < p_.kf_min_frames && !weak) return false;
+    const bool c1 = since >= p_.kf_max_frames;
+    const bool c2 = n_inliers_ < p_.kf_ref_ratio * ref_n && n_inliers_ > 15;
+    return (c1 && n_inliers_ > 15) || c2;
+}
+
+KeyFrame *System::create_keyframe()
+{
+    KeyFrame *kf = map_.new_keyframe();
+    kf->frame_id = cur_.id, kf->t = cur_.t, kf->T_cw = cur_.T_cw, kf->f = cur_.f;
+    kf->mps.assign(cur_.f->size(), nullptr);
+    for (size_t i = 0; i < cur_.mps.size(); i++) {
+        MapPoint *p = cur_.mps[i];
+        if (!p || p->bad || cur_.outlier[i]) continue;
+        map_.add_obs(p, kf, (int)i);
+        map_.add_descriptor(p, kf, (int)i, pyr_);
+        map_.update_normal_depth(p, pyr_);
+    }
+    map_.update_covis(kf);
+    ref_kf_ = kf;
+    cur_.ref = kf;
+    last_kf_frame_ = cur_.id;
+    return kf;
+}
+
+void System::local_mapping(KeyFrame *kf)
+{
+    cull_points(kf);
+    auto ta = std::chrono::steady_clock::now();
+    const int n_new = create_points(kf);
+    out_->value("tri_ms", ms_since(ta));
+    out_->value("n_new_mp", n_new);
+    ta = std::chrono::steady_clock::now();
+    fuse_neighbors(kf);
+    out_->value("fuse_ms", ms_since(ta));
+    if (map_.n_keyframes() > 2) {
+        auto t0 = std::chrono::steady_clock::now();
+        const BaStats st = local_ba(map_, kf, cam_, pyr_, p_.ba);
+        out_->value("ba_ms", ms_since(t0));
+        out_->value("ba_free", st.n_free);
+        out_->value("ba_fixed", st.n_fixed);
+        out_->value("ba_pts", st.n_points);
+        out_->value("ba_obs", st.n_obs);
+        out_->value("ba_outliers", st.n_outliers);
+        out_->value("ba_scale", st.scale_ratio);
+        if (st.rejected) {
+            out_->value("ba_reject", 1);
+            out_->event("local BA rejected at %.6f (keyframe %ld): %s\n", cur_.t, kf->id, st.reject_reason.c_str());
+        }
+        // the tracked frame pose follows its keyframe
+        cur_.T_cw = kf->T_cw;
+    }
+    ta = std::chrono::steady_clock::now();
+    cull_keyframes(kf);
+    out_->value("kfcull_ms", ms_since(ta));
+}
+
+void System::cull_points(KeyFrame *kf)
+{
+    std::deque<MapPoint *> keep;
+    for (auto *p : recent_mps_) {
+        if (p->bad) continue;
+        if (p->found_ratio() < p_.cull_found_ratio) {
+            map_.set_bad(p);
+            continue;
+        }
+        const long age = kf->id - p->first_kf;
+        if (age >= 2 && (int)p->obs.size() < p_.cull_min_obs) {
+            map_.set_bad(p);
+            continue;
+        }
+        if (age >= 3) continue;  // mature
+        keep.push_back(p);
+    }
+    recent_mps_.swap(keep);
+}
+
+int System::create_points(KeyFrame *kf)
+{
+    int n_new = 0;
+    // depth of the points this keyframe already tracks (reference for the new ones)
+    std::vector<double> z_old, z_new;
+    for (auto *p : kf->mps)
+        if (p && !p->bad) z_old.push_back((kf->T_cw * p->X).z());
+    // short baselines give depth-biased points (scale shrink, M1 report); they are accepted only
+    // when the map is running out of points, where losing tracking is the worse failure
+    const bool starved = (int)z_old.size() < p_.tri_starve_points;
+    const double min_baseline = starved ? std::min(p_.tri_min_baseline, p_.tri_min_baseline_starved) : p_.tri_min_baseline;
+    out_->value("tri_starved", starved ? 1 : 0);
+    const double cos_min = std::cos(p_.tri_min_parallax_deg * M_PI / 180.0);
+    const Vec3 O1 = kf->T_cw.center();
+    for (KeyFrame *nb : kf->best_covis(p_.tri_neighbors)) {
+        if (nb->bad) continue;
+        const Vec3 O2 = nb->T_cw.center();
+        if ((O2 - O1).norm() / nb->median_depth() < min_baseline) continue;
+        std::vector<std::pair<int, int>> m;
+        matcher_.search_triangulation(*kf, *nb, &m);
+        for (auto &pr : m) {
+            const int i = pr.first, j = pr.second;
+            if (kf->mps[i] || nb->mps[j]) continue;
+            const Vec2 x1 = cam_.normalize(kf->f->kpu[i]), x2 = cam_.normalize(nb->f->kpu[j]);
+            const Vec3 r1 = kf->T_cw.R.transpose() * Vec3(x1.x(), x1.y(), 1.0), r2 = nb->T_cw.R.transpose() * Vec3(x2.x(), x2.y(), 1.0);
+            const double cpar = r1.dot(r2) / (r1.norm() * r2.norm());
+            if (cpar > cos_min) continue;
+            Vec3 X;
+            if (!triangulate(x1, kf->T_cw, x2, nb->T_cw, &X)) continue;
+            const Vec3 X1 = kf->T_cw * X, X2 = nb->T_cw * X;
+            if (X1.z() <= 0 || X2.z() <= 0) continue;
+            const int o1 = kf->f->kps[i].octave, o2 = nb->f->kps[j].octave;
+            if ((cam_.project(X1) - kf->f->kpu[i]).squaredNorm() * pyr_.inv_s2[o1] > 5.991) continue;
+            if ((cam_.project(X2) - nb->f->kpu[j]).squaredNorm() * pyr_.inv_s2[o2] > 5.991) continue;
+            const double d1 = (X - O1).norm(), d2 = (X - O2).norm();
+            if (d1 <= 0 || d2 <= 0) continue;
+            const double rd = d2 / d1, ro = pyr_.s[o1] / pyr_.s[o2], rf = 1.5 * p_.orb.scale;
+            if (rd * rf < ro || rd > ro * rf) continue;
+            MapPoint *mp = map_.new_point(X, kf);
+            map_.add_obs(mp, kf, i);
+            map_.add_obs(mp, nb, j);
+            map_.add_descriptor(mp, kf, i, pyr_);
+            map_.add_descriptor(mp, nb, j, pyr_);
+            map_.update_normal_depth(mp, pyr_);
+            recent_mps_.push_back(mp);
+            z_new.push_back(X1.z());
+            n_new++;
+        }
+    }
+    // diagnosis: new points nearer than the tracked ones hint at the near-depth bias of false
+    // matches (vio_test considerations 1); near = closer than half the tracked median
+    if (!z_old.empty() && !z_new.empty()) {
+        auto med = [](std::vector<double> v) {
+            std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+            return v[v.size() / 2];
+        };
+        const double mo = med(z_old), mn = med(z_new);
+        int near = 0;
+        for (double z : z_new) near += z < 0.5 * mo;
+        out_->value("new_depth_ratio", mn / mo);
+        out_->value("new_near_frac", (double)near / z_new.size());
+    }
+    return n_new;
+}
+
+void System::fuse_neighbors(KeyFrame *kf)
+{
+    std::vector<KeyFrame *> targets;
+    for (KeyFrame *k : kf->best_covis(p_.tri_neighbors)) {
+        if (k->bad || k->fuse_for == kf->id) continue;
+        k->fuse_for = kf->id;
+        targets.push_back(k);
+    }
+    const size_t n1 = targets.size();
+    for (size_t i = 0; i < n1; i++)
+        for (KeyFrame *k2 : targets[i]->best_covis(5))
+            if (!k2->bad && k2 != kf && k2->fuse_for != kf->id) {
+                k2->fuse_for = kf->id;
+                targets.push_back(k2);
+            }
+    for (KeyFrame *t : targets) matcher_.fuse(map_, t, kf->mps, 3.0);
+    std::vector<MapPoint *> cand;
+    for (KeyFrame *t : targets)
+        for (MapPoint *p : t->mps)
+            if (p && !p->bad && p->fuse_for != kf->id) {
+                p->fuse_for = kf->id;
+                cand.push_back(p);
+            }
+    std::sort(cand.begin(), cand.end(), [](MapPoint *a, MapPoint *b) { return a->id < b->id; });
+    matcher_.fuse(map_, kf, cand, 3.0);
+    for (MapPoint *p : kf->mps)
+        if (p && !p->bad) map_.update_normal_depth(p, pyr_);
+    map_.update_covis(kf);
+    for (KeyFrame *t : targets) map_.update_covis(t);
+}
+
+void System::cull_keyframes(KeyFrame *kf)
+{
+    for (KeyFrame *k : std::vector<KeyFrame *>(kf->ordered)) {
+        if (k->bad || k->id == 0 || k == kf) continue;
+        int n = 0, redundant = 0;
+        for (int i = 0; i < (int)k->mps.size(); i++) {
+            MapPoint *p = k->mps[i];
+            if (!p || p->bad) continue;
+            n++;
+            if ((int)p->obs.size() <= 3) continue;
+            const int oc = k->f->kps[i].octave;
+            int others = 0;
+            for (auto &o : p->obs) {
+                if (o.first == k) continue;
+                if (o.first->f->kps[o.second].octave <= oc + 1 && ++others >= 3) break;
+            }
+            if (others >= 3) redundant++;
+        }
+        if (n > 0 && redundant > p_.kf_redundant * n) {
+            if (ref_kf_ == k) ref_kf_ = kf;
+            map_.set_bad(k);
+        }
+    }
+}
+
+void System::dump_keyframes()
+{
+    for (KeyFrame *k : map_.keyframes()) {
+        const SE3 Twb = k->T_cw.inv() * cam_.T_bc.inv();
+        double q[4];
+        const Eigen::Quaterniond qq = Twb.q();
+        q[0] = qq.w(), q[1] = qq.x(), q[2] = qq.y(), q[3] = qq.z();
+        out_->kf_pose(k->t, q, Twb.t.data());
+    }
+}
+
+void System::reset(const std::string &reason)
+{
+    out_->reset(cur_.t, reason + ", " + std::to_string(map_.n_keyframes()) + " keyframes");
+    dump_keyframes();
+    map_.clear();
+    state_ = State::NotInit;
+    have_last_ = have_vel_ = have_init_ref_ = false;
+    ref_kf_ = nullptr;
+    local_kfs_.clear();
+    local_mps_.clear();
+    recent_mps_.clear();
+    lost_count_ = 0;
+    last_ = Frame();
+}
+
+void System::finish()
+{
+    dump_keyframes();
+    out_->event("finish: %zu keyframes, %zu points\n", map_.n_keyframes(), map_.points().size());
+}
+
+}  // namespace ls

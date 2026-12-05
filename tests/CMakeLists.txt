@@ -1,3 +1,6 @@
 add_executable(test_m0 test_m0.cpp)
 target_link_libraries(test_m0 PRIVATE light_slam)
 add_test(NAME test_m0 COMMAND test_m0)
+add_executable(test_m1 test_m1.cpp)
+target_link_libraries(test_m1 PRIVATE light_slam)
+add_test(NAME test_m1 COMMAND test_m1)
