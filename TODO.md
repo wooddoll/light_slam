@@ -63,6 +63,9 @@
 - [ ] Local BA 관측 가중치 차등: `σ_klt ≈ 0.5 px`, `σ_orb ≈ 1.0·s^octave`
 - [ ] ablation: `octave 0` 서브픽셀 보정, KLT 점 수(150/300), 가중치 차등 on/off
 - [ ] 비용 비교: 프레임당 프론트엔드 시간 (M1 매 프레임 ORB 대비)
+- [ ] 특징점 설계 ablation (dev_plan M2): (a) FAST-ORB + KLT + 반경 연결 vs (b) GFTT 통합 + upright BRIEF(2~3단 다중 descriptor, |C| tie-break, 포즈 예측 스케일/워프)
+  - [ ] 1단계: (a)에서 ORB·KLT 점 위치 중복률 측정
+  - [ ] 지표: KF 매칭 inlier, 재방문 매칭 재현율, RPE 1 m, ATE, 프레임·KF당 비용, 점당 메모리
 
 ## M3. IMU 통합 & 2단계 초기화
 
