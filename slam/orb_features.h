@@ -31,6 +31,8 @@ struct GfttParams {
     int levels = 1;           // detection levels; > 1: octaves 0, step, 2 step, ... of the ORB pyramid
     int level_step = 2;       // (keypoints then behave like ORB octaves: not single-level)
     double scale = 1.2;       // ORB pyramid factor (set from orb.scale)
+    int fast = 0;             // > 0: FAST candidates (this threshold) ranked by the Shi-Tomasi score at the
+                              // candidate only, instead of the full-image eigenvalue image of goodFeaturesToTrack
 };
 
 // Scale pyramid factors shared by extraction, matching and optimization.

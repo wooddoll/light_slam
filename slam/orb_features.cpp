@@ -88,6 +88,60 @@ std::shared_ptr<Features> extract_orb(const cv::Mat &img, const PinholeCamera &c
     return f;
 }
 
+// Shi-Tomasi minimum eigenvalue at (x, y): 3x3 Sobel gradients summed over a block x block window
+// (the score cv::cornerMinEigenVal computes for every pixel, here only where FAST fired)
+static float min_eig_at(const cv::Mat &im, int x, int y, int block)
+{
+    const int c = block / 2;
+    double a = 0, b = 0, d = 0;
+    for (int v = y - c; v <= y + c; v++) {
+        const uchar *r0 = im.ptr<uchar>(v - 1), *r1 = im.ptr<uchar>(v), *r2 = im.ptr<uchar>(v + 1);
+        for (int u = x - c; u <= x + c; u++) {
+            const double gx = (r0[u + 1] + 2.0 * r1[u + 1] + r2[u + 1]) - (r0[u - 1] + 2.0 * r1[u - 1] + r2[u - 1]);
+            const double gy = (r2[u - 1] + 2.0 * r2[u] + r2[u + 1]) - (r0[u - 1] + 2.0 * r0[u] + r0[u + 1]);
+            a += gx * gx, b += gx * gy, d += gy * gy;
+        }
+    }
+    return (float)(0.5 * (a + d) - std::sqrt(0.25 * (a - d) * (a - d) + b * b));
+}
+
+// FAST candidates outside the mask, best Shi-Tomasi score first, greedy minimum distance (grid)
+static void fast_corners(const cv::Mat &im, const cv::Mat &mask, int th, int n, double min_dist, int block,
+                         std::vector<cv::Point2f> *out)
+{
+    std::vector<cv::KeyPoint> cand;
+    cv::FAST(im, cand, th, true);
+    const int r = block / 2 + 1;
+    std::vector<std::pair<float, int>> sc;
+    sc.reserve(cand.size());
+    for (int i = 0; i < (int)cand.size(); i++) {
+        const int x = (int)std::lround(cand[i].pt.x), y = (int)std::lround(cand[i].pt.y);
+        if (x < r || y < r || x >= im.cols - r || y >= im.rows - r || !mask.at<uchar>(y, x)) continue;
+        sc.emplace_back(min_eig_at(im, x, y, block), i);
+    }
+    std::stable_sort(sc.begin(), sc.end(), [](const auto &p, const auto &q) { return p.first > q.first; });
+    const double cell = std::max(1.0, min_dist);
+    const int gw = (int)(im.cols / cell) + 1, gh = (int)(im.rows / cell) + 1;
+    std::vector<std::vector<cv::Point2f>> grid(gw * gh);
+    const double md2 = min_dist * min_dist;
+    for (const auto &e : sc) {
+        if ((int)out->size() >= n) break;
+        const cv::Point2f p((float)std::lround(cand[e.second].pt.x), (float)std::lround(cand[e.second].pt.y));
+        const int cx = (int)(p.x / cell), cy = (int)(p.y / cell);
+        bool ok = true;
+        for (int gy = std::max(0, cy - 1); ok && gy <= std::min(gh - 1, cy + 1); gy++)
+            for (int gx = std::max(0, cx - 1); ok && gx <= std::min(gw - 1, cx + 1); gx++)
+                for (const auto &q : grid[gy * gw + gx])
+                    if ((q.x - p.x) * (q.x - p.x) + (q.y - p.y) * (q.y - p.y) < md2) {
+                        ok = false;
+                        break;
+                    }
+        if (!ok) continue;
+        grid[cy * gw + cx].push_back(p);
+        out->push_back(p);
+    }
+}
+
 std::shared_ptr<Features> extract_gftt(const cv::Mat &img, const PinholeCamera &cam, const GfttParams &p,
                                        const std::vector<cv::Point2f> &tracks, std::vector<int> *track_idx)
 {
@@ -111,7 +165,8 @@ std::shared_ptr<Features> extract_gftt(const cv::Mat &img, const PinholeCamera &
                 cv::circle(mask, cv::Point((int)std::lround(t.x / sc), (int)std::lround(t.y / sc)), (int)p.min_dist, 0, -1);
             std::vector<cv::Point2f> c;
             const int n_l = std::max(1, (int)std::lround(need * w[l] / ws));
-            cv::goodFeaturesToTrack(im, c, n_l, p.quality, p.min_dist, mask, p.block);
+            if (p.fast > 0) fast_corners(im, mask, p.fast, n_l, p.min_dist, p.block, &c);
+            else cv::goodFeaturesToTrack(im, c, n_l, p.quality, p.min_dist, mask, p.block);
             for (const auto &q : c)
                 kps.emplace_back(cv::Point2f((float)(q.x * sc), (float)(q.y * sc)), (float)(31 * sc), 0.f, 0.f, oct, (int)kps.size());
         }

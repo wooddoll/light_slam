@@ -51,6 +51,7 @@ void SystemParams::declare(Config *c)
     c->declare("gftt.level_step", "2", "gftt: octave step between detection levels");
     c->declare("gftt.radius", "1.0", "gftt: local map search radius factor");
     c->declare("gftt.quality", "0.01", "gftt: relative minimum eigenvalue");
+    c->declare("gftt.fast", "0", "gftt: > 0 = FAST threshold; corners are FAST candidates ranked by the Shi-Tomasi score (no full-image eigenvalue pass)");
     c->declare("front.klt", "0", "KLT bridge: ORB only on keyframe frames, map point KLT tracks between (1 = on)");
     c->declare("klt.fb_px", "0.5", "KLT forward-backward limit (px; 0 = no backward pass)");
     c->declare("klt.win", "21", "KLT window (px)");
@@ -149,6 +150,7 @@ SystemParams SystemParams::from(const Config &c)
     p.gftt_p.n = c.integer("gftt.n");
     p.gftt_p.min_dist = c.num("gftt.min_dist");
     p.gftt_p.quality = c.num("gftt.quality");
+    p.gftt_p.fast = c.integer("gftt.fast");
     p.gftt_keep = c.integer("gftt.keep_tracks") != 0;
     p.gftt_radius = c.num("gftt.radius");
     p.gftt_p.levels = c.integer("gftt.levels");
