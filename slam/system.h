@@ -50,6 +50,7 @@ struct SystemParams {
     int klt_fb_levels = -1;       // pyramid levels of the backward pass (-1: klt_levels; VINS uses 1)
     double klt_kf_ratio = 0.7;    // keyframe (ORB frame) when KLT inliers < ratio x seeded tracks
     int klt_min = 50;             // ... or fewer than this
+    bool klt_motion_map = false;  // KLT lost, last frame without descriptors: search its map points around the motion-model pose
     bool klt_fallback = false;    // keyframe frame fails but the KLT pose held: keep it as a KLT frame
     bool klt_carry = true;        // keep KLT tracks the ORB frame did not re-match (if they fit its pose)
     bool klt_predict = true;      // initial flow from the motion-model pose
@@ -95,6 +96,7 @@ private:
 
     void initialize();
     bool track_motion();
+    bool track_motion_map();  // KLT lost after a KLT frame: motion-model pose + projection search of the last frame's map points
     bool track_reference();
     bool relocalize();  // lost: match the reference keyframe's neighbours and recent keyframes
     bool track_local_map();

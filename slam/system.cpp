@@ -59,6 +59,7 @@ void SystemParams::declare(Config *c)
     c->declare("klt.levels", "3", "KLT pyramid levels above the image");
     c->declare("klt.kf_ratio", "0.7", "ORB keyframe frame when KLT inliers < ratio x seeded tracks");
     c->declare("klt.min", "50", "ORB keyframe frame when KLT inliers fall below this");
+    c->declare("klt.motion_map", "0", "KLT lost after a KLT frame (no descriptors): project the last frame's map points around the motion-model pose (1 = on)");
     c->declare("klt.fallback", "0", "keyframe frame tracking fails although the KLT pose held (>= klt.min inliers): keep the KLT pose, no keyframe (1 = on)");
     c->declare("klt.carry", "1", "keep KLT tracks the ORB keyframe frame did not re-match, if they fit its pose (1 = on)");
     c->declare("klt.predict", "1", "KLT initial flow from the motion-model pose (1 = on)");
@@ -140,6 +141,7 @@ SystemParams SystemParams::from(const Config &c)
     p.klt_predict = c.integer("klt.predict") != 0;
     p.klt_carry = c.integer("klt.carry") != 0;
     p.klt_fallback = c.integer("klt.fallback") != 0;
+    p.klt_motion_map = c.integer("klt.motion_map") != 0;
     const std::string det = c.str("front.detector");
     if (det != "orb" && det != "gftt") throw std::runtime_error("front.detector: orb | gftt");
     p.gftt = det == "gftt";
@@ -306,6 +308,7 @@ bool System::track(double t, const cv::Mat &img, SE3 *T_wb)
     } else if (state_ == State::Ok) {
         // the projection search needs ORB keypoints in the last frame (a KLT frame has none)
         tracked = have_vel_ && !last_.f->desc.empty() ? track_motion() : false;
+        if (!tracked && have_vel_ && last_.f->desc.empty() && p_.klt_motion_map) tracked = track_motion_map();
         out_->value("track_path", tracked ? 1 : 2);
         if (!tracked) tracked = track_reference();
         if (tracked) tracked = track_local_map();
@@ -622,6 +625,30 @@ bool System::track_motion()
     if (n < 20) {
         cur_.reset_matches();
         n = matcher_.search_by_projection(cur_, last_, 2 * p_.th_motion);
+    }
+    if (n < 20) return false;
+    const int inl = optimize_pose(cur_, cam_, pyr_);
+    for (size_t i = 0; i < cur_.mps.size(); i++)
+        if (cur_.outlier[i]) cur_.mps[i] = nullptr, cur_.outlier[i] = false;
+    return inl >= 10;
+}
+
+bool System::track_motion_map()
+{
+    cur_.T_cw = predict();
+    cur_.reset_matches();
+    std::vector<MapPoint *> pts;
+    for (MapPoint *p : last_.mps)
+        if (p && !p->bad) pts.push_back(p);
+    std::sort(pts.begin(), pts.end(), [](MapPoint *a, MapPoint *b) { return a->id < b->id; });
+    pts.erase(std::unique(pts.begin(), pts.end()), pts.end());
+    int n = 0;
+    // radius th x (2.5 or 4) x level scale: th 4 is about the motion model's 15 px
+    for (double th : {4.0, 8.0}) {
+        cur_.reset_matches();
+        for (MapPoint *p : pts) p->track_frame = cur_.id, p->last_frame_seen = -1;
+        n = matcher_.search_local(cur_, pts, th);
+        if (n >= 20) break;
     }
     if (n < 20) return false;
     const int inl = optimize_pose(cur_, cam_, pyr_);
