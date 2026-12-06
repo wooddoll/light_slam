@@ -22,6 +22,8 @@ void SystemParams::declare(Config *c)
     c->declare("map.desc_angle_deg", "30", "new descriptor if the viewing direction differs more");
     c->declare("map.desc_hamming", "35", "new descriptor if farther than this from all stored");
     c->declare("match.ratio_local", "0.8", "Lowe ratio, local map search");
+    c->declare("match.ratio_tri", "0.8", "Lowe ratio, triangulation search");
+    c->declare("match.th_low", "50", "Hamming limit for keyframe / triangulation matches");
     c->declare("ba.point", "xyz", "local BA point parameterization: xyz | invdepth (free keyframe host)");
     c->declare("ba.max_free", "15", "free covisible keyframes in local BA (besides the new one)");
     c->declare("ba.max_fixed", "20", "fixed keyframes in local BA");
@@ -89,6 +91,8 @@ SystemParams SystemParams::from(const Config &c)
     p.map.desc_angle_deg = c.num("map.desc_angle_deg");
     p.map.desc_hamming = c.integer("map.desc_hamming");
     p.match.ratio_local = c.num("match.ratio_local");
+    p.match.ratio_tri = c.num("match.ratio_tri");
+    p.match.th_low = c.integer("match.th_low");
     p.ba.point = c.str("ba.point");
     p.ba.max_free = c.integer("ba.max_free");
     p.ba.max_fixed = c.integer("ba.max_fixed");
