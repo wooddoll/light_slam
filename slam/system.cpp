@@ -33,6 +33,10 @@ void SystemParams::declare(Config *c)
     c->declare("track.min_inliers", "30", "local map tracking inliers to accept a pose");
     c->declare("track.lost_frames", "20", "frames lost before a map reset");
     c->declare("track.reloc_kfs", "0", "lost: keyframes tried for relocalization (covisible of the reference + recent; 0 = off)");
+    c->declare("track.vel_dt", "0", "motion model scaled by the frame gap (1 = on; dropped frames)");
+    c->declare("track.jump_ratio", "0", "suspect pose: step > ratio x motion-model step; no keyframe, velocity and last frame kept (0 = off)");
+    c->declare("track.jump_floor", "0.005", "suspect pose also needs step > floor x reference keyframe median depth");
+    c->declare("track.jump_max", "3", "consecutive suspect frames before one is accepted anyway");
     c->declare("track.reloc_min_inliers", "50", "lost: local map inliers to accept a relocalization");
     c->declare("kf.min_frames", "0", "frames between keyframes, minimum");
     c->declare("kf.min_baseline", "0", "no keyframe while baseline to the last keyframe / its median depth is below this, unless tracking is weak or the map young (0 = off)");
@@ -77,6 +81,10 @@ SystemParams SystemParams::from(const Config &c)
     p.lost_frames = c.integer("track.lost_frames");
     p.reloc_kfs = c.integer("track.reloc_kfs");
     p.reloc_min_inliers = c.integer("track.reloc_min_inliers");
+    p.vel_dt = c.integer("track.vel_dt") != 0;
+    p.jump_ratio = c.num("track.jump_ratio");
+    p.jump_floor = c.num("track.jump_floor");
+    p.jump_max = c.integer("track.jump_max");
     p.kf_min_frames = c.integer("kf.min_frames");
     p.kf_weak_ratio = c.num("kf.weak_ratio");
     p.kf_young_kfs = c.integer("kf.young_kfs");
@@ -98,7 +106,7 @@ SystemParams SystemParams::from(const Config &c)
 std::vector<std::string> System::timing_columns()
 {
     return {"orb_ms", "track_ms", "lm_ms", "tri_ms", "fuse_ms", "ba_ms", "kfcull_ms", "n_kp", "n_inliers", "n_local_kf", "n_local_mp", "n_new_mp", "ba_free", "ba_fixed",
-            "ba_pts", "ba_obs", "ba_outliers", "ba_reject", "ba_scale", "new_depth_ratio", "new_near_frac", "n_kfs", "track_path", "lkf_age_med", "lkf_age_max", "ref_age", "tri_starved"};
+            "ba_pts", "ba_obs", "ba_outliers", "ba_reject", "ba_scale", "new_depth_ratio", "new_near_frac", "n_kfs", "track_path", "lkf_age_med", "lkf_age_max", "ref_age", "tri_starved", "suspect"};
 }
 
 namespace {
@@ -153,11 +161,30 @@ bool System::track(double t, const cv::Mat &img, SE3 *T_wb)
     out_->value("track_ms", ms_since(t1));
     out_->value("n_inliers", n_inliers_);
 
+    // a pose far beyond the motion model under weak tracking starts the V1_02 collapse (M1 report
+    // 5.6): such a frame makes no keyframe and does not become the motion-model reference
+    bool suspect = false;
+    if (tracked && state_ == State::Ok && p_.jump_ratio > 0 && have_vel_ && have_last_ && ref_kf_) {
+        const Vec3 c_last = last_.T_cw.center();
+        const double step = (cur_.T_cw.center() - c_last).norm();
+        const double pred = (predict().center() - c_last).norm();
+        suspect = step > p_.jump_ratio * pred && step > p_.jump_floor * ref_kf_->median_depth() && n_suspect_ < p_.jump_max;
+    }
+    n_suspect_ = suspect ? n_suspect_ + 1 : 0;
+    out_->value("suspect", suspect ? 1 : 0);
+    if (tracked && suspect) {
+        lost_count_ = 0;
+        for (size_t i = 0; i < cur_.mps.size(); i++)
+            if (cur_.outlier[i]) cur_.mps[i] = nullptr;
+        *T_wb = cur_.T_cw.inv() * cam_.T_bc.inv();
+        out_->value("n_kfs", (double)map_.n_keyframes());
+        return true;
+    }
     if (tracked) {
         state_ = State::Ok;
         lost_count_ = 0;
         have_vel_ = have_last_;
-        if (have_last_) vel_ = cur_.T_cw * last_.T_cw.inv();
+        if (have_last_) vel_ = cur_.T_cw * last_.T_cw.inv(), vel_dt_ = cur_.t - last_.t;
         if (need_keyframe()) {
             auto t2 = std::chrono::steady_clock::now();
             KeyFrame *kf = create_keyframe();
@@ -284,9 +311,18 @@ void System::initialize()
                 p50, init_ref_.t);
 }
 
+SE3 System::predict() const
+{
+    if (!p_.vel_dt || vel_dt_ <= 0) return vel_ * last_.T_cw;
+    const double k = (cur_.t - last_.t) / vel_dt_;
+    const Eigen::AngleAxisd aa(vel_.R);
+    const SE3 v(Eigen::AngleAxisd(aa.angle() * k, aa.axis()).toRotationMatrix(), vel_.t * k);
+    return v * last_.T_cw;
+}
+
 bool System::track_motion()
 {
-    cur_.T_cw = vel_ * last_.T_cw;
+    cur_.T_cw = predict();
     cur_.reset_matches();
     int n = matcher_.search_by_projection(cur_, last_, p_.th_motion);
     if (n < 20) {
@@ -700,6 +736,7 @@ void System::reset(const std::string &reason)
     local_mps_.clear();
     recent_mps_.clear();
     lost_count_ = 0;
+    n_suspect_ = 0;
     last_ = Frame();
 }
 

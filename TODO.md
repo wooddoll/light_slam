@@ -22,6 +22,7 @@
 - [x] 섭동 세트: 오프셋 0~4 s × 시드 1,2 × 드롭 5% (110회)
 - [x] 기준선 표: E8 VIO / E8 PG(인과적·최종) / ORB-SLAM3 stereo(인과적·최종·루프 끔)
 - [ ] OpenLORIS 시간 동기(카메라-IMU td, GT 지연) 확인 — M3 IMU 통합 전에
+- [ ] (여유 있을 때) KAIST urban32 → EuRoC 형식 변환: Bayer BGGR 디베이어, `/imu/data_raw`, 휠 엔코더. 캘리브 `~/Workspace/open_vins/config/kaist`, GT `vio_data/kaist_urban/urban32.txt`(IMU 기준, ov_data와 같음). 다른 데이터셋 캘리브·GT도 `open_vins/config`, `ov_data` 참고
 - [ ] 이어 붙인 시퀀스 실행기 — M5에서
 
 ## M1. 순수 시각 ORB-SLAM MVP (IMU 없음)
@@ -48,7 +49,7 @@
 - [x] KF 정책: 기하 기반 KF 조건(`kf.min_baseline`) — 0.02는 V1_02 섭동 붕괴 5 → 8, 0.05는 깨끗한 V1_02 붕괴, 기각 (reports/M1.md 5.5절)
 - [ ] KF culling을 ORB-SLAM3에 맞추기 (최근 KF 보호, 다른 KF 4개 이상) + 삼각측량·fuse 이웃 수(30 / 2차 20) ablation
 - [x] GT 새 점 깊이 검사(`diag.points`, tools/depth_check.py) — 생성 시점 깊이 편향 없음, 붕괴는 약한 추적의 포즈 점프에서 시작 (reports/M1.md 5.6절)
-- [ ] 포즈 점프 대책: 모션 모델 dt 반영, 약한 추적 프레임의 KF·새 점 억제, 예측 대비 이동 일관성 검사
+- [x] 포즈 점프 대책: `track.vel_dt`(V1_03 섭동 붕괴 1 → 7), `track.jump_ratio`(리셋 증가, 깨끗한 실행 악화) — 기각 (reports/M1.md 5.7절). M2/M3에서 자이로·IMU 일관성 게이트로 재시도
 - [ ] M1 완료 조건: V1_02 섭동 붕괴 0 (ORB-SLAM3 단안 수준)
 
 ## M2. 비키프레임 KLT 브리지 & 3종 특징점

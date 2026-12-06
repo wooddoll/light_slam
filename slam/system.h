@@ -35,7 +35,11 @@ struct SystemParams {
     double init_min_parallax_deg = 1.0, init_window = 100.0;
     double th_motion = 15.0;
     int min_inliers = 30, lost_frames = 20;
-    int reloc_kfs = 0, reloc_min_inliers = 50;  // relocalization candidates (0 = off), acceptance
+    int reloc_kfs = 0, reloc_min_inliers = 50;
+    bool vel_dt = false;          // motion model scaled by the frame gap (dropped frames)
+    double jump_ratio = 0;        // suspect pose: step > ratio x predicted step (0 = off) ...
+    double jump_floor = 0.005;    // ... and step > floor x reference median depth
+    int jump_max = 3;             // consecutive suspect frames before one is accepted anyway  // relocalization candidates (0 = off), acceptance
     int kf_min_frames = 0, kf_max_frames = 20;
     double kf_weak_ratio = 0;
     int kf_young_kfs = 0;
@@ -97,6 +101,9 @@ private:
     Frame cur_, last_;
     bool have_last_ = false, have_vel_ = false;
     SE3 vel_;
+    double vel_dt_ = 0;  // time span of vel_
+    int n_suspect_ = 0;  // consecutive suspect frames
+    SE3 predict() const;  // motion model pose of cur_ from last_
     // initialization
     bool have_init_ref_ = false;
     Frame init_ref_;
