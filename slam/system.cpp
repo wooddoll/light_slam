@@ -59,6 +59,7 @@ void SystemParams::declare(Config *c)
     c->declare("klt.levels", "3", "KLT pyramid levels above the image");
     c->declare("klt.kf_ratio", "0.7", "ORB keyframe frame when KLT inliers < ratio x seeded tracks");
     c->declare("klt.min", "50", "ORB keyframe frame when KLT inliers fall below this");
+    c->declare("klt.fallback", "0", "keyframe frame tracking fails although the KLT pose held (>= klt.min inliers): keep the KLT pose, no keyframe (1 = on)");
     c->declare("klt.carry", "1", "keep KLT tracks the ORB keyframe frame did not re-match, if they fit its pose (1 = on)");
     c->declare("klt.predict", "1", "KLT initial flow from the motion-model pose (1 = on)");
     c->declare("track.reloc_min_inliers", "50", "lost: local map inliers to accept a relocalization");
@@ -138,6 +139,7 @@ SystemParams SystemParams::from(const Config &c)
     p.klt_min = c.integer("klt.min");
     p.klt_predict = c.integer("klt.predict") != 0;
     p.klt_carry = c.integer("klt.carry") != 0;
+    p.klt_fallback = c.integer("klt.fallback") != 0;
     const std::string det = c.str("front.detector");
     if (det != "orb" && det != "gftt") throw std::runtime_error("front.detector: orb | gftt");
     p.gftt = det == "gftt";
@@ -270,6 +272,10 @@ bool System::track(double t, const cv::Mat &img, SE3 *T_wb)
         }
         out_->value("klt", klt);
     }
+    // the KLT result, restored if the keyframe frame fails (klt.fallback)
+    Frame klt_frame;
+    int klt_inl = 0;
+    if (klt == 1 && p_.klt_fallback) klt_frame = cur_, klt_inl = n_inliers_;
     if (klt != 2) extract();
 
     auto t1 = std::chrono::steady_clock::now();
@@ -308,6 +314,10 @@ bool System::track(double t, const cv::Mat &img, SE3 *T_wb)
         const int need = p_.reloc_kfs > 0 ? p_.reloc_min_inliers : p_.min_inliers;
         tracked = track_reference() && track_local_map() && n_inliers_ >= need;
         if (!tracked && p_.reloc_kfs > 0) tracked = relocalize();
+    }
+    if (!tracked && klt == 1 && p_.klt_fallback && klt_inl >= p_.klt_min) {
+        cur_ = klt_frame, n_inliers_ = klt_inl, klt = 2, tracked = true;
+        out_->value("track_path", 6);
     }
     out_->value("track_ms", ms_since(t1));
     out_->value("n_inliers", n_inliers_);

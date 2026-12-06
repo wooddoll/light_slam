@@ -1,0 +1,7 @@
+# Debug tools on top of the build/eval image (docker/run.sh): gdb for crash backtraces.
+#   docker build -f docker/Dockerfile.debug -t light-slam-debug docker
+#   LS_IMAGE=light-slam-debug docker/run.sh "gdb -batch -ex run -ex bt --args build/apps/run_seq ..."
+FROM vio-ros2:humble
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends gdb && rm -rf /var/lib/apt/lists/*
+USER dev
