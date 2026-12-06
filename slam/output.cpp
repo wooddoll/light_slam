@@ -98,8 +98,21 @@ void Output::end_frame()
     in_row_ = false;
 }
 
+std::FILE *Output::aux(const std::string &name)
+{
+    if (dir_.empty()) return nullptr;
+    auto it = aux_.find(name);
+    if (it != aux_.end()) return it->second;
+    std::FILE *f = std::fopen((dir_ + "/" + name).c_str(), "w");
+    aux_[name] = f;
+    return f;
+}
+
 void Output::close()
 {
+    for (auto &a : aux_)
+        if (a.second) std::fclose(a.second);
+    aux_.clear();
     if (!dir_.empty() && !kf_.empty()) {
         std::sort(kf_.begin(), kf_.end(), [](const KfLine &a, const KfLine &b) { return a.t < b.t; });
         if (std::FILE *f = std::fopen((dir_ + "/kf_traj.txt").c_str(), "w")) {

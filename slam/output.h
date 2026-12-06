@@ -9,6 +9,8 @@
 //                 trajectory for evaluation (vio_test baselines use "failure detected at <t>")
 //   timing.csv    one row per frame: t, is_kf, then the declared phase times (ms) and problem
 //                 sizes; columns are fixed by declare_columns() before the first frame
+//   points.csv    optional (diag.points 1): new map points and their final observations, for
+//                 GT depth checks (tools/depth_check.py)
 #ifndef LIGHT_SLAM_OUTPUT_H
 #define LIGHT_SLAM_OUTPUT_H
 
@@ -37,9 +39,13 @@ public:
     void value(const std::string &col, double v);  // added to the current row (sums repeats)
     void end_frame();
 
+    // extra diagnosis file in the run directory, opened on first use (nullptr without a directory)
+    std::FILE *aux(const std::string &name);
+
     void close();
 
 private:
+    std::map<std::string, std::FILE *> aux_;
     std::string dir_;
     std::FILE *traj_ = nullptr, *mo_ = nullptr, *ev_ = nullptr, *tm_ = nullptr;
     std::vector<std::string> cols_;

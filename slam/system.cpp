@@ -48,6 +48,7 @@ void SystemParams::declare(Config *c)
     c->declare("cull.min_obs", "3", "map point culling: observations needed 2 keyframes after creation");
     c->declare("cull.found_ratio", "0.25", "map point culling: found / visible minimum");
     c->declare("kfcull.redundant", "0.9", "keyframe culling: share of points seen by >= 3 others");
+    c->declare("diag.points", "0", "write points.csv (new points, final observations) for GT depth checks");
 }
 
 SystemParams SystemParams::from(const Config &c)
@@ -90,6 +91,7 @@ SystemParams SystemParams::from(const Config &c)
     p.cull_min_obs = c.integer("cull.min_obs");
     p.cull_found_ratio = c.num("cull.found_ratio");
     p.kf_redundant = c.num("kfcull.redundant");
+    p.diag_points = c.integer("diag.points") != 0;
     return p;
 }
 
@@ -577,6 +579,10 @@ int System::create_points(KeyFrame *kf)
             map_.update_normal_depth(mp, pyr_);
             recent_mps_.push_back(mp);
             z_new.push_back(X1.z());
+            if (p_.diag_points)
+                if (std::FILE *f = out_->aux("points.csv"))
+                    std::fprintf(f, "n,%d,%ld,%.9f,%.9f,%.7f,%.7f,%.7f,%.7f,%.6f,%.6f,%.6f,%d,%d,%d\n", map_no_, mp->id, kf->t, nb->t,
+                                 x1.x(), x1.y(), x2.x(), x2.y(), X1.z(), (O2 - O1).norm(), nb->median_depth(), starved ? 1 : 0, o1, o2);
             n_new++;
         }
     }
@@ -663,11 +669,29 @@ void System::dump_keyframes()
     }
 }
 
+void System::dump_points()
+{
+    if (!p_.diag_points) return;
+    std::FILE *f = out_->aux("points.csv");
+    if (!f) return;
+    for (MapPoint *p : map_.points()) {
+        if (p->bad || p->obs.size() < 2) continue;
+        const Vec3 Xr = p->ref->T_cw * p->X;
+        std::fprintf(f, "e,%d,%ld,%.9f,%.6f,%zu\n", map_no_, p->id, p->ref->t, Xr.z(), p->obs.size());
+        for (auto &o : p->sorted_obs()) {
+            const Vec2 x = cam_.normalize(o.first->f->kpu[o.second]);
+            std::fprintf(f, "o,%d,%ld,%.9f,%.7f,%.7f\n", map_no_, p->id, o.first->t, x.x(), x.y());
+        }
+    }
+}
+
 void System::reset(const std::string &reason)
 {
     out_->reset(cur_.t, reason + ", " + std::to_string(map_.n_keyframes()) + " keyframes");
     dump_keyframes();
+    dump_points();
     map_.clear();
+    map_no_++;
     state_ = State::NotInit;
     have_last_ = have_vel_ = have_init_ref_ = false;
     ref_kf_ = nullptr;
@@ -682,6 +706,7 @@ void System::reset(const std::string &reason)
 void System::finish()
 {
     dump_keyframes();
+    dump_points();
     out_->event("finish: %zu keyframes, %zu points\n", map_.n_keyframes(), map_.points().size());
 }
 

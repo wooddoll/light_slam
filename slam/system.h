@@ -49,6 +49,7 @@ struct SystemParams {
     double cull_found_ratio = 0.25;
     double kf_redundant = 0.9;
     int local_kf_max = 80;
+    bool diag_points = false;  // points.csv: new points and final observations (GT depth check)
 
     static void declare(Config *c);
     static SystemParams from(const Config &c);
@@ -83,6 +84,7 @@ private:
     void cull_keyframes(KeyFrame *kf);
     void reset(const std::string &reason);
     void dump_keyframes();
+    void dump_points();  // diag_points: final observations of the current map's points
 
     SystemParams p_;
     PinholeCamera cam_;
@@ -103,6 +105,7 @@ private:
     long last_kf_frame_ = 0;
     KeyFrame *last_kf_ = nullptr;  // most recent keyframe (geometric keyframe gate)
     int lost_count_ = 0;
+    int map_no_ = 0;  // maps started so far (point ids restart with each map)
     int n_inliers_ = 0;
     std::vector<KeyFrame *> local_kfs_;
     std::vector<MapPoint *> local_mps_;

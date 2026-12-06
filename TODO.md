@@ -32,7 +32,7 @@
 - [x] `SearchLocalPoints`: 투영 + 시야각·거리 필터 + 좁은 반경 매칭
 - [x] 공시 삼각측량: 에피폴라·시차·재투영 검사, 최소 깊이·시차 하한, 다중 뷰 일관성
   - [ ] 참고: 잔여 검출점 장거리(`n-2..n-5`) 억지 매칭은 E8에서 스케일 수축을 일으켰다 (`vio_test/considerations.md` 1절)
-  - [x] 진단: 생성 점 깊이 분포 (추적 점 대비 비 `new_depth_ratio`). GT 대비 `Z_est / Z_true` 덤프는 아직
+  - [x] 진단: 생성 점 깊이 분포 (추적 점 대비 비 `new_depth_ratio`). GT 대비 `Z_est / Z_true`는 5.6절(편향 없음)
 - [x] Ceres 6-DoF 공시 Local BA: 자유 KF + 고정 고리 전체 관측, Huber, 2-pass 3 px drop, BA 후 `R` 정규직교화
   - [x] 점 파라미터화 옵션: `1/d`(자유 KF host) / XYZ — 같은 바이너리 플래그
 - [x] MapPoint Culling (3 KF 내 관측 `< 3`, `found/visible < 0.25`), KF Culling (90% 중복)
@@ -40,13 +40,15 @@
 - [x] 스케일 수축 1차: `tri.min_baseline 0.03` + `tri.starve_points 150` 기본값 채택 (섭동 붕괴 11 → 6, reports/M1.md 5~6절)
   - [ ] 대가: 리셋 +6, MH ATE +37~44% — 원인 확인
 - [ ] 스케일 수축 2차 기제: 빠른 회전(45~70°/s) + 작은 이동 구간(V1_03 14~23 s, V1_02 섭동 실행) 원인 규명
-  - [ ] 후보: KF 생성 정책(ORB-SLAM3는 매핑이 바쁘면 KF 안 넣음), KF culling, GT 대비 새 점 깊이 비. Local BA 창 확대(free 40)는 기각(V1_02 섭동 붕괴 6 vs 5)
+  - [ ] 후보: ~~KF 생성 정책~~(5.4·5.5 기각), KF culling, ~~GT 대비 새 점 깊이 비~~(5.6 편향 없음), 약한 추적의 포즈 점프(5.6). Local BA 창 확대(free 40)는 기각(V1_02 섭동 붕괴 6 vs 5)
 - [x] ORB-SLAM3 순수 단안 기준선 11개 (reports/M1.md 7절). V1_02를 버티므로 V1_02 붕괴는 이 구현의 결함
   - [ ] 한가한 머신에서 재실행(이번은 섭동 세트와 동시)
 - [x] 판정: `1/d` vs XYZ — 동등하지 않음, 기본 XYZ 유지 (MH 이득 / V1 악화·붕괴 10 vs 6·KF 시간 +10~50%, reports/M1.md 6절). 붕괴 수정 후 재판정
 - [x] KF 정책: 시간 기반 KF 간격(`kf.min_frames`) + 재위치(`track.reloc_kfs`) + `kf.young_kfs` — V1_02 섭동 붕괴 0이지만 깨끗한 11개에서 악화, 기각 (reports/M1.md 5.4절)
 - [x] KF 정책: 기하 기반 KF 조건(`kf.min_baseline`) — 0.02는 V1_02 섭동 붕괴 5 → 8, 0.05는 깨끗한 V1_02 붕괴, 기각 (reports/M1.md 5.5절)
 - [ ] KF culling을 ORB-SLAM3에 맞추기 (최근 KF 보호, 다른 KF 4개 이상) + 삼각측량·fuse 이웃 수(30 / 2차 20) ablation
+- [x] GT 새 점 깊이 검사(`diag.points`, tools/depth_check.py) — 생성 시점 깊이 편향 없음, 붕괴는 약한 추적의 포즈 점프에서 시작 (reports/M1.md 5.6절)
+- [ ] 포즈 점프 대책: 모션 모델 dt 반영, 약한 추적 프레임의 KF·새 점 억제, 예측 대비 이동 일관성 검사
 - [ ] M1 완료 조건: V1_02 섭동 붕괴 0 (ORB-SLAM3 단안 수준)
 
 ## M2. 비키프레임 KLT 브리지 & 3종 특징점
