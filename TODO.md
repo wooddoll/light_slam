@@ -25,7 +25,7 @@
 - [ ] (여유 있을 때) KAIST urban32 → EuRoC 형식 변환: Bayer BGGR 디베이어, `/imu/data_raw`, 휠 엔코더. 캘리브 `~/Workspace/open_vins/config/kaist`, GT `vio_data/kaist_urban/urban32.txt`(IMU 기준, ov_data와 같음). 다른 데이터셋 캘리브·GT도 `open_vins/config`, `ov_data` 참고
 - [ ] 이어 붙인 시퀀스 실행기 — M5에서
 
-## M1. 순수 시각 ORB-SLAM MVP (IMU 없음)
+## M1. 순수 시각 ORB-SLAM MVP (IMU 없음) ✅ 완화 조건으로 종료 (reports/M1.md 1절)
 
 - [x] `Map` / `Keyframe` / `MapPoint` 자료구조 (점당 descriptor `K ≤ 4` + 관측 방향 `n_k` + 거리 범위)
 - [x] 다중 descriptor 추가 규칙 (관측 각도 `> 25–30°` 또는 해밍 `> 35`), 시선 근접 1~2개 비교, 점 간 ratio test
@@ -50,11 +50,13 @@
 - [ ] KF culling을 ORB-SLAM3에 맞추기 (최근 KF 보호, 다른 KF 4개 이상) + 삼각측량·fuse 이웃 수(30 / 2차 20) ablation
 - [x] GT 새 점 깊이 검사(`diag.points`, tools/depth_check.py) — 생성 시점 깊이 편향 없음, 붕괴는 약한 추적의 포즈 점프에서 시작 (reports/M1.md 5.6절)
 - [x] 포즈 점프 대책: `track.vel_dt`(V1_03 섭동 붕괴 1 → 7), `track.jump_ratio`(리셋 증가, 깨끗한 실행 악화) — 기각 (reports/M1.md 5.7절). M2/M3에서 자이로·IMU 일관성 게이트로 재시도
-- [ ] M1 완료 조건: V1_02 섭동 붕괴 0 (ORB-SLAM3 단안 수준)
+- [x] M1 완료 조건(2026-12-06 완화): BA 발산 0, MH 섭동 붕괴 0, `1/d` vs XYZ 판정. V1 섭동 붕괴(V1_02 5/10)는 알려진 한계 → M2·M3에서 재검증
+- 남은 M1 항목(KF culling 정렬, 이웃 수 ablation, MH 회귀 원인, ORB-SLAM3 재실행)은 백로그로 둔다
 
 ## M2. 비키프레임 KLT 브리지 & 3종 특징점
 
 - [ ] KLT 전용점(GFTT, 빈 셀 보충) / ORB 전용점 / 공용점 분리 및 수명 관리
+- [ ] 재검증: V1_02·V1_03 섭동 세트 (M1 알려진 한계, 자이로 예측 일관성 게이트 포함)
 - [ ] 공용점 연결: KF ORB와 인접 KLT 트랙 매칭, 해당 KF 관측은 KLT 좌표 1개만 등록
 - [ ] 자이로 예측 + 단기 KLT (FB 0.5 px), Ceres pose-only (Huber + 2-pass)
 - [ ] KF 생성 판정: 유효 3D 점 하한, 시차, 시간 간격

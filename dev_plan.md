@@ -138,6 +138,7 @@ ORB 코너를 장기 KLT로 억지 추적하거나, KLT 코너로 재방문 매�
 - **작업:** `Map` / `Keyframe` / `MapPoint`(점당 다중 descriptor $K \le 4$ + 관측 방향), 공시 그래프, `SearchLocalPoints`, 공시 삼각측량, MapPoint/KF Culling, **Ceres 6-DoF 공시 Local BA**(`1/d` 자유 KF host vs XYZ 대조, 고정 고리 전체 관측 포함, 2-pass 3 px outlier drop).
 - **완료 조건:** EuRoC 11개에서 IMU 없이도 스케일 수축·발산 없이 동작하고, `1/d`(자유 KF host)가 XYZ와 동등한 정확도·재방문 일관성을 보임을 확인.
   - **`1/d` vs XYZ 동등성 판정 (초기값):** 같은 바이너리·섭동 반복 세트 기준으로 국소 RPE 1 / 5 / 10 m(이동·회전) 차이 **`±3%` 이내**, ATE·재방문 p50/p90 **악화 없음**(`+3%` 이내). E8에서 재host가 ATE −15% 대신 RPE +4~6%로 기각된 전례가 있으므로, ATE 개선만으로 RPE 악화를 상쇄하지 않는다.
+  - **(2026-12-06 완화, reports/M1.md 1절):** BA 발산 0 + MH 섭동 붕괴 0 + `1/d` vs XYZ 판정으로 M1을 종료한다. 순수 단안·루프 없음에서 V1 시퀀스 섭동 붕괴(V1_02 5/10)는 약한 추적의 포즈 점프에서 시작하는 알려진 한계로 두고, M2(자이로 예측)·M3(IMU)에서 재검증한다.
 
 ### M2. 비키프레임 KLT 브리지 & 3종 특징점 통합
 - **작업:** KLT 전용점(GFTT) + ORB 전용점 + 공용점 분리, 비키프레임 단기 KLT(FB 0.5 px) + Ceres pose-only, 통합 공시 Local BA(종류·옥타브 가중치 차등), 선택적 `octave 0` 서브픽셀 보정 ablation.
