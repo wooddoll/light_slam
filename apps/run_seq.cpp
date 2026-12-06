@@ -132,7 +132,7 @@ int main(int argc, char **argv)
         if (sys) {
             PhaseTimer total(&out, "total_ms");
             SE3 Twb;
-            if (!img.empty() && sys->track(f.t, img, &Twb)) {
+            if (!img.empty() && sys->track(f.t, img, f.imu, &Twb)) {
                 const Eigen::Quaterniond q = Twb.q();
                 const double qa[4] = {q.w(), q.x(), q.y(), q.z()};
                 out.pose(f.t, qa, Twb.t.data());

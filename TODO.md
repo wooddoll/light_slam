@@ -55,17 +55,22 @@
 
 ## M2. 비키프레임 KLT 브리지 & 3종 특징점
 
-- [ ] KLT 전용점(GFTT, 빈 셀 보충) / ORB 전용점 / 공용점 분리 및 수명 관리
-- [ ] 재검증: V1_02·V1_03 섭동 세트 (M1 알려진 한계, 자이로 예측 일관성 게이트 포함)
-- [ ] 공용점 연결: KF ORB와 인접 KLT 트랙 매칭, 해당 KF 관측은 KLT 좌표 1개만 등록
-- [ ] 자이로 예측 + 단기 KLT (FB 0.5 px), Ceres pose-only (Huber + 2-pass)
-- [ ] KF 생성 판정: 유효 3D 점 하한, 시차, 시간 간격
-- [ ] Local BA 관측 가중치 차등: `σ_klt ≈ 0.5 px`, `σ_orb ≈ 1.0·s^octave`
-- [ ] ablation: `octave 0` 서브픽셀 보정, KLT 점 수(150/300), 가중치 차등 on/off
-- [ ] 비용 비교: 프레임당 프론트엔드 시간 (M1 매 프레임 ORB 대비)
-- [ ] 특징점 설계 ablation (dev_plan M2): (a) FAST-ORB + KLT + 반경 연결 vs (b) GFTT 통합 + upright BRIEF(2~3단 다중 descriptor, |C| tie-break, 포즈 예측 스케일/워프)
-  - [ ] 1단계: (a)에서 ORB·KLT 점 위치 중복률 측정
-  - [ ] 지표: KF 매칭 inlier, 재방문 매칭 재현율, RPE 1 m, ATE, 프레임·KF당 비용, 점당 메모리
+진행 기록: `reports/M2.md`
+
+- [x] 결정성 결함 수정: 포인터 키 map 순회 → id 순서 (f7e77b6)
+- [x] 재검증: V1_02·V1_03 섭동 세트 + 자이로 예측·게이트 → 기본값 기각, 옵션 유지 (M2 3절)
+- [x] 특징점 설계 1단계: ORB·GFTT 위치 중복률 (중간값, 판정 불가) → 2단계 GT 매칭 비교: upright = oriented, GFTT 점당 1.3~1.6배 (M2 4절)
+- [x] KLT 브리지 1차 (ORB 시드, `front.klt`): 트랙 감소·리셋 증가, 비교용으로만 유지
+- [x] 통합 검출기 (`front.detector=gftt`): 3레벨 + 반경 2배에서 깨끗한 11개 ATE −43%, RPE 1 m −42%, 리셋 18 (M1 5)
+  - [x] KLT 좌표를 KF 관측으로 쓰면 정확도 악화 → KF에서 새로 검출 (`gftt.keep_tracks=0`)
+- [ ] 섭동 세트 판정 (`p_gL3`: V1_02·V1_03·MH_03·MH_05 × 10)
+- [ ] 리셋 원인: V2_03 10, MH_01 시작부 3, V1_03 3
+- [ ] gftt 구성에서 `track.gyro_pred` 끔 비교 (3절 기각과 정합)
+- [ ] 비용: LK 창 11/15, `klt.fb_levels=1`, 점 수, 프레임당 정밀 측정 (단독 실행)
+- [ ] 재방문 매칭 재현율 실제 지도로 확인 (M4 전제)
+- [ ] dev_plan 2.1절 공용점 KF 관측 좌표 문구 검토 (사용자 확인)
+- [ ] Local BA 관측 가중치 차등 (KLT/ORB 구분이 없어져 재검토 필요)
+- [ ] 비용 비교표: 프레임당 프론트엔드 시간 (M1 매 프레임 ORB 대비)
 
 ## M3. IMU 통합 & 2단계 초기화
 

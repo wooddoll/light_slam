@@ -4,8 +4,10 @@
 #include <chrono>
 #include <cmath>
 #include <map>
+#include <stdexcept>
 
 #include <opencv2/calib3d.hpp>
+#include <opencv2/video/tracking.hpp>
 
 namespace ls {
 
@@ -37,6 +39,26 @@ void SystemParams::declare(Config *c)
     c->declare("track.jump_ratio", "0", "suspect pose: step > ratio x motion-model step; no keyframe, velocity and last frame kept (0 = off)");
     c->declare("track.jump_floor", "0.005", "suspect pose also needs step > floor x reference keyframe median depth");
     c->declare("track.jump_max", "3", "consecutive suspect frames before one is accepted anyway");
+    c->declare("track.gyro_pred", "0", "motion model rotation from the gyro (1 = on)");
+    c->declare("track.gyro_gate_deg", "0", "suspect pose: tracked rotation differs from the gyro by more than this (deg; 0 = off)");
+    c->declare("front.detector", "orb", "keypoints: orb (M1) | gftt (GFTT + upright BRIEF, KLT tracks kept as keypoints; implies front.klt)");
+    c->declare("gftt.n", "400", "gftt: keypoints per image (tracks + new corners)");
+    c->declare("gftt.min_dist", "12", "gftt: minimum corner distance / free radius around tracks (px)");
+    c->declare("gftt.keep_tracks", "1", "gftt: KLT tracks become keyframe keypoints (0: fresh corners, map points re-found by descriptor around the KLT pose)");
+    c->declare("gftt.levels", "1", "gftt: detection levels (1: single level; > 1: octaves 0, step, ... with ORB octave logic)");
+    c->declare("gftt.level_step", "2", "gftt: octave step between detection levels");
+    c->declare("gftt.radius", "1.0", "gftt: local map search radius factor");
+    c->declare("gftt.quality", "0.01", "gftt: relative minimum eigenvalue");
+    c->declare("front.klt", "0", "KLT bridge: ORB only on keyframe frames, map point KLT tracks between (1 = on)");
+    c->declare("klt.fb_px", "0.5", "KLT forward-backward limit (px; 0 = no backward pass)");
+    c->declare("klt.win", "21", "KLT window (px)");
+    c->declare("klt.fb_levels", "-1", "KLT backward pass pyramid levels (-1: klt.levels; VINS uses 1)");
+    c->declare("klt.iters", "30", "KLT iterations per level");
+    c->declare("klt.levels", "3", "KLT pyramid levels above the image");
+    c->declare("klt.kf_ratio", "0.7", "ORB keyframe frame when KLT inliers < ratio x seeded tracks");
+    c->declare("klt.min", "50", "ORB keyframe frame when KLT inliers fall below this");
+    c->declare("klt.carry", "1", "keep KLT tracks the ORB keyframe frame did not re-match, if they fit its pose (1 = on)");
+    c->declare("klt.predict", "1", "KLT initial flow from the motion-model pose (1 = on)");
     c->declare("track.reloc_min_inliers", "50", "lost: local map inliers to accept a relocalization");
     c->declare("kf.min_frames", "0", "frames between keyframes, minimum");
     c->declare("kf.min_baseline", "0", "no keyframe while baseline to the last keyframe / its median depth is below this, unless tracking is weak or the map young (0 = off)");
@@ -85,6 +107,8 @@ SystemParams SystemParams::from(const Config &c)
     p.jump_ratio = c.num("track.jump_ratio");
     p.jump_floor = c.num("track.jump_floor");
     p.jump_max = c.integer("track.jump_max");
+    p.gyro_pred = c.integer("track.gyro_pred") != 0;
+    p.gyro_gate_deg = c.num("track.gyro_gate_deg");
     p.kf_min_frames = c.integer("kf.min_frames");
     p.kf_weak_ratio = c.num("kf.weak_ratio");
     p.kf_young_kfs = c.integer("kf.young_kfs");
@@ -100,13 +124,35 @@ SystemParams SystemParams::from(const Config &c)
     p.cull_found_ratio = c.num("cull.found_ratio");
     p.kf_redundant = c.num("kfcull.redundant");
     p.diag_points = c.integer("diag.points") != 0;
+    p.klt = c.integer("front.klt") != 0;
+    p.klt_fb = c.num("klt.fb_px");
+    p.klt_win = c.integer("klt.win");
+    p.klt_levels = c.integer("klt.levels");
+    p.klt_iters = c.integer("klt.iters");
+    p.klt_fb_levels = c.integer("klt.fb_levels");
+    p.klt_kf_ratio = c.num("klt.kf_ratio");
+    p.klt_min = c.integer("klt.min");
+    p.klt_predict = c.integer("klt.predict") != 0;
+    p.klt_carry = c.integer("klt.carry") != 0;
+    const std::string det = c.str("front.detector");
+    if (det != "orb" && det != "gftt") throw std::runtime_error("front.detector: orb | gftt");
+    p.gftt = det == "gftt";
+    if (p.gftt) p.klt = true;
+    p.gftt_p.n = c.integer("gftt.n");
+    p.gftt_p.min_dist = c.num("gftt.min_dist");
+    p.gftt_p.quality = c.num("gftt.quality");
+    p.gftt_keep = c.integer("gftt.keep_tracks") != 0;
+    p.gftt_radius = c.num("gftt.radius");
+    p.gftt_p.levels = c.integer("gftt.levels");
+    p.gftt_p.level_step = c.integer("gftt.level_step");
+    p.gftt_p.scale = p.orb.scale;
     return p;
 }
 
 std::vector<std::string> System::timing_columns()
 {
     return {"orb_ms", "track_ms", "lm_ms", "tri_ms", "fuse_ms", "ba_ms", "kfcull_ms", "n_kp", "n_inliers", "n_local_kf", "n_local_mp", "n_new_mp", "ba_free", "ba_fixed",
-            "ba_pts", "ba_obs", "ba_outliers", "ba_reject", "ba_scale", "new_depth_ratio", "new_near_frac", "n_kfs", "track_path", "lkf_age_med", "lkf_age_max", "ref_age", "tri_starved", "suspect"};
+            "ba_pts", "ba_obs", "ba_outliers", "ba_reject", "ba_scale", "new_depth_ratio", "new_near_frac", "n_kfs", "track_path", "lkf_age_med", "lkf_age_max", "ref_age", "tri_starved", "suspect", "gyro_err_deg", "klt", "klt_ms", "n_klt", "n_klt_inl", "n_seed", "n_seed_m", "lk_ms", "pyr_ms", "n_carry", "n_klt_all"};
 }
 
 namespace {
@@ -123,16 +169,104 @@ System::System(const Camera &cam, const SystemParams &p, Output *out) : p_(p), m
     map_.params = p.map;
 }
 
+bool System::track(double t, const cv::Mat &img, const std::vector<ImuSample> &imu, SE3 *T_wb)
+{
+    for (const auto &s : imu)
+        if (imu_buf_.empty() || s.t > imu_buf_.back().t) imu_buf_.push_back(s);
+    // keep what the motion model may still need (last tracked frame), at most a few seconds
+    const double keep_from = std::max(have_last_ ? last_.t - 0.05 : t - 0.05, t - 5.0);
+    while (imu_buf_.size() > 2 && imu_buf_[1].t < keep_from) imu_buf_.pop_front();
+    return track(t, img, T_wb);
+}
+
+bool System::gyro_delta(double t0, double t1, Mat3 *dR) const
+{
+    if (imu_buf_.size() < 2 || imu_buf_.front().t > t0 || imu_buf_.back().t < t1 || t1 <= t0) return false;
+    auto w_at = [&](double t) {
+        size_t j = 1;
+        while (j + 1 < imu_buf_.size() && imu_buf_[j].t < t) j++;
+        const ImuSample &a = imu_buf_[j - 1], &b = imu_buf_[j];
+        const double s = b.t > a.t ? std::min(1.0, std::max(0.0, (t - a.t) / (b.t - a.t))) : 0.0;
+        return Vec3((1 - s) * a.gyr[0] + s * b.gyr[0], (1 - s) * a.gyr[1] + s * b.gyr[1], (1 - s) * a.gyr[2] + s * b.gyr[2]);
+    };
+    // midpoint integration over the sample boundaries inside [t0, t1]
+    std::vector<double> ts{t0};
+    for (const auto &s : imu_buf_)
+        if (s.t > t0 && s.t < t1) ts.push_back(s.t);
+    ts.push_back(t1);
+    Mat3 R = Mat3::Identity();
+    for (size_t k = 1; k < ts.size(); k++) {
+        const double dt = ts[k] - ts[k - 1];
+        if (dt <= 0) continue;
+        const Vec3 th = w_at(0.5 * (ts[k] + ts[k - 1])) * dt;
+        const double a = th.norm();
+        if (a > 1e-12) R = R * Eigen::AngleAxisd(a, th / a).toRotationMatrix();
+    }
+    *dR = R;
+    return true;
+}
+
+Mat3 System::gyro_cam_delta(const Mat3 &dRb) const
+{
+    // R_wb(t1) = R_wb(t0) dRb, R_wc = R_wb R_bc  =>  R_{c1 c0} = R_cb dRb^T R_bc
+    const Mat3 &R_bc = cam_.T_bc.R;
+    return R_bc.transpose() * dRb.transpose() * R_bc;
+}
+
 bool System::track(double t, const cv::Mat &img, SE3 *T_wb)
 {
-    auto t0 = std::chrono::steady_clock::now();
     cur_ = Frame();
     cur_.id = frame_id_++;
     cur_.t = t;
-    cur_.f = extract_orb(img, cam_, p_.orb);
-    cur_.reset_matches();
-    out_->value("orb_ms", ms_since(t0));
-    out_->value("n_kp", (double)cur_.f->size());
+    int klt = 0;  // 0: no KLT pose, 1: KLT pose but a keyframe frame is due, 2: KLT frame
+    auto extract = [&]() {
+        const auto te = std::chrono::steady_clock::now();
+        if (p_.gftt) {
+            // KLT tracks stay keypoints (their map points too when the KLT pose holds)
+            std::vector<cv::Point2f> tp;
+            std::vector<MapPoint *> tm;
+            if (klt > 0 && p_.gftt_keep)
+                for (size_t i = 0; i < cur_.f->size(); i++) {
+                    tp.push_back(cur_.f->kps[i].pt);
+                    tm.push_back(klt == 1 && cur_.mps[i] && !cur_.outlier[i] ? cur_.mps[i] : nullptr);
+                }
+            std::vector<int> ti;
+            cur_.f = extract_gftt(img, cam_, p_.gftt_p, tp, &ti);
+            cur_.reset_matches();
+            for (size_t i = 0; i < ti.size(); i++)
+                if (ti[i] >= 0 && tm[i]) cur_.mps[ti[i]] = tm[i];
+        } else {
+            cur_.f = extract_orb(img, cam_, p_.orb);
+            cur_.reset_matches();
+        }
+        out_->value("orb_ms", ms_since(te));
+        out_->value("n_kp", (double)cur_.f->size());
+    };
+    // KLT bridge: a frame between keyframes is tracked from the last frame without ORB
+    std::vector<cv::Mat> pyr;
+    std::vector<MapPoint *> seeds;
+    if (p_.klt) {
+        const auto tp = std::chrono::steady_clock::now();
+        cv::buildOpticalFlowPyramid(img, pyr, cv::Size(p_.klt_win, p_.klt_win), p_.klt_levels);
+        out_->value("pyr_ms", ms_since(tp));
+        if (state_ == State::Ok && !klt_pts_.empty() && have_last_) klt = klt_track(pyr);
+        klt_carry_pts_.clear(), klt_carry_kpu_.clear(), klt_carry_mps_.clear();
+        if (klt == 1) {
+            // seeds: map points to re-find by descriptor around the KLT pose (ORB, or gftt without
+            // kept tracks); carry: KLT tracks kept if the ORB frame misses them (ORB only)
+            for (size_t i = 0; i < cur_.mps.size(); i++) {
+                if (!cur_.mps[i] || cur_.outlier[i]) continue;
+                if (!p_.gftt || !p_.gftt_keep) seeds.push_back(cur_.mps[i]);
+                if (!p_.gftt) {
+                    klt_carry_pts_.push_back(cur_.f->kps[i].pt);
+                    klt_carry_kpu_.push_back(cur_.f->kpu[i]);
+                    klt_carry_mps_.push_back(cur_.mps[i]);
+                }
+            }
+        }
+        out_->value("klt", klt);
+    }
+    if (klt != 2) extract();
 
     auto t1 = std::chrono::steady_clock::now();
     bool ok = false;
@@ -143,12 +277,25 @@ bool System::track(double t, const cv::Mat &img, SE3 *T_wb)
         if (ok) {
             *T_wb = cur_.T_cw.inv() * cam_.T_bc.inv();
             last_ = cur_, have_last_ = true;
+            if (p_.klt) klt_pyr_ = pyr, klt_seed(true);
         }
         return ok;
     }
     bool tracked = false;
-    if (state_ == State::Ok) {
-        tracked = have_vel_ ? track_motion() : false;
+    if (state_ == State::Ok && klt == 2) {
+        tracked = true;  // pose and n_inliers_ from klt_track
+        out_->value("track_path", 5);
+    } else if (state_ == State::Ok && klt == 1 && p_.gftt && p_.gftt_keep) {
+        tracked = track_local_map();  // map points of the tracks already attached, KLT pose
+        out_->value("track_path", tracked ? 4 : 2);
+        if (!tracked) tracked = track_reference() && track_local_map();
+    } else if (state_ == State::Ok && klt == 1) {
+        tracked = track_seeded(seeds);
+        out_->value("track_path", tracked ? 4 : 2);
+        if (!tracked) tracked = track_reference() && track_local_map();
+    } else if (state_ == State::Ok) {
+        // the projection search needs ORB keypoints in the last frame (a KLT frame has none)
+        tracked = have_vel_ && !last_.f->desc.empty() ? track_motion() : false;
         out_->value("track_path", tracked ? 1 : 2);
         if (!tracked) tracked = track_reference();
         if (tracked) tracked = track_local_map();
@@ -170,6 +317,14 @@ bool System::track(double t, const cv::Mat &img, SE3 *T_wb)
         const double pred = (predict().center() - c_last).norm();
         suspect = step > p_.jump_ratio * pred && step > p_.jump_floor * ref_kf_->median_depth() && n_suspect_ < p_.jump_max;
     }
+    // gyro consistency (independent of vision): the tracked rotation since the last frame
+    Mat3 dRb;
+    if (tracked && state_ == State::Ok && have_last_ && gyro_delta(last_.t, cur_.t, &dRb)) {
+        const Mat3 E = gyro_cam_delta(dRb).transpose() * (cur_.T_cw.R * last_.T_cw.R.transpose());
+        const double err = std::acos(std::min(1.0, std::max(-1.0, 0.5 * (E.trace() - 1.0)))) * 180.0 / M_PI;
+        out_->value("gyro_err_deg", err);
+        if (p_.gyro_gate_deg > 0 && err > p_.gyro_gate_deg && n_suspect_ < p_.jump_max) suspect = true;
+    }
     n_suspect_ = suspect ? n_suspect_ + 1 : 0;
     out_->value("suspect", suspect ? 1 : 0);
     if (tracked && suspect) {
@@ -185,7 +340,8 @@ bool System::track(double t, const cv::Mat &img, SE3 *T_wb)
         lost_count_ = 0;
         have_vel_ = have_last_;
         if (have_last_) vel_ = cur_.T_cw * last_.T_cw.inv(), vel_dt_ = cur_.t - last_.t;
-        if (need_keyframe()) {
+        // KLT bridge: every tracked ORB frame is a keyframe frame (KLT asked for it or was lost)
+        if (p_.klt ? klt != 2 : need_keyframe()) {
             auto t2 = std::chrono::steady_clock::now();
             KeyFrame *kf = create_keyframe();
             local_mapping(kf);
@@ -195,11 +351,13 @@ bool System::track(double t, const cv::Mat &img, SE3 *T_wb)
         for (size_t i = 0; i < cur_.mps.size(); i++)
             if (cur_.outlier[i]) cur_.mps[i] = nullptr;
         last_ = cur_, have_last_ = true;
+        if (p_.klt) klt_pyr_ = pyr, klt_seed(klt != 2);
         *T_wb = cur_.T_cw.inv() * cam_.T_bc.inv();
         ok = true;
     } else {
         state_ = State::Lost;
         have_vel_ = false;
+        klt_pts_.clear(), klt_mps_.clear(), klt_kpu_.clear();
         lost_count_++;
         if (map_.n_keyframes() <= 5 || lost_count_ > p_.lost_frames) reset("tracking lost");
     }
@@ -313,11 +471,133 @@ void System::initialize()
 
 SE3 System::predict() const
 {
-    if (!p_.vel_dt || vel_dt_ <= 0) return vel_ * last_.T_cw;
-    const double k = (cur_.t - last_.t) / vel_dt_;
-    const Eigen::AngleAxisd aa(vel_.R);
-    const SE3 v(Eigen::AngleAxisd(aa.angle() * k, aa.axis()).toRotationMatrix(), vel_.t * k);
+    SE3 v = vel_;
+    if (p_.vel_dt && vel_dt_ > 0) {
+        const double k = (cur_.t - last_.t) / vel_dt_;
+        const Eigen::AngleAxisd aa(vel_.R);
+        v = SE3(Eigen::AngleAxisd(aa.angle() * k, aa.axis()).toRotationMatrix(), vel_.t * k);
+    }
+    Mat3 dRb;
+    if (p_.gyro_pred && gyro_delta(last_.t, cur_.t, &dRb)) v.R = gyro_cam_delta(dRb);
     return v * last_.T_cw;
+}
+
+int System::klt_track(const std::vector<cv::Mat> &pyr)
+{
+    const auto t0 = std::chrono::steady_clock::now();
+    const SE3 Tp = have_vel_ ? predict() : last_.T_cw;
+    std::vector<cv::Point2f> p1 = klt_pts_;
+    int flags = 0;
+    if (p_.klt_predict && have_vel_) {
+        // shift by the predicted motion of the map point (undistorted pixels; distortion is smooth)
+        const Mat3 Rrel = Tp.R * last_.T_cw.R.transpose();
+        for (size_t i = 0; i < p1.size(); i++) {
+            MapPoint *p = klt_mps_[i];
+            if (!p || p->bad) {
+                // no depth: rotation only (point at infinity)
+                const Vec2 &u = klt_kpu_[i];
+                const Vec3 r = Rrel * Vec3((u.x() - cam_.cx) / cam_.fx, (u.y() - cam_.cy) / cam_.fy, 1.0);
+                if (r.z() <= 0) continue;
+                const Vec2 d = cam_.project(r) - u;
+                p1[i].x += (float)d.x(), p1[i].y += (float)d.y();
+                continue;
+            }
+            const Vec3 a = last_.T_cw * p->X, b = Tp * p->X;
+            if (a.z() <= 0 || b.z() <= 0) continue;
+            const Vec2 d = cam_.project(b) - cam_.project(a);
+            p1[i].x += (float)d.x(), p1[i].y += (float)d.y();
+        }
+        flags = cv::OPTFLOW_USE_INITIAL_FLOW;
+    }
+    const cv::Size win(p_.klt_win, p_.klt_win);
+    const cv::TermCriteria crit(cv::TermCriteria::COUNT | cv::TermCriteria::EPS, p_.klt_iters, 0.01);
+    std::vector<uchar> st, st2;
+    std::vector<float> err;
+    cv::calcOpticalFlowPyrLK(klt_pyr_, pyr, klt_pts_, p1, st, err, win, p_.klt_levels, crit, flags);
+    std::vector<cv::Point2f> p0 = klt_pts_;
+    // backward pass from the forward result (a 1-level check is cheap: the motion is undone already)
+    const int fbl = p_.klt_fb_levels >= 0 ? std::min(p_.klt_fb_levels, p_.klt_levels) : p_.klt_levels;
+    if (p_.klt_fb > 0) cv::calcOpticalFlowPyrLK(pyr, klt_pyr_, p1, p0, st2, err, win, fbl, crit, cv::OPTFLOW_USE_INITIAL_FLOW);
+    else st2.assign(p1.size(), 1);
+    out_->value("lk_ms", ms_since(t0));
+    auto f = std::make_shared<Features>();
+    std::vector<MapPoint *> mps;
+    const float w = (float)cam_.width, h = (float)cam_.height;
+    for (size_t i = 0; i < p1.size(); i++) {
+        MapPoint *p = klt_mps_[i] && !klt_mps_[i]->bad ? klt_mps_[i] : nullptr;
+        if (!st[i] || !st2[i] || (!p && !(p_.gftt && p_.gftt_keep))) continue;
+        const cv::Point2f &q = p1[i];
+        if (q.x < 0 || q.y < 0 || q.x >= w || q.y >= h) continue;
+        const float dx = p0[i].x - klt_pts_[i].x, dy = p0[i].y - klt_pts_[i].y;
+        if (p_.klt_fb > 0 && dx * dx + dy * dy > p_.klt_fb * p_.klt_fb) continue;
+        f->kps.emplace_back(q, 7.f, -1.f, 0.f, 0);
+        mps.push_back(p);
+    }
+    f->kpu = cam_.undistort(f->kps);
+    f->grid.assign(Features::GW * Features::GH, {});
+    cur_.f = f;
+    cur_.reset_matches();
+    int n_mp = 0;
+    for (size_t i = 0; i < mps.size(); i++) cur_.mps[i] = mps[i], n_mp += mps[i] != nullptr;
+    cur_.T_cw = Tp;
+    const int inl = n_mp >= 10 ? optimize_pose(cur_, cam_, pyr_) : 0;
+    n_inliers_ = inl;
+    out_->value("klt_ms", ms_since(t0));
+    out_->value("n_klt", (double)n_mp);
+    out_->value("n_klt_all", (double)mps.size());
+    out_->value("n_klt_inl", inl);
+    if (inl < p_.min_inliers) return 0;
+    const bool due = inl < p_.klt_kf_ratio * klt_seed_n_ || inl < p_.klt_min || cur_.id - last_kf_frame_ >= p_.kf_max_frames;
+    return due ? 1 : 2;
+}
+
+bool System::track_seeded(const std::vector<MapPoint *> &seeds)
+{
+    // cur_.T_cw is the KLT pose: the KLT-tracked points are searched in a small window first
+    for (MapPoint *p : seeds) p->track_frame = cur_.id;
+    const int n = matcher_.search_local(cur_, seeds, 1.0);
+    out_->value("n_seed", (double)seeds.size());
+    out_->value("n_seed_m", n);
+    if (n < 20) return false;
+    const int inl = optimize_pose(cur_, cam_, pyr_);
+    for (size_t i = 0; i < cur_.mps.size(); i++)
+        if (cur_.outlier[i]) cur_.mps[i] = nullptr, cur_.outlier[i] = false;
+    return inl >= 10 && track_local_map();
+}
+
+void System::klt_seed(bool fresh)
+{
+    // tracks of cur_'s inlier map points (an ORB frame: all its matches; a KLT frame: the survivors)
+    klt_pts_.clear(), klt_mps_.clear(), klt_kpu_.clear();
+    int n_mp = 0;
+    for (size_t i = 0; i < cur_.mps.size(); i++) {
+        MapPoint *p = cur_.mps[i];
+        const bool good = p && !p->bad && !cur_.outlier[i];
+        if (!good && !(p_.gftt && p_.gftt_keep)) continue;  // kept tracks: every keypoint, map point or not
+        klt_pts_.push_back(cur_.f->kps[i].pt);
+        klt_kpu_.push_back(cur_.f->kpu[i]);
+        klt_mps_.push_back(good ? p : nullptr);
+        n_mp += good;
+    }
+    if (fresh && p_.klt_carry && !klt_carry_mps_.empty()) {
+        // tracks ORB did not re-find stay alive when they fit the new pose (chi2 5.991 at 1 px)
+        for (MapPoint *p : klt_mps_)
+            if (p) p->fuse_for = -2000 - cur_.id;  // membership marker
+        int n = 0;
+        for (size_t i = 0; i < klt_carry_mps_.size(); i++) {
+            MapPoint *p = klt_carry_mps_[i];
+            if (p->bad || p->fuse_for == -2000 - cur_.id) continue;
+            const Vec3 Xc = cur_.T_cw * p->X;
+            if (Xc.z() <= 0 || (cam_.project(Xc) - klt_carry_kpu_[i]).squaredNorm() > 5.991) continue;
+            klt_pts_.push_back(klt_carry_pts_[i]);
+            klt_kpu_.push_back(klt_carry_kpu_[i]);
+            klt_mps_.push_back(p);
+            n++, n_mp++;
+        }
+        out_->value("n_carry", n);
+    }
+    klt_carry_mps_.clear();
+    if (fresh) klt_seed_n_ = n_mp;
 }
 
 bool System::track_motion()
@@ -381,7 +661,7 @@ bool System::relocalize()
 
 void System::update_local_map()
 {
-    std::map<KeyFrame *, int> cnt;
+    IdMap<KeyFrame, int> cnt;
     for (size_t i = 0; i < cur_.mps.size(); i++) {
         MapPoint *p = cur_.mps[i];
         if (!p) continue;
@@ -444,7 +724,7 @@ void System::search_local_points()
         p->n_visible++;
         n_vis++;
     }
-    if (n_vis > 0) matcher_.search_local(cur_, local_mps_, 1.0);
+    if (n_vis > 0) matcher_.search_local(cur_, local_mps_, p_.gftt ? p_.gftt_radius : 1.0);
 }
 
 bool System::track_local_map()
@@ -738,6 +1018,7 @@ void System::reset(const std::string &reason)
     lost_count_ = 0;
     n_suspect_ = 0;
     last_ = Frame();
+    klt_pts_.clear(), klt_mps_.clear(), klt_kpu_.clear(), klt_pyr_.clear();
 }
 
 void System::finish()

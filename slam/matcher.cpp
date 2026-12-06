@@ -83,7 +83,7 @@ int Matcher::search_local(Frame &cur, const std::vector<MapPoint *> &pts, double
         const Vec3 v = p->X - Ow;
         const double dist = v.norm();
         const int lvl = p->predict_level(dist, pyr_);
-        const double r = th * radius_by_cos(p->normal.dot(v / dist)) * pyr_.s[lvl];
+        const double r = th * radius_by_cos(p->normal.dot(v / dist)) * pyr_.s[cur.f->single_level ? 0 : lvl];
         const auto cand = cur.f->in_area(u.x(), u.y(), r, std::max(0, lvl - 1), lvl);
         const Vec3 view = v / dist;
         int best = 256, second = 256, bi = -1, blvl = -1, slvl = -1;
@@ -227,7 +227,7 @@ int Matcher::fuse(Map &map, KeyFrame *kf, const std::vector<MapPoint *> &pts, do
         if (dist < 0.8 * p->min_dist || dist > 1.2 * p->max_dist) continue;
         if (p->normal.dot(v) < 0.5 * dist) continue;
         const int lvl = p->predict_level(dist, pyr_);
-        const double r = th * pyr_.s[lvl];
+        const double r = th * pyr_.s[kf->f->single_level ? 0 : lvl];
         const auto cand = kf->f->in_area(u.x(), u.y(), r);
         const Vec3 view = v / dist;
         int best = 256, bi = -1;

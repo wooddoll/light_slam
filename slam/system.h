@@ -18,6 +18,7 @@
 
 #include "camera.h"
 #include "config.h"
+#include "dataset.h"
 #include "frame.h"
 #include "map.h"
 #include "matcher.h"
@@ -35,11 +36,28 @@ struct SystemParams {
     double init_min_parallax_deg = 1.0, init_window = 100.0;
     double th_motion = 15.0;
     int min_inliers = 30, lost_frames = 20;
-    int reloc_kfs = 0, reloc_min_inliers = 50;
+    int reloc_kfs = 0, reloc_min_inliers = 50;  // relocalization candidates (0 = off), acceptance
     bool vel_dt = false;          // motion model scaled by the frame gap (dropped frames)
     double jump_ratio = 0;        // suspect pose: step > ratio x predicted step (0 = off) ...
     double jump_floor = 0.005;    // ... and step > floor x reference median depth
-    int jump_max = 3;             // consecutive suspect frames before one is accepted anyway  // relocalization candidates (0 = off), acceptance
+    int jump_max = 3;             // consecutive suspect frames before one is accepted anyway
+    bool gyro_pred = false;       // motion model rotation from the gyro (M2, dev_plan 2.3)
+    double gyro_gate_deg = 0;     // suspect pose: tracked rotation differs from the gyro by more (0 = off)
+    // KLT bridge (M2, dev_plan 2.3): ORB only on keyframe frames, KLT tracks of map points between
+    bool klt = false;
+    double klt_fb = 0.5;          // forward-backward limit (px; 0 = no backward pass)
+    int klt_win = 21, klt_levels = 3, klt_iters = 30;
+    int klt_fb_levels = -1;       // pyramid levels of the backward pass (-1: klt_levels; VINS uses 1)
+    double klt_kf_ratio = 0.7;    // keyframe (ORB frame) when KLT inliers < ratio x seeded tracks
+    int klt_min = 50;             // ... or fewer than this
+    bool klt_carry = true;        // keep KLT tracks the ORB frame did not re-match (if they fit its pose)
+    bool klt_predict = true;      // initial flow from the motion-model pose
+    // unified detector (dev_plan M2 design b): GFTT + upright BRIEF on keyframe frames, every
+    // KLT track (with or without a map point) becomes a keypoint there; implies klt
+    bool gftt = false;
+    double gftt_radius = 1.0;     // local map search radius factor (single level: no octave scaling)
+    bool gftt_keep = true;        // tracks become keyframe keypoints (0: fresh corners, map points re-found by descriptor)
+    GfttParams gftt_p;
     int kf_min_frames = 0, kf_max_frames = 20;
     double kf_weak_ratio = 0;
     int kf_young_kfs = 0;
@@ -65,6 +83,8 @@ public:
     // one image; returns true and the body pose (world = first camera of the current map) when
     // tracking is good
     bool track(double t, const cv::Mat &img, SE3 *T_wb);
+    // same, with the IMU samples in (previous frame, t] (gyro prediction and gate, M2)
+    bool track(double t, const cv::Mat &img, const std::vector<ImuSample> &imu, SE3 *T_wb);
     void finish();  // final keyframe trajectory into kf_traj.txt
 
     static std::vector<std::string> timing_columns();
@@ -104,6 +124,25 @@ private:
     double vel_dt_ = 0;  // time span of vel_
     int n_suspect_ = 0;  // consecutive suspect frames
     SE3 predict() const;  // motion model pose of cur_ from last_
+    // gyro rotation R_{b(t0) <- b(t1)} (zero bias), false without IMU coverage
+    bool gyro_delta(double t0, double t1, Mat3 *dR) const;
+    Mat3 gyro_cam_delta(const Mat3 &dRb) const;  // camera rotation R_{c(t1) <- c(t0)}
+    std::deque<ImuSample> imu_buf_;
+
+    // KLT bridge state, all belonging to last_ (the image the tracks are in)
+    // non-keyframe frame: 0 no pose, 1 pose but an ORB keyframe frame is due, 2 KLT frame done
+    int klt_track(const std::vector<cv::Mat> &pyr);
+    bool track_seeded(const std::vector<MapPoint *> &seeds);  // ORB frame: search around the KLT pose
+    void klt_seed(bool fresh);  // tracks from cur_'s inliers (fresh: an ORB frame, new seed count)
+    std::vector<cv::Mat> klt_pyr_;
+    std::vector<cv::Point2f> klt_pts_;
+    std::vector<MapPoint *> klt_mps_;  // null: a track without a map point (gftt)
+    std::vector<Vec2> klt_kpu_;        // undistorted klt_pts_
+    int klt_seed_n_ = 0;               // tracks with map points at the last keyframe frame
+    // KLT tracks of the frame before ORB was extracted (carried over if ORB does not re-find them)
+    std::vector<cv::Point2f> klt_carry_pts_;
+    std::vector<Vec2> klt_carry_kpu_;
+    std::vector<MapPoint *> klt_carry_mps_;
     // initialization
     bool have_init_ref_ = false;
     Frame init_ref_;

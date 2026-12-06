@@ -21,6 +21,18 @@ struct OrbParams {
     int cell_px = 40;  // bucketing cell (level-0 pixels)
 };
 
+// Unified detector (dev_plan M2 design b): GFTT corners, upright BRIEF (ORB descriptor with angle
+// 0) at level 0. Existing KLT tracks are kept as keypoints and new corners fill the free space.
+struct GfttParams {
+    int n = 400;              // keypoints per keyframe image (tracks + new corners)
+    double min_dist = 12.0;   // minimum corner distance, also the free radius around tracks (px)
+    double quality = 0.01;    // relative minimum eigenvalue
+    int block = 3;            // eigenvalue block size
+    int levels = 1;           // detection levels; > 1: octaves 0, step, 2 step, ... of the ORB pyramid
+    int level_step = 2;       // (keypoints then behave like ORB octaves: not single-level)
+    double scale = 1.2;       // ORB pyramid factor (set from orb.scale)
+};
+
 // Scale pyramid factors shared by extraction, matching and optimization.
 struct Pyramid {
     std::vector<double> s, s2, inv_s2;  // scale^l, scale^2l, 1/scale^2l
@@ -36,6 +48,9 @@ struct Features {
     static constexpr int GW = 64, GH = 48;
     double gx0 = 0, gy0 = 0, ginv_w = 0, ginv_h = 0;
     std::vector<std::vector<int>> grid;
+    // single-level keypoints (unified detector): level filters of in_area are ignored and map
+    // points take a scale range around their observed distance (no octave)
+    bool single_level = false;
 
     size_t size() const { return kps.size(); }
     const uint8_t *d(int i) const { return desc.ptr<uint8_t>(i); }
@@ -43,6 +58,9 @@ struct Features {
 };
 
 std::shared_ptr<Features> extract_orb(const cv::Mat &img, const PinholeCamera &cam, const OrbParams &p);
+// tracks: KLT positions in img; *track_idx[i] = keypoint of track i, or -1 (dropped at the border)
+std::shared_ptr<Features> extract_gftt(const cv::Mat &img, const PinholeCamera &cam, const GfttParams &p,
+                                       const std::vector<cv::Point2f> &tracks, std::vector<int> *track_idx);
 
 int hamming(const uint8_t *a, const uint8_t *b);  // 256-bit descriptors
 

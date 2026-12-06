@@ -186,7 +186,8 @@ void Map::update_normal_depth(MapPoint *p, const Pyramid &pyr) const
     p->normal = n.normalized();
     KeyFrame *r = p->ref && p->obs.count(p->ref) ? p->ref : p->sorted_obs().front().first;
     const double dist = (p->X - r->T_cw.center()).norm();
-    const int lvl = r->f->kps[p->obs.at(r)].octave;
+    // single-level keypoints have no octave: centre the scale range on the observed distance
+    const int lvl = r->f->single_level ? (int)pyr.s.size() / 2 : r->f->kps[p->obs.at(r)].octave;
     p->max_dist = dist * pyr.s[lvl];
     p->min_dist = p->max_dist / pyr.s.back();
 }
