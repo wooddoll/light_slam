@@ -41,8 +41,8 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
 {
     BaStats st;
     st.n_free = (int)free_kfs.size(), st.n_fixed = (int)fixed_kfs.size();
-    std::map<KeyFrame *, std::unique_ptr<PoseBlock>> poses;
-    std::map<KeyFrame *, bool> is_free;
+    IdMap<KeyFrame, std::unique_ptr<PoseBlock>> poses;
+    IdMap<KeyFrame, bool> is_free;
     for (auto *k : free_kfs) poses[k].reset(new PoseBlock), poses[k]->set(k->T_cw), is_free[k] = true;
     for (auto *k : fixed_kfs) poses[k].reset(new PoseBlock), poses[k]->set(k->T_cw), is_free[k] = false;
 
@@ -143,7 +143,7 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
         }
         return Vec3(X[i][0], X[i][1], X[i][2]);
     };
-    std::map<MapPoint *, size_t> pidx;
+    IdMap<MapPoint, size_t> pidx;
     for (size_t i = 0; i < pts.size(); i++) pidx[pts[i]] = i;
     auto is_outlier = [&](const ObsRef &o) {
         const SE3 T = poses[o.k]->get();
@@ -303,7 +303,7 @@ BaStats local_ba(Map &map, KeyFrame *kf, const PinholeCamera &cam, const Pyramid
             }
     std::sort(pts.begin(), pts.end(), [](MapPoint *a, MapPoint *b) { return a->id < b->id; });
     // fixed ring: other keyframes observing local points, by shared count
-    std::map<KeyFrame *, int> shared;
+    IdMap<KeyFrame, int> shared;
     for (auto *mp : pts)
         for (auto &o : mp->obs)
             if (o.first->local_ba_for != kf->id && !o.first->bad) shared[o.first]++;

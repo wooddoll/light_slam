@@ -16,6 +16,16 @@ namespace ls {
 
 class KeyFrame;
 
+// Ordering of keyframe / map point keyed containers by id, never by address: heap addresses
+// shift with unrelated allocations (e.g. the output path length), and a pointer order changed
+// the BA parameter order and floating-point sums, so identical runs differed (2026-12-06).
+struct ById {
+    template <class T>
+    bool operator()(const T *a, const T *b) const { return a->id < b->id; }
+};
+template <class K, class V>
+using IdMap = std::map<K *, V, ById>;
+
 struct MapParams {
     int max_desc = 4;              // descriptors kept per point (dev_plan 2.2: K <= 4)
     double desc_angle_deg = 30.0;  // add a descriptor if the view differs by more than this ...
@@ -34,7 +44,7 @@ public:
     long id = 0;
     Vec3 X = Vec3::Zero();
     std::vector<Desc> descs;
-    std::map<KeyFrame *, int> obs;  // keyframe -> keypoint index (ordered by pointer: iterate via sorted_obs())
+    IdMap<KeyFrame, int> obs;  // keyframe -> keypoint index (id order)
     KeyFrame *ref = nullptr;        // keyframe that created it
     long first_kf = 0;
     int n_visible = 1, n_found = 1;
@@ -61,7 +71,7 @@ public:
     std::shared_ptr<const Features> f;
     std::vector<MapPoint *> mps;
     bool bad = false;
-    std::map<KeyFrame *, int> covis;            // weights
+    IdMap<KeyFrame, int> covis;                 // weights (id order)
     std::vector<KeyFrame *> ordered;            // by weight desc, then id
     long local_ba_for = -1, fixed_ba_for = -1, local_track_for = -1, fuse_for = -1;
 

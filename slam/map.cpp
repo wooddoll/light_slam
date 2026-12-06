@@ -193,7 +193,7 @@ void Map::update_normal_depth(MapPoint *p, const Pyramid &pyr) const
 
 void Map::update_covis(KeyFrame *k) const
 {
-    std::map<KeyFrame *, int> cnt;
+    IdMap<KeyFrame, int> cnt;
     for (auto *p : k->mps) {
         if (!p || p->bad) continue;
         for (auto &o : p->obs)
