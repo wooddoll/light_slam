@@ -44,6 +44,9 @@
 - [x] ORB-SLAM3 순수 단안 기준선 11개 (reports/M1.md 7절). V1_02를 버티므로 V1_02 붕괴는 이 구현의 결함
   - [ ] 한가한 머신에서 재실행(이번은 섭동 세트와 동시)
 - [x] 판정: `1/d` vs XYZ — 동등하지 않음, 기본 XYZ 유지 (MH 이득 / V1 악화·붕괴 10 vs 6·KF 시간 +10~50%, reports/M1.md 6절). 붕괴 수정 후 재판정
+- [x] KF 정책: 시간 기반 KF 간격(`kf.min_frames`) + 재위치(`track.reloc_kfs`) + `kf.young_kfs` — V1_02 섭동 붕괴 0이지만 깨끗한 11개에서 악화, 기각 (reports/M1.md 5.4절)
+- [ ] KF 정책: 기하 기반 KF 조건 (참조 KF 대비 기선 / 중앙 깊이 하한, 추적 약화 시 우회)
+- [ ] KF culling을 ORB-SLAM3에 맞추기 (최근 KF 보호, 다른 KF 4개 이상) + 삼각측량·fuse 이웃 수(30 / 2차 20) ablation
 - [ ] M1 완료 조건: V1_02 섭동 붕괴 0 (ORB-SLAM3 단안 수준)
 
 ## M2. 비키프레임 KLT 브리지 & 3종 특징점

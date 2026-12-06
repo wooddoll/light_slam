@@ -32,7 +32,10 @@ void SystemParams::declare(Config *c)
     c->declare("track.th_motion", "15", "motion model search radius (px at level 0)");
     c->declare("track.min_inliers", "30", "local map tracking inliers to accept a pose");
     c->declare("track.lost_frames", "20", "frames lost before a map reset");
+    c->declare("track.reloc_kfs", "0", "lost: keyframes tried for relocalization (covisible of the reference + recent; 0 = off)");
+    c->declare("track.reloc_min_inliers", "50", "lost: local map inliers to accept a relocalization");
     c->declare("kf.min_frames", "0", "frames between keyframes, minimum");
+    c->declare("kf.young_kfs", "0", "kf.min_frames applies only once the map has this many keyframes");
     c->declare("kf.weak_ratio", "0", "bypass kf.min_frames when inliers < ratio x reference keyframe points (0 = off)");
     c->declare("kf.max_frames", "20", "frames between keyframes, maximum");
     c->declare("kf.ref_ratio", "0.9", "new keyframe when inliers < ratio x reference keyframe points");
@@ -70,8 +73,11 @@ SystemParams SystemParams::from(const Config &c)
     p.th_motion = c.num("track.th_motion");
     p.min_inliers = c.integer("track.min_inliers");
     p.lost_frames = c.integer("track.lost_frames");
+    p.reloc_kfs = c.integer("track.reloc_kfs");
+    p.reloc_min_inliers = c.integer("track.reloc_min_inliers");
     p.kf_min_frames = c.integer("kf.min_frames");
     p.kf_weak_ratio = c.num("kf.weak_ratio");
+    p.kf_young_kfs = c.integer("kf.young_kfs");
     p.kf_max_frames = c.integer("kf.max_frames");
     p.kf_ref_ratio = c.num("kf.ref_ratio");
     p.tri_neighbors = c.integer("tri.neighbors");
@@ -133,10 +139,13 @@ bool System::track(double t, const cv::Mat &img, SE3 *T_wb)
         tracked = have_vel_ ? track_motion() : false;
         out_->value("track_path", tracked ? 1 : 2);
         if (!tracked) tracked = track_reference();
+        if (tracked) tracked = track_local_map();
     } else {
-        tracked = track_reference();
+        // with relocalization on, re-acquiring after a loss needs the stricter inlier count too
+        const int need = p_.reloc_kfs > 0 ? p_.reloc_min_inliers : p_.min_inliers;
+        tracked = track_reference() && track_local_map() && n_inliers_ >= need;
+        if (!tracked && p_.reloc_kfs > 0) tracked = relocalize();
     }
-    if (tracked) tracked = track_local_map();
     out_->value("track_ms", ms_since(t1));
     out_->value("n_inliers", n_inliers_);
 
@@ -303,6 +312,32 @@ bool System::track_reference()
     return inl >= 10;
 }
 
+bool System::relocalize()
+{
+    // candidates in a fixed order: reference keyframe neighbours, then the most recent ones
+    std::vector<KeyFrame *> cand;
+    auto add = [&](KeyFrame *k) {
+        if (k && !k->bad && std::find(cand.begin(), cand.end(), k) == cand.end()) cand.push_back(k);
+    };
+    if (ref_kf_ && !ref_kf_->bad)
+        for (KeyFrame *k : ref_kf_->best_covis(p_.reloc_kfs)) add(k);
+    auto kfs = map_.keyframes();
+    for (int i = (int)kfs.size() - 1; i >= 0 && (int)cand.size() < 2 * p_.reloc_kfs; i--) add(kfs[i]);
+    for (KeyFrame *k : cand) {
+        cur_.T_cw = k->T_cw;
+        cur_.reset_matches();
+        if (matcher_.search_keyframe(cur_, *k) < 15) continue;
+        if (optimize_pose(cur_, cam_, pyr_) < 10) continue;
+        for (size_t i = 0; i < cur_.mps.size(); i++)
+            if (cur_.outlier[i]) cur_.mps[i] = nullptr, cur_.outlier[i] = false;
+        if (!track_local_map() || n_inliers_ < p_.reloc_min_inliers) continue;
+        out_->event("relocalized at %.6f on keyframe %ld (%d inliers)\n", cur_.t, k->id, n_inliers_);
+        out_->value("track_path", 3);
+        return true;
+    }
+    return false;
+}
+
 void System::update_local_map()
 {
     std::map<KeyFrame *, int> cnt;
@@ -405,7 +440,8 @@ bool System::need_keyframe() const
     const int ref_n = ref_kf_ ? ref_kf_->n_tracked(min_obs) : 0;
     // rate limit, unless tracking is weakening (a keyframe then keeps the map attached)
     const bool weak = n_inliers_ < p_.kf_weak_ratio * ref_n;
-    if (since < p_.kf_min_frames && !weak) return false;
+    const bool young = (int)map_.n_keyframes() < p_.kf_young_kfs;  // a fresh map needs keyframes fast
+    if (since < p_.kf_min_frames && !weak && !young) return false;
     const bool c1 = since >= p_.kf_max_frames;
     const bool c2 = n_inliers_ < p_.kf_ref_ratio * ref_n && n_inliers_ > 15;
     return (c1 && n_inliers_ > 15) || c2;

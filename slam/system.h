@@ -35,8 +35,10 @@ struct SystemParams {
     double init_min_parallax_deg = 1.0, init_window = 100.0;
     double th_motion = 15.0;
     int min_inliers = 30, lost_frames = 20;
+    int reloc_kfs = 0, reloc_min_inliers = 50;  // relocalization candidates (0 = off), acceptance
     int kf_min_frames = 0, kf_max_frames = 20;
     double kf_weak_ratio = 0;
+    int kf_young_kfs = 0;
     double kf_ref_ratio = 0.9;
     int tri_neighbors = 20;
     double tri_min_parallax_deg = 1.0;
@@ -67,6 +69,7 @@ private:
     void initialize();
     bool track_motion();
     bool track_reference();
+    bool relocalize();  // lost: match the reference keyframe's neighbours and recent keyframes
     bool track_local_map();
     void update_local_map();
     void search_local_points();
