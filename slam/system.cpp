@@ -35,6 +35,7 @@ void SystemParams::declare(Config *c)
     c->declare("track.reloc_kfs", "0", "lost: keyframes tried for relocalization (covisible of the reference + recent; 0 = off)");
     c->declare("track.reloc_min_inliers", "50", "lost: local map inliers to accept a relocalization");
     c->declare("kf.min_frames", "0", "frames between keyframes, minimum");
+    c->declare("kf.min_baseline", "0", "no keyframe while baseline to the last keyframe / its median depth is below this, unless tracking is weak or the map young (0 = off)");
     c->declare("kf.young_kfs", "0", "kf.min_frames applies only once the map has this many keyframes");
     c->declare("kf.weak_ratio", "0", "bypass kf.min_frames when inliers < ratio x reference keyframe points (0 = off)");
     c->declare("kf.max_frames", "20", "frames between keyframes, maximum");
@@ -78,6 +79,7 @@ SystemParams SystemParams::from(const Config &c)
     p.kf_min_frames = c.integer("kf.min_frames");
     p.kf_weak_ratio = c.num("kf.weak_ratio");
     p.kf_young_kfs = c.integer("kf.young_kfs");
+    p.kf_min_baseline = c.num("kf.min_baseline");
     p.kf_max_frames = c.integer("kf.max_frames");
     p.kf_ref_ratio = c.num("kf.ref_ratio");
     p.tri_neighbors = c.integer("tri.neighbors");
@@ -270,6 +272,7 @@ void System::initialize()
     for (int j = 0; j < (int)cf.size(); j++) cur_.mps[j] = k1->mps[j];
     cur_.ref = k1;
     ref_kf_ = k1;
+    last_kf_ = k1;
     last_kf_frame_ = cur_.id;
     local_kfs_ = {k0, k1};
     state_ = State::Ok;
@@ -442,6 +445,15 @@ bool System::need_keyframe() const
     const bool weak = n_inliers_ < p_.kf_weak_ratio * ref_n;
     const bool young = (int)map_.n_keyframes() < p_.kf_young_kfs;  // a fresh map needs keyframes fast
     if (since < p_.kf_min_frames && !weak && !young) return false;
+    // geometric gate: a keyframe this close to the last one adds no depth information (short
+    // baselines bias new points, M1 report 5), whatever the time since
+    if (p_.kf_min_baseline > 0 && !weak && !young) {
+        const KeyFrame *lk = last_kf_ && !last_kf_->bad ? last_kf_ : ref_kf_;
+        if (lk) {
+            const double b = (cur_.T_cw.center() - lk->T_cw.center()).norm() / std::max(1e-6, lk->median_depth());
+            if (b < p_.kf_min_baseline) return false;
+        }
+    }
     const bool c1 = since >= p_.kf_max_frames;
     const bool c2 = n_inliers_ < p_.kf_ref_ratio * ref_n && n_inliers_ > 15;
     return (c1 && n_inliers_ > 15) || c2;
@@ -461,6 +473,7 @@ KeyFrame *System::create_keyframe()
     }
     map_.update_covis(kf);
     ref_kf_ = kf;
+    last_kf_ = kf;
     cur_.ref = kf;
     last_kf_frame_ = cur_.id;
     return kf;
@@ -658,6 +671,7 @@ void System::reset(const std::string &reason)
     state_ = State::NotInit;
     have_last_ = have_vel_ = have_init_ref_ = false;
     ref_kf_ = nullptr;
+    last_kf_ = nullptr;
     local_kfs_.clear();
     local_mps_.clear();
     recent_mps_.clear();

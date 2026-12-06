@@ -39,6 +39,7 @@ struct SystemParams {
     int kf_min_frames = 0, kf_max_frames = 20;
     double kf_weak_ratio = 0;
     int kf_young_kfs = 0;
+    double kf_min_baseline = 0;  // keyframe gate: baseline to the last keyframe / its median depth
     double kf_ref_ratio = 0.9;
     int tri_neighbors = 20;
     double tri_min_parallax_deg = 1.0;
@@ -100,6 +101,7 @@ private:
     // tracking
     KeyFrame *ref_kf_ = nullptr;
     long last_kf_frame_ = 0;
+    KeyFrame *last_kf_ = nullptr;  // most recent keyframe (geometric keyframe gate)
     int lost_count_ = 0;
     int n_inliers_ = 0;
     std::vector<KeyFrame *> local_kfs_;
