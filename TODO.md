@@ -2,7 +2,7 @@
 
 `dev_plan.md` 마일스톤 진행 중에 생긴 할 일과 ablation 백로그. 끝난 항목은 `[x]`로 표시하고 결과 위치(`reports/M<n>.md`, `results/...`)를 적는다.
 
-- 설계 판단·리뷰·실패 원인 분석은 `considerations.md`(별도 관리 주체, 차후 작성 예정)에 있다. 개발 측은 읽기만 한다. `vio_test`의 문서(`considerations.md` 포함)와 결과는 참고 자료일 뿐 구속력은 없다. 근거가 있으면 다르게 판단해도 된다.
+- 설계 판단·리뷰·실패 원인 분석은 `considerations.md`(별도 관리 주체)에 있다. 개발 측은 읽기만 한다. 이 문서는 갱신 때 초기화될 수 있으므로 반영할 내용은 이 파일·`dev_plan.md`·`reports/`로 옮긴다(2026-12-07판: `fefc10a`, 아래 M2 "종료 전 점검"·M3·M5에 반영). `vio_test`의 문서(`considerations.md` 포함)와 결과는 참고 자료일 뿐 구속력은 없다. 근거가 있으면 다르게 판단해도 된다.
 - `vio_test`는 `/home/wooddoll/Workspace/vio_test`를 말한다.
 
 ## 시작 전 결정·확인 (2026-12-05)
@@ -70,12 +70,38 @@
 - [x] gftt 구성에서 `track.gyro_pred` 끔 비교: 효과 작음, 기각 판정 유지
 - [x] 기각: LK 창 15 + fb 1레벨, `klt.fallback`, starved 중간값, GFTT 1200, `klt.kf_ratio` 0.9 / 0.7, `init.min_tri` 100, `track.reloc_kfs` 10
 - [x] 비용 정밀 측정 (단독 실행): 프레임 평균 −22~36%, p50 절반, 프론트엔드는 거의 그대로 (M2 5.5절)
-- [ ] **비용 목표 미달:** GFTT 추출 19~21 ms (ORB 12 ms) → BRIEF용 피라미드 재사용, KF 프레임 비율 34% 축소, 국소 매핑(fuse, BA 반복) 축소
-- [ ] 리셋: 깨끗한 실행 20회 (M1 5), V2_03 섭동 실행당 약 12회. 절반은 초기화 직후 손실(재검출 코너가 KLT 트랙 근처에 없음, 원인 미상)
+- [ ] **비용 목표 미달:** GFTT 추출 19~21 ms (ORB 12 ms) → BRIEF용 피라미드 재사용, KF 프레임 비율 34% 축소, 국소 매핑(fuse, BA 반복) 축소. 자체 검출기·BRIEF 작성은 하지 않는다(dev_plan 1.1절, 호출 횟수·문제 크기로만)
+- [ ] 리셋: 깨끗한 실행 20회 (M1 5), V2_03 섭동 실행당 약 12회. 절반은 초기화 직후 손실 → 아래 "종료 전 점검" 1
 - [ ] 후보 구성을 기본값으로 올릴지 결정 (starved 모드는 M1 ORB 경로와 공유하므로 detector별 기본값 필요)
-- [ ] 재방문 매칭 재현율 실제 지도로 확인 (M4 전제)
 - [x] dev_plan 2.1절 공용점 KF 관측 좌표: KF 새 검출 좌표로 변경 (사용자 확인, 2026-12-07)
 - [ ] Local BA 관측 가중치 차등 (KLT/ORB 구분이 없어져 재검토 필요)
+
+### M2 종료 전 점검 (2026-12-07, `considerations.md` `fefc10a` 반영)
+
+정리되면 M2를 끝내고 M3로 넘어간다(dev_plan M2 "종료 판단"). 순수 단안의 V1_03/V2_03 리셋·KF 비율 완전 해소는 목표가 아니다.
+
+1. [ ] **초기화 직후 손실 원인과 수정** (진행 중)
+   - 분석(`c_mm11` + `p_mm` quick fail 97건, 초기화 후 KF 5개 안에 리셋):
+     - 초기 지도가 얇다. 첫 KLT 프레임 inlier 중간값은 61개다.
+     - 69건: KLT가 35~50점을 따라가지만 `klt.min` 50 미만이라 KF가 필요해진다. descriptor 재검색이 31%만 찾아 손실.
+     - 26건: KLT 자체 실패.
+     - 블러는 일부 요인이다(실패 프레임 자이로 각속도 중간값 39 vs 성공 25 °/s, 선명도 0.8배 미만 47% vs 20%).
+   - 단위 테스트: `scripts/run_seg.sh` + `config/seg_init.txt`(초기화 집중 구간 7개 × 10회, 세트당 약 6분) + `tools/seg_summary.py`
+   - 기각(구간 테스트): `klt.keep_fallback`(전체 섭동에서 V2_03 붕괴 1, MH_05 정확도 악화), `klt.fallback_min` 30, `klt.blur_dps` 40/60(악화), `klt.seed_local`(변화 없음)
+   - 리뷰가 지적한 의심 지점(코드 대조로 확인):
+     - `track_seeded`가 `gftt.radius` 대신 반경 1.0을 쓴다 → `klt.seed_radius` 옵션, 시험 중
+     - `search_local`·`fuse` 옥타브 창 `[lvl-1, lvl]`은 `gftt.level_step=2`(검출 옥타브 0/2/4)에서 유효 옥타브를 하나만 담는다 → `match.level_win` 옵션, 시험 중
+     - `map_.n_keyframes() <= 5`이면 한 번의 실패가 곧바로 리셋이 된다(설계 선택, 위 수정 후 재검토)
+2. [ ] **코드 리뷰 잠재 버그** (모두 코드 대조로 확인)
+   - [ ] (높음) `local_mapping(kf)` 뒤 `kf->mps`가 `cur_.mps`에 반영되지 않는다. 새 삼각측량 점이 KLT 시드에 안 들어가고, fuse로 교체된 점은 `replaced`가 있는데도 탈락하며, BA outlier는 남는다. 높은 KF 비율·빠른 트랙 감소의 원인 후보 → `kf.sync_mps` 옵션, 시험 중
+   - [ ] (높음) `Matcher::fuse` 옥타브 필터: `level_step=2` 창 문제는 `match.level_win`으로 시험 중. `single_level` 예외 누락은 수정(기본 적용, 단일 레벨 구성에만 영향)
+   - [x] (중간) `Matcher::search_local`에 `Xc.z() <= 0` 검사 없음(`track_seeded`·`track_motion_map` 경로) → 수정, 기본 적용
+   - [ ] (중간) `pyr_` 레벨 수가 GFTT 최대 옥타브와 연동되지 않는다. `(gftt.levels-1)*gftt.level_step >= orb.levels`면 `pyr_.s[oct]` 범위 초과(현재 후보는 최대 옥타브 4라 해당 없음) → 설정 검사 또는 피라미드 크기 연동
+   - [ ] (낮음) `Map::replace`: descriptor를 다양성 검사 없이 `max_desc`까지 추가하고 `normal`·`min_dist`·`max_dist`를 다시 계산하지 않는다
+   - [ ] (낮음) `RotHist::add`: 각도가 `[0, 360)` 밖(예: KLT 키포인트의 -1)이면 bin 범위 초과. 현재 경로에서는 KLT 프레임이 방향 검사에 들어가지 않음
+3. [ ] **후보 설정 정합성:** `config/m2_gftt.cfg`에 `track.gyro_pred=1`이 있지만 M2 3절은 기각 판정이다(GFTT 끔 비교는 starved 0·motion_map 이전 구성에서만 했다). 현재 후보에서 끔 비교 후 근거와 설정을 일치시킨다. detector별 기본값(`tri.starve_points` 등) 반영도 함께 확정
+4. [ ] **재방문 매칭 재현율을 실제 지도로 확인 (M4 전제):** 오프라인 `tools/desc_match.py`는 시야각 25° 이내 쌍만 봤다. 실제 지도에서 시야각 변화가 큰 재방문 쌍(로봇청소기 반대 방향 주행 포함)에 GFTT 3레벨 + 점당 다중 descriptor(`K ≤ 4`) 재현율이 충분한지 본다
+5. [ ] (선택) **fuse 대상 KF 상한:** `fuse_neighbors`가 1차 이웃 20 + 각 2차 이웃 5로 최대 약 120 KF까지 커진다(MH_03 fuse 프레임당 40 ms). 총 상한 20~30이 정확도 손실 없이 비용을 줄이는지 확인(문제 크기 제한이라 1.1절 범위 안)
 
 ## M3. IMU 통합 & 2단계 초기화
 
@@ -86,6 +112,8 @@
 - [ ] 정지 ZUPT: IMU 분산 + 광류 임계로 KF 생성 차단
 - [ ] 섭동 세트 리셋 검사 (E8 기준 2/110 이하)
 - [ ] 확인: 고정 KF가 없는 관성 Local BA에서 KF 간 IMU 사전적분 보관 비용 (E8 "다음 후보 (1)")
+- [ ] 진입 시 OpenLORIS 카메라-IMU 시간 오프셋(`td`)과 GT 지연을 IMU 로더·사전적분 연결과 함께 확인 (M0 잔여 항목; M5에서 알고리즘 오차와 동기 오차가 섞이지 않게)
+- [ ] Local BA 점 표현 `1/d`(자유 KF host) vs XYZ 재판정을 M2 마무리 또는 M3 안정화 직후로 앞당긴다. M1 보류 사유(V1 섭동 붕괴)가 M2에서 0이 되었고, `1/d`는 M7 `1×1` 스칼라 Schur의 전제다
 
 ## M4. MIH 루프 클로저 & 4-DoF Pose Graph
 
@@ -101,6 +129,7 @@
 - [ ] 이어 붙인 시퀀스 실행기: `MH_01→05`, `V1_01→03`, `V2_01→03`
 - [ ] 지도 직렬화 (pose, multi-desc MapPoint, 공시 링크; 이미지 제외) 및 재세션 재위치
 - [ ] OpenLORIS 평가 (평면, 정지, 제자리 회전, 다중 세션)
+  - [ ] 어안(KB4) KLT 초기 흐름 예측: `klt_track`이 비왜곡 픽셀 변위를 왜곡 영상 좌표에 그대로 더한다. 영상 가장자리에서 왜곡 차가 크므로 재왜곡 투영으로 바꾼다
 - [ ] MapPoint Aging (반복 투영·연속 매칭 실패 점 삭제)
 - [ ] 휠 오도메트리 약결합 (옵션, Huber 게이트)
 - [ ] 메모리·KF당 시간 O(1) 확인 (활성 서브맵 상한 `MAX_LOCAL_KF`, `MAX_FIXED_KF`, `MAX_ACTIVE_PTS`)
