@@ -50,3 +50,28 @@
    - M3에서 IMU 로더·사전적분을 연결할 때 OpenLORIS 카메라–IMU 시간 오프셋(`td`)과 GT 지연을 함께 확인해 둔다. M5(실내 휠 로봇 평가)에서 알고리즘 오차와 동기 오차가 섞이는 것을 막기 위함이다.
 2. **`1/d` (자유 KF host) vs XYZ 조기 재판정:**
    - M1에서는 V1 섭동 붕괴 때문에 `1/d` 채택이 보류됐으나, M2에서 V1 붕괴가 0이 되었다. `1/d`는 M7(DSP `1×1` 스칼라 Schur)의 핵심 전제이므로 M7까지 미루지 말고 M2 마무리 또는 M3 안정화 직후에 재판정한다.
+
+---
+
+## 4. 코드 리뷰에서 확인된 잠재적 버그 (수정 권고)
+
+### 우선순위 높음
+1. **`local_mapping(kf)` 이후 `cur_.mps` 미동기화 (`slam/system.cpp`)**
+   - `create_keyframe()` 이후 `local_mapping(kf)`가 `kf->mps`를 갱신한다(신규 삼각측량 점 추가, `fuse`에 의한 점 추가·`replace`, `local_ba`의 outlier 제거).
+   - 그러나 `local_mapping(kf)` 종료 후 `kf->mps`를 `cur_.mps`로 반영하지 않고 바로 `last_ = cur_` 및 `klt_seed(true)`를 호출한다.
+   - 그 결과: (a) 방금 KF에서 새로 생성한 `MapPoint`가 다음 프레임 KLT 시드에 전혀 들어가지 않고, (b) `fuse`로 교체(`bad=true`)된 옛 포인터는 시드에서 탈락하며, (c) BA가 제거한 outlier 관측은 시드에 그대로 남는다. M2의 높은 KF 비율(34%)과 빠른 트랙 감소의 직접 원인일 가능성이 크다.
+2. **`Matcher::fuse`의 `single_level` 누락 및 옥타브 필터 불일치 (`slam/matcher.cpp`)**
+   - `o < lvl - 1 || o > lvl` 검사에 `kf->f->single_level` 예외가 없어, 단일 레벨 모드에서는 `predict_level`이 중간 옥타브(3~5)를 반환할 때 `octave == 0` 키포인트가 `fuse`에서 대부분 탈락한다.
+   - `gftt.level_step = 2`(검출 옥타브 `0, 2, 4`)에서도 `search_local`과 동일하게 `lvl = 1, 3`일 때 인접 유효 옥타브(`2, 4`) 점이 배제된다.
+
+### 우선순위 중간
+3. **`Matcher::search_local`의 `Xc.z() <= 0` 체크 누락 (`slam/matcher.cpp`)**
+   - `search_local_points()`는 호출 전 `Xc.z() <= 0`을 거르지만, `track_seeded()`와 `track_motion_map()`은 사전 검사 없이 `search_local()`을 호출한다. 모션 모델 예측이 어긋나 카메라 뒤로 간 점이 있으면 `cam_.project(Xc)`에서 0 나눗셈(`NaN/Inf`)이나 반대편 오매칭이 발생할 수 있다.
+4. **`pyr_` 레벨 수와 `gftt` 최대 옥타브 미연동 (`slam/system.cpp`)**
+   - `pyr_.init(p.orb.scale, p.orb.levels)`만 호출하므로 `(gftt.levels - 1) * gftt.level_step >= orb.levels` 조합에서 `pyr_.s[oct]` 배열 범위 초과(OOB)가 발생한다.
+
+### 향후 주의 (낮음)
+5. **어안(KB4) 렌즈에서의 KLT 초기 흐름 예측 (`slam/system.cpp` `klt_track`):** 비왜곡 픽셀 변위를 왜곡 영상 좌표 `p1[i]`에 그대로 더한다. M5 OpenLORIS(KB4 어안) 영상 가장자리에서는 왜곡 차가 커지므로 재왜곡 투영 또는 보정이 필요하다.
+6. **`Map::replace`의 descriptor/법선 미정리 (`slam/map.cpp`):** 교체 시 `p->descs`를 다양성 검사 없이 `max_desc`까지 단순 `push_back`하며 `normal`/`min_dist`/`max_dist`를 재계산하지 않는다.
+7. **`RotHist::add` 각도 범위 방어 부재 (`slam/matcher.cpp`):** `angle`이 `[0, 360)` 밖의 값(예: `-1`)이면 `bins[b]` 인덱스 OOB 위험이 있다.
+
