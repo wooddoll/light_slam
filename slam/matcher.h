@@ -18,6 +18,7 @@ struct MatchParams {
     double ratio_init = 0.9;
     double ratio_tri = 0.8;
     bool check_orientation = true;
+    int level_win = 1;  // octave window [lvl - w, lvl + w - 1] (w = detection level step; 1: ORB [lvl - 1, lvl])
 };
 
 class Matcher {

@@ -79,12 +79,14 @@ int Matcher::search_local(Frame &cur, const std::vector<MapPoint *> &pts, double
     for (MapPoint *p : pts) {
         if (p->bad || p->track_frame != cur.id || p->last_frame_seen == cur.id) continue;
         const Vec3 Xc = cur.T_cw * p->X;
+        if (Xc.z() <= 0) continue;  // behind the camera (a motion-model pose can put points there)
         const Vec2 u = cam_.project(Xc);
         const Vec3 v = p->X - Ow;
         const double dist = v.norm();
         const int lvl = p->predict_level(dist, pyr_);
         const double r = th * radius_by_cos(p->normal.dot(v / dist)) * pyr_.s[cur.f->single_level ? 0 : lvl];
-        const auto cand = cur.f->in_area(u.x(), u.y(), r, std::max(0, lvl - 1), lvl);
+        const int w = p_.level_win;
+        const auto cand = cur.f->in_area(u.x(), u.y(), r, std::max(0, lvl - w), lvl + w - 1);
         const Vec3 view = v / dist;
         int best = 256, second = 256, bi = -1, blvl = -1, slvl = -1;
         for (int j : cand) {
@@ -233,7 +235,7 @@ int Matcher::fuse(Map &map, KeyFrame *kf, const std::vector<MapPoint *> &pts, do
         int best = 256, bi = -1;
         for (int j : cand) {
             const int o = kf->f->kps[j].octave;
-            if (o < lvl - 1 || o > lvl) continue;
+            if (!kf->f->single_level && (o < lvl - p_.level_win || o > lvl + p_.level_win - 1)) continue;
             const Vec2 e = kf->f->kpu[j] - u;
             if (e.squaredNorm() * pyr_.inv_s2[o] > 5.99) continue;
             const int d = p->distance(kf->f->d(j), view);

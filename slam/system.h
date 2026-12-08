@@ -34,6 +34,7 @@ struct SystemParams {
     BaParams ba;
     int init_min_kps = 100, init_min_matches = 100, init_min_tri = 50;
     double init_min_parallax_deg = 1.0, init_window = 100.0;
+    double init_gyro_gate_deg = 0;  // reject an initialization whose rotation disagrees with the gyro
     double th_motion = 15.0;
     int min_inliers = 30, lost_frames = 20;
     int reloc_kfs = 0, reloc_min_inliers = 50;  // relocalization candidates (0 = off), acceptance
@@ -50,8 +51,23 @@ struct SystemParams {
     int klt_fb_levels = -1;       // pyramid levels of the backward pass (-1: klt_levels; VINS uses 1)
     double klt_kf_ratio = 0.7;    // keyframe (ORB frame) when KLT inliers < ratio x seeded tracks
     int klt_min = 50;             // ... or fewer than this
+    bool klt_keep_fallback = false;  // gftt, keyframe frame re-find fails: KLT positions become its keypoints
     bool klt_motion_map = false;  // KLT lost, last frame without descriptors: search its map points around the motion-model pose
     bool klt_fallback = false;    // keyframe frame fails but the KLT pose held: keep it as a KLT frame
+    int klt_fallback_min = 0;     // klt.fallback inlier floor (0: klt.min)
+    double klt_blur_dps = 0;      // keyframe due but the gyro rate is above this: defer it (0: off)
+    double klt_seed_radius = 1.0; // keyframe frame re-find radius factor
+    int fuse_max_targets = 0;     // 0: no cap on fuse target keyframes
+    int init_multi = 0, init_multi_min = 2;
+    bool init_multi_keep = true;  // init.multi: keep intermediate keyframes
+    double init_reuse_s = 0;      // init.multi: seconds of keyframe frames reused after a reset  // multi-frame initialization
+    double gyro_bias_ema = 0;     // online gyro bias EMA weight (0: bias 0)
+    bool klt_gain = false;        // KLT exposure gain compensation
+    double klt_gain_max = 0;      // skip the gain when |g - 1| is above this (0 = no limit)
+    int img_eq = 0;               // brightness normalization: 0 none, 1 equalizeHist, 2 lagged LUT
+    double img_eq_ema = 0.5;
+    bool kf_sync_mps = false;     // new keyframe's map points become the frame's matches
+    bool klt_seed_local = false;  // seeded re-find fails: search the local map at the KLT pose
     bool klt_carry = true;        // keep KLT tracks the ORB frame did not re-match (if they fit its pose)
     bool klt_predict = true;      // initial flow from the motion-model pose
     // unified detector (dev_plan M2 design b): GFTT + upright BRIEF on keyframe frames, every
@@ -96,6 +112,7 @@ private:
 
     void initialize();
     bool track_motion();
+    bool track_projection(const SE3 &T, std::vector<MapPoint *> pts, std::initializer_list<double> ths);  // pose T + projection search of pts
     bool track_motion_map();  // KLT lost after a KLT frame: motion-model pose + projection search of the last frame's map points
     bool track_reference();
     bool relocalize();  // lost: match the reference keyframe's neighbours and recent keyframes
@@ -138,6 +155,17 @@ private:
     bool track_seeded(const std::vector<MapPoint *> &seeds);  // ORB frame: search around the KLT pose
     void klt_seed(bool fresh);  // tracks from cur_'s inliers (fresh: an ORB frame, new seed count)
     std::vector<cv::Mat> klt_pyr_;
+    cv::Mat klt_img_, klt_cur_img_;  // klt.gain: previous / current images
+    cv::Mat normalize_brightness(const cv::Mat &in);
+    float eq_hist_[256] = {};
+    uint8_t eq_lut_[256] = {};
+    int eq_frames_ = 0;
+    std::deque<Frame> init_buf_;
+    std::deque<Frame> recent_kff_;  // init.reuse_s: recent keyframe frames  // init.multi: frames between the init reference and now
+    Vec3 gyro_bias_ = Vec3::Zero();  // body frame, rad/s; survives reset()
+    Mat3 gb_acc_ = Mat3::Identity(), gb_R_wb_ = Mat3::Identity();  // gyro rotation / pose at the last keyframe frame
+    double gb_t_ = 0;
+    bool gb_valid_ = false;
     std::vector<cv::Point2f> klt_pts_;
     std::vector<MapPoint *> klt_mps_;  // null: a track without a map point (gftt)
     std::vector<Vec2> klt_kpu_;        // undistorted klt_pts_
