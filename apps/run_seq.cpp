@@ -32,6 +32,7 @@ namespace {
 void declare_options(Config *c)
 {
     c->declare("run.mode", "gt", "gt | slam");
+    c->declare("imu.td", "auto", "IMU time = camera time + td (s); auto = per dataset (EuRoC 0, OpenLORIS t265 0.0071)");
     c->declare("run.max_frames", "0", "stop after this many frames (0: all)");
     c->declare("run.load_images", "1", "decode every image (gt mode: measures I/O cost)");
     c->declare("run.cv_threads", "1", "OpenCV threads (1 keeps runs deterministic)");
@@ -85,6 +86,7 @@ int main(int argc, char **argv)
         return 2;
     }
     cv::setNumThreads(cfg.integer("run.cv_threads"));
+    if (cfg.str("imu.td") != "auto") pt.imu_td = cfg.num("imu.td");
 
     Sequence seq;
     if (!seq.open(seq_dir, pt, &err)) return std::fprintf(stderr, "%s\n", err.c_str()), 1;
@@ -97,7 +99,7 @@ int main(int argc, char **argv)
           << "cmdline = " << cmdline.str() << "\n"
           << "sequence = " << seq.name() << " (" << seq.kind() << ", " << seq.n_frames() << " frames, imu " << seq.imu_rate()
           << " Hz, cam0 " << c.width << "x" << c.height << " f " << c.fx << " " << c.fy << (c.model == CamModel::KB4 ? " kb4" : " radtan")
-          << (seq.has_cam1() ? ", cam1" : "") << ", gt " << seq.gt().size() << ")\n"
+          << (seq.has_cam1() ? ", cam1" : "") << ", gt " << seq.gt().size() << ", imu td " << seq.imu_td() * 1e3 << " ms)\n"
           << "perturb = offset " << pt.start_offset << " drop " << pt.drop_seed << "/" << pt.drop_prob << " gap " << pt.gap_t << ","
           << pt.gap_d << "\n"
           << "[config]\n"

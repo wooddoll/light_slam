@@ -9,8 +9,8 @@ For each sequence:
      sigma = density / sqrt(dt_imu)), mean NEES (consistent: 3 per block) and the 3-sigma
      coverage. Bias variants: GT estimate, zero, sequence mean of the GT estimate.
 
-The GT bias and velocity of EuRoC are estimates, and MH (Leica) orientation is weaker than
-V (Vicon): read the sequence groups separately.
+GT is gt_openvins.csv (OpenVINS re-estimate). Its bias and velocity are estimates, and MH (Leica)
+orientation is weaker than V (Vicon): read the sequence groups separately.
 
   python3 tools/imu_check.py --data ~/Workspace/vio_data/euroc --out results/M3/imu_check.md
 """
@@ -62,7 +62,8 @@ def quat_to_R(q):  # w x y z
 
 def load(seq_dir):
     imu = np.loadtxt(os.path.join(seq_dir, 'mav0/imu0/data.csv'), delimiter=',', comments='#')
-    gt = np.loadtxt(os.path.join(seq_dir, 'mav0/state_groundtruth_estimate0/data.csv'), delimiter=',', comments='#')
+    # OpenVINS re-estimated GT (same columns as the ASL estimate); the original estimate is never used (reports/M0.md)
+    gt = np.loadtxt(os.path.join(seq_dir, 'gt_openvins.csv'), delimiter=',', comments='#')
     t0 = imu[0, 0]
     imu[:, 0] = (imu[:, 0] - t0) * 1e-9
     gt[:, 0] = (gt[:, 0] - t0) * 1e-9

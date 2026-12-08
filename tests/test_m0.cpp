@@ -88,7 +88,23 @@ static void test_dataset(const std::string &data)
         CHECK(o.cam0().model == ls::CamModel::KB4 && o.cam0().width == 848);
         CHECK(std::fabs(o.cam0().T_bc[0] + 0.999926331) < 1e-6);
         CHECK(o.gt().size() > 100);
+        // camera-IMU offset: auto = +7.1 ms, IMU stamps move by -td; an explicit value overrides
+        CHECK(std::fabs(o.imu_td() - 0.0071) < 1e-12);
+        ls::Perturb p0;
+        p0.imu_td = 0.0;
+        ls::Sequence o0;
+        CHECK(o0.open(data + "/openloris/t265/office1-1", p0, &err));
+        ls::InputFrame fa, fb;
+        CHECK(o.next(&fa) && o0.next(&fb) && !fa.imu.empty() && !fb.imu.empty());
+        // the same raw sample (equal readings) is 7.1 ms earlier with the offset applied
+        const ls::ImuSample &x = fb.imu.back();
+        bool found = false;
+        for (const auto &y : fa.imu)
+            if (y.gyr[0] == x.gyr[0] && y.gyr[1] == x.gyr[1] && y.gyr[2] == x.gyr[2] && y.acc[0] == x.acc[0] && y.acc[1] == x.acc[1] && y.acc[2] == x.acc[2])
+                found = found || std::fabs((x.t - y.t) - 0.0071) < 1e-6;  // stamps ~1.6e9 s: double resolution ~2e-7 s
+        CHECK(found);
     }
+    CHECK(c.imu_td() == 0.0);  // EuRoC auto
 }
 
 int main()

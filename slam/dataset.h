@@ -20,6 +20,7 @@
 #ifndef LIGHT_SLAM_DATASET_H
 #define LIGHT_SLAM_DATASET_H
 
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -49,6 +50,9 @@ struct GtPose {
 };
 
 struct Perturb {
+    // IMU time = camera time + imu_td: IMU stamps are shifted by -imu_td into the camera clock.
+    // NaN = per-dataset default (EuRoC 0, OpenLORIS t265 +7.1 ms from tools/td_check.py).
+    double imu_td = std::numeric_limits<double>::quiet_NaN();
     double start_offset = 0.0;
     unsigned drop_seed = 0;
     double drop_prob = 0.0;
@@ -73,6 +77,7 @@ public:
     bool has_cam1() const { return has_cam1_; }
     const std::vector<GtPose> &gt() const { return gt_; }
     double imu_rate() const { return imu_rate_; }
+    double imu_td() const { return imu_td_; }  // applied shift (s)
     size_t n_frames() const { return img_.size(); }
 
     bool next(InputFrame *f);
@@ -89,6 +94,7 @@ private:
     std::vector<GtPose> gt_;
     std::string name_, kind_;
     double imu_rate_ = 0.0;
+    double imu_td_ = 0.0;
     size_t ii_ = 0, ki_ = 0, k1_ = 0;
     bool gap_pending_ = false;
 };

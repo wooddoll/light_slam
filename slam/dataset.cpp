@@ -186,6 +186,9 @@ bool Sequence::open(const std::string &dir, const Perturb &pt, std::string *err)
     }
     img_ = read_images(d + "/mav0/cam0");
     if (has_cam1_) img1_ = read_images(d + "/mav0/cam1");
+    // camera-IMU offset: OpenLORIS t265 image stamps are 7.1 ms early against the IMU (median of
+    // 10 sequences with correlation >= 0.83, tools/td_check.py, results/M3/td_check.md); EuRoC 0 (+-3 ms)
+    imu_td_ = std::isnan(pt.imu_td) ? (kind_ == "openloris" ? 0.0071 : 0.0) : pt.imu_td;
     {
         std::ifstream f(d + "/mav0/imu0/data.csv");
         std::string line;
@@ -194,7 +197,7 @@ bool Sequence::open(const std::string &dir, const Perturb &pt, std::string *err)
             auto v = split(line, ',');
             if (v.size() < 7) continue;
             ImuSample s;
-            s.t = std::atof(v[0].c_str()) * 1e-9;
+            s.t = std::atof(v[0].c_str()) * 1e-9 - imu_td_;
             for (int a = 0; a < 3; a++) {
                 s.gyr[a] = std::atof(v[1 + a].c_str());
                 s.acc[a] = std::atof(v[4 + a].c_str());
