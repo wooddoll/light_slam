@@ -90,8 +90,11 @@ void SystemParams::declare(Config *c)
     c->declare("vi.static", "0", "vi.init: gravity and gyro bias from the IMU mean while the init reference stays still (1 = on)");
     c->declare("vi.static_px", "2.0", "vi.static: median track displacement from the init reference below this (px) = still (EuRoC at rest with motors on: ~1.4 px jitter)");
     c->declare("vi.static_min_s", "0.5", "vi.static: shortest still interval used");
+    c->declare("vi.ba_acc_k", "15", "vi.ba: accelerometer white noise inflation over the EuRoC datasheet 2.0e-3 (imu_noise_default: 15)");
+    c->declare("vi.ba_gyr_k", "7", "vi.ba: gyro white noise inflation over the EuRoC datasheet 1.6968e-4 (imu_noise_default: 7)");
     c->declare("vi.zupt", "0", "ZUPT: still camera (small KLT flow) blocks frame-count keyframes and puts a zero-velocity prior on still keyframes (needs vi.ba; 1 = on)");
     c->declare("vi.zupt_px", "0.3", "vi.zupt: median KLT flow per frame below this (px)");
+    c->declare("vi.zupt_q", "0.5", "vi.zupt: flow quantile compared with vi.zupt_px (0.5 = median)");
     c->declare("vi.zupt_s", "0.3", "vi.zupt: ... for at least this long (s)");
     c->declare("vi.zupt_sigma", "0.01", "vi.zupt: zero-velocity prior sigma (m/s)");
     c->declare("vi.gate", "0", "health gate on the vi.check_s alignments: reset the map when the IMU scale jumps or turns non-positive (1 = on)");
@@ -210,9 +213,12 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_imu_keep_s = c.num("vi.imu_keep_s");
     if (p.vi_ba && !p.vi_init) throw std::runtime_error("vi.ba needs vi.init");
     p.vi_gate = c.integer("vi.gate") != 0;
+    p.vi_ba_acc_k = c.num("vi.ba_acc_k");
+    p.vi_ba_gyr_k = c.num("vi.ba_gyr_k");
     p.vi_zupt = c.integer("vi.zupt") != 0;
     p.vi_zupt_px = c.num("vi.zupt_px");
     p.vi_zupt_s = c.num("vi.zupt_s");
+    p.vi_zupt_q = c.num("vi.zupt_q");
     p.vi_zupt_sigma = c.num("vi.zupt_sigma");
     if (p.vi_zupt && !p.vi_ba) throw std::runtime_error("vi.zupt needs vi.ba");
     p.vi_static = c.integer("vi.static") != 0;
@@ -256,7 +262,7 @@ SystemParams SystemParams::from(const Config &c)
 std::vector<std::string> System::timing_columns()
 {
     return {"orb_ms", "track_ms", "lm_ms", "tri_ms", "fuse_ms", "ba_ms", "kfcull_ms", "n_kp", "n_inliers", "n_local_kf", "n_local_mp", "n_new_mp", "ba_free", "ba_fixed",
-            "ba_pts", "ba_obs", "ba_outliers", "ba_reject", "ba_scale", "new_depth_ratio", "new_near_frac", "n_kfs", "track_path", "lkf_age_med", "lkf_age_max", "ref_age", "tri_starved", "suspect", "gyro_err_deg", "gyro_bias_dps", "klt_gain", "klt", "klt_ms", "n_klt", "n_klt_inl", "n_seed", "n_seed_m", "lk_ms", "pyr_ms", "n_carry", "n_klt_all", "vi_ms", "ba_imu", "flow_med", "still"};
+            "ba_pts", "ba_obs", "ba_outliers", "ba_reject", "ba_scale", "new_depth_ratio", "new_near_frac", "n_kfs", "track_path", "lkf_age_med", "lkf_age_max", "ref_age", "tri_starved", "suspect", "gyro_err_deg", "gyro_bias_dps", "klt_gain", "klt", "klt_ms", "n_klt", "n_klt_inl", "n_seed", "n_seed_m", "lk_ms", "pyr_ms", "n_carry", "n_klt_all", "vi_ms", "ba_imu", "flow_med", "flow_p90", "still"};
 }
 
 namespace {
@@ -940,9 +946,13 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
     if (p_.vi_zupt) {
         bool small = false;
         if (flow.size() >= 10) {
-            std::nth_element(flow.begin(), flow.begin() + flow.size() / 2, flow.end());
-            small = flow[flow.size() / 2] < p_.vi_zupt_px;
+            // quantile of the track flow: the median stays small while driving towards a far scene
+            // (OpenLORIS cafe1-2), the peripheral tracks do not
+            std::sort(flow.begin(), flow.end());
+            const size_t iq = std::min(flow.size() - 1, (size_t)(p_.vi_zupt_q * flow.size()));
+            small = flow[iq] < p_.vi_zupt_px;
             out_->value("flow_med", flow[flow.size() / 2]);
+            out_->value("flow_p90", flow[std::min(flow.size() - 1, flow.size() * 9 / 10)]);
         }
         if (!small) zupt_since_ = -1;
         else if (zupt_since_ < 0) zupt_since_ = cur_.t;
@@ -1265,6 +1275,7 @@ void System::local_mapping(KeyFrame *kf)
             ib.chain = map_.keyframes();
             ib.T_bc = cam_.T_bc;
             ib.noise = imu_noise_default();
+            ib.noise.acc_n = 2.0e-3 * p_.vi_ba_acc_k, ib.noise.gyr_n = 1.6968e-4 * p_.vi_ba_gyr_k;
             ib.max_dt = p_.vi_ba_max_dt;
             if (p_.vi_zupt) ib.zupt_sigma = p_.vi_zupt_sigma;
         }

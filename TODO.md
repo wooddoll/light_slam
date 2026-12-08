@@ -189,6 +189,7 @@
 - [ ] 이어 붙인 시퀀스 실행기: `MH_01→05`, `V1_01→03`, `V2_01→03`
 - [ ] 지도 직렬화 (pose, multi-desc MapPoint, 공시 링크; 이미지 제외) 및 재세션 재위치
 - [ ] OpenLORIS 평가 (평면, 정지, 제자리 회전, 다중 세션)
+- [ ] 플랫폼별 설정 분리: `config/m3_robot.cfg`(제품 기본, OpenLORIS·CID-SIMS로 판정)와 `config/m3_euroc.cfg`(회귀·안정성 확인). 플랫폼 키: ZUPT 문턱(드론 정지 흐름 p90 0.06~0.18 px, 로봇 0.05~0.07 px), 정지 시작 초기화. `vi.ba_acc_k`는 실측상 플랫폼 차이가 없어 공통(results/M3/imu_k.md), 제품 IMU로 `tools/imu_noise_k.py` 재측정
 - [ ] CID-SIMS (2026-12-08 추가, docs/datasets.md 4절): office_3 M3 재정렬 9번이 모두 같은 방향(1.08~1.44배, IMU BA가 스케일 감소를 못 막음) — 노이즈 모델·진동·롤링 셔터 여부 확인. apartment1_3 추적 실패 리셋 45번(M2 40번) — 제자리 회전 구간 확인
   - [ ] 어안(KB4) KLT 초기 흐름 예측: `klt_track`이 비왜곡 픽셀 변위를 왜곡 영상 좌표에 그대로 더한다. 영상 가장자리에서 왜곡 차가 크므로 재왜곡 투영으로 바꾼다
 - [ ] MapPoint Aging (반복 투영·연속 매칭 실패 점 삭제)

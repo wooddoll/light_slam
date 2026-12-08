@@ -114,6 +114,8 @@ struct SystemParams {
     // reference keyframe; the alignment then solves only velocities and scale
     bool vi_static = false;
     double vi_static_px = 2.0, vi_static_min_s = 0.5;
+    double vi_ba_acc_k = 15, vi_ba_gyr_k = 7;  // vi.ba noise inflation (imu_noise_default)
+    double vi_zupt_q = 0.5;                    // vi.zupt flow quantile
     // ZUPT (M3 step 4c): median KLT flow below vi_zupt_px for vi_zupt_s = still; no keyframe for
     // the frame-count rule while still, and still keyframes get a zero-velocity prior in the BA
     bool vi_zupt = false;
