@@ -12,7 +12,8 @@ path relative to --root is the run name, its basename the sequence:
 Metrics (all per run directory):
   n_reset    resets ("reset at <t>" in events.log, or "failure detected at <t>" in a vio_test
              vins.log); the trajectory is cut there, pairs never cross a cut and every segment
-             is aligned on its own. Segments shorter than 5 s are skipped
+             is aligned on its own. Segments shorter than 5 s are skipped. A world frame change
+             ("frame change at <t>", vi.init) also cuts, without counting as a reset
   coverage   share of the GT time span (over the delivered images) covered by evaluated segments
   ate6/ate4  ATE RMSE (m) after SE3 / 4-DoF (yaw + translation) alignment per segment, pooled
   rpe<D>_t   translation error of the relative pose over D m of GT path, % of D (p50, p90)
@@ -43,6 +44,7 @@ import numpy as np
 
 DATA = os.environ.get("LS_DATA", os.path.expanduser("~/Workspace/vio_data"))
 CUT = re.compile(r"(?:reset|failure detected) at ([0-9.]+)")
+FRAME = re.compile(r"frame change at ([0-9.]+)")  # world frame change (vi.init alignment): a cut, not a reset
 
 
 def quat_to_R(w, x, y, z):
@@ -170,11 +172,13 @@ def pct(v, p):
 
 
 def read_cuts(run_dir):
+    """(resets, frame changes)"""
     for name in ("events.log", "vins.log"):
         p = os.path.join(run_dir, name)
         if os.path.exists(p):
-            return sorted(float(m.group(1)) for m in CUT.finditer(open(p, errors="replace").read()))
-    return []
+            txt = open(p, errors="replace").read()
+            return sorted(float(m.group(1)) for m in CUT.finditer(txt)), sorted(float(m.group(1)) for m in FRAME.finditer(txt))
+    return [], []
 
 
 def timing(run_dir):
@@ -206,7 +210,7 @@ def evaluate(run_dir, seq, dists, traj_name, sim3=False):
     if gt is None or not os.path.exists(tp):
         return None
     t, P, Q = read_tum(tp)
-    cuts = read_cuts(run_dir)
+    cuts, frames = read_cuts(run_dir)
     out = {"n_reset": len(cuts), "span_s": 0.0, "coverage": 0.0, "ate4": math.nan, "ate6": math.nan, "scale": math.nan}
     sdr = []
     best_len = 0.0
@@ -215,7 +219,8 @@ def evaluate(run_dir, seq, dists, traj_name, sim3=False):
     rev = ([], [])
     if len(t) >= 10:
         Pg, Rg, ok = associate(t, gt)
-        edges = [-math.inf] + cuts + [math.inf]
+        # a pose stamped at a frame change is already in the new frame: (a, b] would put it in the old segment
+        edges = [-math.inf] + sorted(cuts + [f - 1e-6 for f in frames]) + [math.inf]
         sq4 = sq6 = 0.0
         n_al = 0
         span = 0.0

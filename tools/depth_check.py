@@ -112,7 +112,8 @@ def traj_scale(run, gt):
     """s_traj(t): est / GT displacement over +-1 s, not across resets"""
     t, P, _ = ev.read_tum(os.path.join(run, "traj.txt"))
     Pg, _, ok = ev.associate(t, gt)
-    cuts = ev.read_cuts(run)
+    resets, frames = ev.read_cuts(run)
+    cuts = sorted(resets + [f - 1e-6 for f in frames])
     seg = np.array([bisect.bisect_right(cuts, x) for x in t])
 
     def s_at(x):

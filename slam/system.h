@@ -24,6 +24,7 @@
 #include "matcher.h"
 #include "optimizer.h"
 #include "output.h"
+#include "vi_init.h"
 
 namespace ls {
 
@@ -89,6 +90,15 @@ struct SystemParams {
     double cull_found_ratio = 0.25;
     double kf_redundant = 0.9;
     int local_kf_max = 80;
+    // visual-inertial alignment (M3 step 3b, slam/vi_init.h): after vi_init_s seconds of map,
+    // the map is rotated to gravity and scaled to metres ("frame change at <t>" in events.log)
+    bool vi_init = false;
+    double vi_init_s = 4.0;
+    int vi_min_kfs = 10;
+    double vi_max_g_ratio_err = 0.1;
+    double vi_check_s = 0;        // log the alignment of the last vi_check_window s every vi_check_s (0 = off)
+    double vi_check_window = 10;
+    bool vi_check_ba = true;      // the check estimates the accelerometer bias
     bool diag_points = false;  // points.csv: new points and final observations (GT depth check)
 
     static void declare(Config *c);
@@ -148,6 +158,12 @@ private:
     bool gyro_delta(double t0, double t1, Mat3 *dR) const;
     Mat3 gyro_cam_delta(const Mat3 &dRb) const;  // camera rotation R_{c(t1) <- c(t0)}
     std::deque<ImuSample> imu_buf_;
+    // vi.init: IMU since the current map's first keyframe, alignment state of the current map
+    void vi_step();
+    void vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs);
+    std::deque<ImuSample> vi_imu_;
+    bool vi_done_ = false;
+    double vi_next_check_ = 0;
 
     // KLT bridge state, all belonging to last_ (the image the tracks are in)
     // non-keyframe frame: 0 no pose, 1 pose but an ORB keyframe frame is due, 2 KLT frame done

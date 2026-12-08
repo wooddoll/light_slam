@@ -74,6 +74,9 @@ public:
     IdMap<KeyFrame, int> covis;                 // weights (id order)
     std::vector<KeyFrame *> ordered;            // by weight desc, then id
     long local_ba_for = -1, fixed_ba_for = -1, local_track_for = -1, fuse_for = -1;
+    // visual-inertial state (vi.init, M3): world velocity (m/s), biases; valid after the alignment
+    bool has_imu = false;
+    Vec3 v = Vec3::Zero(), ba = Vec3::Zero(), bg = Vec3::Zero();
 
     std::vector<KeyFrame *> best_covis(int n) const;
     int n_tracked(int min_obs) const;
