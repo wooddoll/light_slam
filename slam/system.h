@@ -101,6 +101,9 @@ struct SystemParams {
     bool vi_check_ba = true;      // the check estimates the accelerometer bias
     // health gate on the checks (M3 step 3c): a map whose IMU scale jumps between consecutive
     // checks (|log ratio| > vi_gate_jump, check gravity < vi_gate_grav) or turns non-positive is reset
+    bool vi_ba = false;           // IMU factors in the local BA after the alignment (M3 step 4)
+    double vi_ba_max_dt = 1.0;    // longest keyframe gap with an IMU factor (s)
+    double vi_imu_keep_s = 15;    // IMU kept after the alignment (local BA reach)
     bool vi_gate = false;
     double vi_gate_jump = 0.3, vi_gate_grav = 10.0;
     bool diag_points = false;  // points.csv: new points and final observations (GT depth check)
@@ -165,6 +168,7 @@ private:
     // vi.init: IMU since the current map's first keyframe, alignment state of the current map
     void vi_step();
     void vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs);
+    void vi_propagate(KeyFrame *prev, KeyFrame *kf);  // IMU state of a new keyframe from its predecessor
     std::deque<ImuSample> vi_imu_;
     bool vi_done_ = false;
     double vi_next_check_ = 0;

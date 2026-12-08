@@ -19,7 +19,9 @@
 #include <vector>
 
 #include "camera.h"
+#include "dataset.h"
 #include "frame.h"
+#include "imu.h"
 #include "map.h"
 
 namespace ls {
@@ -37,8 +39,22 @@ struct BaParams {
     double guard_move = 0.3, guard_rot_deg = 10.0;
 };
 
+// IMU factors in the local BA (M3 step 4, after the visual-inertial alignment): every free
+// keyframe with an IMU state is tied to its time predecessor (added as a fixed block when it is
+// outside the window, ORB-SLAM3 style) if the gap is <= max_dt and the samples cover it. The
+// preintegration is redone at the predecessor's current biases each BA. Velocity / bias blocks
+// [v, b_a, b_g] of fixed keyframes are constant. G: gravity of the aligned world.
+struct ImuBa {
+    const std::vector<ImuSample> *imu = nullptr;
+    std::vector<KeyFrame *> chain;  // good keyframes in time (id) order
+    SE3 T_bc;
+    Vec3 G = Vec3(0, 0, 9.81);
+    ImuNoise noise;
+    double max_dt = 1.0;
+};
+
 struct BaStats {
-    int n_free = 0, n_fixed = 0, n_points = 0, n_obs = 0, n_outliers = 0;
+    int n_free = 0, n_fixed = 0, n_points = 0, n_obs = 0, n_outliers = 0, n_imu = 0;
     double cost0 = 0, cost1 = 0;
     double scale_ratio = 1.0;  // free keyframe chain length after / before (scale change by this BA)
     bool rejected = false;
@@ -51,7 +67,7 @@ int optimize_pose(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double
 
 // covisibility local BA around kf (free: kf + best covisible up to max_free; fixed: other
 // keyframes observing the local points, up to max_fixed by shared count)
-BaStats local_ba(Map &map, KeyFrame *kf, const PinholeCamera &cam, const Pyramid &pyr, const BaParams &p);
+BaStats local_ba(Map &map, KeyFrame *kf, const PinholeCamera &cam, const Pyramid &pyr, const BaParams &p, const ImuBa *imu = nullptr);
 
 // BA over the given keyframes (all free except fixed_first) and all their points (init)
 BaStats global_ba(Map &map, const std::vector<KeyFrame *> &kfs, const PinholeCamera &cam, const Pyramid &pyr, const BaParams &p,

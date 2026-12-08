@@ -7,6 +7,7 @@
 
 #include "camera.h"
 #include "geometry.h"
+#include "imu.h"
 
 namespace ls {
 namespace ba {
@@ -176,6 +177,59 @@ public:
 private:
     Proj p_;
     Vec3 b_;
+};
+
+// IMU factor between keyframes i and j (M3 step 4): blocks pose_i (T_cw), vb_i [v, b_a, b_g],
+// pose_j, vb_j. Body states from the camera poses, T_wb = T_cw^-1 T_cb; the body residual and
+// Jacobian are slam/imu.h imu_residual, chained to the camera tangent (dt, dtheta) with
+// R_cw <- R_cw Exp(dtheta), t <- t + dt:
+//   phi = -R_cb^T R_cw dtheta,   p_wb = R_cw^T (t_cb - t)  =>  dp_wb = -R_cw^T dt + [p_wb]x dtheta.
+// Checked against numeric differentiation in tests/test_m3.
+class ImuCost : public ceres::SizedCostFunction<15, 7, 9, 7, 9> {
+public:
+    ImuCost(const ImuPreint &pre, const SE3 &T_bc, const Vec3 &G) : pre_(pre), T_cb_(T_bc.inv()), G_(G) {}
+    bool Evaluate(double const *const *x, double *r, double **J) const override
+    {
+        ImuState s[2];
+        Mat3 Rc[2];
+        Vec3 w[2];
+        for (int k = 0; k < 2; k++) {
+            Vec3 t;
+            pose_of(x[2 * k], &Rc[k], &t);
+            w[k] = T_cb_.t - t;
+            s[k].R = Rc[k].transpose() * T_cb_.R;
+            s[k].p = Rc[k].transpose() * w[k];
+            const double *vb = x[2 * k + 1];
+            s[k].v = Vec3(vb[0], vb[1], vb[2]);
+            s[k].ba = Vec3(vb[3], vb[4], vb[5]);
+            s[k].bg = Vec3(vb[6], vb[7], vb[8]);
+        }
+        Vec15 res;
+        Mat15x30 Jb;
+        imu_residual(pre_, s[0], s[1], G_, &res, J ? &Jb : nullptr);
+        for (int k = 0; k < 15; k++) r[k] = res[k];
+        if (!J) return true;
+        for (int k = 0; k < 2; k++) {
+            const int c = 15 * k;
+            if (J[2 * k]) {
+                Eigen::Map<Eigen::Matrix<double, 15, 7, Eigen::RowMajor>> Jp(J[2 * k]);
+                Jp.setZero();
+                // d phi / d dtheta = -R_cb^T R_cw ; d p / d dt = -R_cw^T ; d p / d dtheta = [R_cw^T w]x
+                Jp.block<15, 3>(0, 0) = Jb.block<15, 3>(0, c + 3) * (-Rc[k].transpose());
+                Jp.block<15, 3>(0, 3) = Jb.block<15, 3>(0, c) * (-T_cb_.R.transpose() * Rc[k]) + Jb.block<15, 3>(0, c + 3) * skew(s[k].p);
+            }
+            if (J[2 * k + 1]) {
+                Eigen::Map<Eigen::Matrix<double, 15, 9, Eigen::RowMajor>> Jv(J[2 * k + 1]);
+                Jv = Jb.block<15, 9>(0, c + 6);
+            }
+        }
+        return true;
+    }
+
+private:
+    ImuPreint pre_;
+    SE3 T_cb_;
+    Vec3 G_;
 };
 
 struct PoseBlock {

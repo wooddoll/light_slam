@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "ba_costs.h"
 #include "dataset.h"
 #include "imu.h"
 #include "vi_init.h"
@@ -151,6 +152,83 @@ void test_jacobian()
     CHECK(worst < 1e-4);
 }
 
+// Ceres IMU factor on camera poses (slam/ba_costs.h ImuCost): residual equals the body residual,
+// zero at the truth, and the chained Jacobian matches central differences on the pose manifold.
+void test_imu_cost()
+{
+    const auto imu = synth(0.0, 2.0, 200.0);
+    ImuPreint pre;
+    CHECK(preintegrate(imu, 0.4, 0.9, kBa, kBg, kNoise, &pre));
+    const SE3 T_bc(so3_exp(Vec3(1.5, -0.1, 0.2)), Vec3(0.05, -0.02, 0.01));
+    auto cam_pose = [&](const ImuState &s) { return (SE3(s.R, s.p) * T_bc).inv(); };
+    auto blocks = [&](const ImuState &s, ba::PoseBlock *pb, double *vb) {
+        pb->set(cam_pose(s));
+        for (int k = 0; k < 3; k++) vb[k] = s.v[k], vb[3 + k] = s.ba[k], vb[6 + k] = s.bg[k];
+    };
+    ba::ImuCost cost(pre, T_bc, kG);
+    ba::PoseManifold man;
+    // truth: residual ~ 0
+    {
+        ba::PoseBlock pi, pj;
+        double vi[9], vj[9];
+        blocks(state_at(0.4), &pi, vi), blocks(state_at(0.9), &pj, vj);
+        const double *x[4] = {pi.x, vi, pj.x, vj};
+        double r[15];
+        CHECK(cost.Evaluate(x, r, nullptr));
+        CHECK(Eigen::Map<Vec15>(r).norm() < 1e-2);
+    }
+    std::mt19937 rng(5);
+    std::normal_distribution<double> N(0.0, 1.0);
+    double worst = 0, body_diff = 0;
+    for (int trial = 0; trial < 5; trial++) {
+        Eigen::Matrix<double, 15, 1> di, dj;
+        for (int k = 0; k < 15; k++) di[k] = 0.02 * N(rng), dj[k] = 0.02 * N(rng);
+        di.segment<6>(9) *= 0.2, dj.segment<6>(9) *= 0.2;
+        const ImuState si = perturb(state_at(0.4), di), sj = perturb(state_at(0.9), dj);
+        ba::PoseBlock pb[2];
+        double vb[2][9];
+        blocks(si, &pb[0], vb[0]), blocks(sj, &pb[1], vb[1]);
+        const double *x[4] = {pb[0].x, vb[0], pb[1].x, vb[1]};
+        double r[15], Jp0[15 * 7], Jv0[15 * 9], Jp1[15 * 7], Jv1[15 * 9];
+        double *J[4] = {Jp0, Jv0, Jp1, Jv1};
+        CHECK(cost.Evaluate(x, r, J));
+        Vec15 rb;
+        imu_residual(pre, si, sj, kG, &rb, nullptr);
+        body_diff = std::max(body_diff, (Eigen::Map<Vec15>(r) - rb).norm());
+        const double h = 1e-6;
+        for (int blk = 0; blk < 4; blk++) {
+            const bool pose = blk % 2 == 0;
+            const int n = pose ? 6 : 9;
+            for (int c = 0; c < n; c++) {
+                double xp[9], xm[9];
+                const double *b0 = x[blk];
+                if (pose) {
+                    double d[6] = {0, 0, 0, 0, 0, 0};
+                    d[c] = h;
+                    man.Plus(b0, d, xp);
+                    d[c] = -h;
+                    man.Plus(b0, d, xm);
+                } else {
+                    for (int k = 0; k < 9; k++) xp[k] = xm[k] = b0[k];
+                    xp[c] += h, xm[c] -= h;
+                }
+                const double *yp[4] = {x[0], x[1], x[2], x[3]}, *ym[4] = {x[0], x[1], x[2], x[3]};
+                yp[blk] = xp, ym[blk] = xm;
+                double rp[15], rm[15];
+                cost.Evaluate(yp, rp, nullptr);
+                cost.Evaluate(ym, rm, nullptr);
+                const Vec15 num = (Eigen::Map<Vec15>(rp) - Eigen::Map<Vec15>(rm)) / (2 * h);
+                Vec15 an;
+                for (int k = 0; k < 15; k++) an[k] = J[blk][k * (pose ? 7 : 9) + c];
+                worst = std::max(worst, (num - an).norm() / std::max(1.0, an.norm()));
+            }
+        }
+    }
+    std::printf("imu cost: body residual diff %.2e, worst relative column error %.2e\n", body_diff, worst);
+    CHECK(body_diff < 1e-9);
+    CHECK(worst < 1e-4);
+}
+
 // Visual-inertial alignment on the analytic trajectory: the visual world is rotated, shifted and
 // scaled by 1/3 against the true one; the alignment must recover scale 3, gravity, b_g, v.
 void test_vi_align()
@@ -256,6 +334,7 @@ int main()
     test_bias_correction();
     test_jacobian();
     test_vi_align();
+    test_imu_cost();
     if (const char *d = std::getenv("LS_DATA")) test_euroc(d);
     else std::fprintf(stderr, "LS_DATA not set: EuRoC IMU test skipped\n");
     std::printf("%s (%d failures)\n", fails ? "FAILED" : "OK", fails);

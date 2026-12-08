@@ -125,6 +125,9 @@
   2. [x] (2026-12-08, `reports/M3.md` 3절) 사전적분: `vio_test` `core/include/vio/imu_impl.h`(`7c6288e`, 템플릿)를 `double`로 복사. 단위 테스트는 `vio_test` `core/tests/test_imu.cpp`를 옮긴다. 노이즈는 `imu_check` 일관성 배율로
   3. 2단계 초기화: 시각 초기 지도 → 자이로 bias(KF 회전 최소제곱) → 중력·스케일·속도 선형 정렬 → inertial-only 정밀화. 초기화 검증 구간과 건강 게이트를 같이 넣는다
   4. Local BA에 IMU 잔차(Ceres 비용 함수, `factor_eval` 해석 야코비안을 옮김)·속도·공유 bias, 그다음 ZUPT
+     - [x] 4a Local BA IMU 인자 (`vi.ba`, 2026-12-08, `results/M3/vi_ba.md`): 섭동 리셋 366 → 271, 붕괴 0. 고정 KF가 초기 스케일 오차를 붙잡는 문제가 남았다(MH_01 1.13, V1_03 1.29)
+     - [ ] 4b 지연 정밀화: check 결과를 적용하는 재정렬, 또는 지도 전체 관성 전용 최적화(스케일·중력·bias)
+     - [ ] 4c ZUPT
 - [ ] IMU preintegration 연결 (`vio_test` core), 공시 Local BA에 IMU 잔차·속도·공유 bias
   - 노이즈: datasheet 백색잡음만 키우지 말고 bias 불확실도(초기 σ, random walk 확대)를 `results/M3/imu_check.md` 일관성 배율로 정한다. 자이로 bias 초기 추정(시각 KF 회전 대비 최소제곱, VINS식)은 2단계 초기화 맨 앞에 둔다
 - [ ] 2단계 초기화: 시각 초기 지도 → 중력/스케일/bias 정렬 (전환 조건: dev_plan 2.5절)

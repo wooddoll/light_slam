@@ -80,6 +80,9 @@ void SystemParams::declare(Config *c)
     c->declare("vi.max_g_ratio_err", "0.1", "vi.init: accept when the unconstrained |G| / 9.81 is within 1 +- this");
     c->declare("vi.check_s", "0", "after the alignment: log the alignment of the recent keyframes every this many s (0 = off; diagnosis, nothing applied)");
     c->declare("vi.check_window", "10", "vi.check_s: seconds of keyframes");
+    c->declare("vi.ba", "0", "IMU factors (velocity, shared-rate biases) in the local BA after vi.init (1 = on)");
+    c->declare("vi.ba_max_dt", "1.0", "vi.ba: longest keyframe gap with an IMU factor (s)");
+    c->declare("vi.imu_keep_s", "15", "IMU samples kept after the alignment (s)");
     c->declare("vi.gate", "0", "health gate on the vi.check_s alignments: reset the map when the IMU scale jumps or turns non-positive (1 = on)");
     c->declare("vi.gate_jump", "0.3", "vi.gate: |log| of the scale ratio between consecutive checks");
     c->declare("vi.gate_grav", "10", "vi.gate: checks whose gravity is off by more than this (deg) are not trusted (low excitation, b_a trade)");
@@ -191,6 +194,10 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_check_s = c.num("vi.check_s");
     p.vi_check_window = c.num("vi.check_window");
     p.vi_check_ba = c.integer("vi.check_ba") != 0;
+    p.vi_ba = c.integer("vi.ba") != 0;
+    p.vi_ba_max_dt = c.num("vi.ba_max_dt");
+    p.vi_imu_keep_s = c.num("vi.imu_keep_s");
+    if (p.vi_ba && !p.vi_init) throw std::runtime_error("vi.ba needs vi.init");
     p.vi_gate = c.integer("vi.gate") != 0;
     p.vi_gate_jump = c.num("vi.gate_jump");
     p.vi_gate_grav = c.num("vi.gate_grav");
@@ -225,7 +232,7 @@ SystemParams SystemParams::from(const Config &c)
 std::vector<std::string> System::timing_columns()
 {
     return {"orb_ms", "track_ms", "lm_ms", "tri_ms", "fuse_ms", "ba_ms", "kfcull_ms", "n_kp", "n_inliers", "n_local_kf", "n_local_mp", "n_new_mp", "ba_free", "ba_fixed",
-            "ba_pts", "ba_obs", "ba_outliers", "ba_reject", "ba_scale", "new_depth_ratio", "new_near_frac", "n_kfs", "track_path", "lkf_age_med", "lkf_age_max", "ref_age", "tri_starved", "suspect", "gyro_err_deg", "gyro_bias_dps", "klt_gain", "klt", "klt_ms", "n_klt", "n_klt_inl", "n_seed", "n_seed_m", "lk_ms", "pyr_ms", "n_carry", "n_klt_all", "vi_ms"};
+            "ba_pts", "ba_obs", "ba_outliers", "ba_reject", "ba_scale", "new_depth_ratio", "new_near_frac", "n_kfs", "track_path", "lkf_age_med", "lkf_age_max", "ref_age", "tri_starved", "suspect", "gyro_err_deg", "gyro_bias_dps", "klt_gain", "klt", "klt_ms", "n_klt", "n_klt_inl", "n_seed", "n_seed_m", "lk_ms", "pyr_ms", "n_carry", "n_klt_all", "vi_ms", "ba_imu"};
 }
 
 namespace {
@@ -256,7 +263,7 @@ bool System::track(double t, const cv::Mat &img, const std::vector<ImuSample> &i
         // from the oldest keyframe the next alignment may use (before a map: the init reference)
         const auto kfs = map_.keyframes();
         double from = have_init_ref_ ? std::min(init_ref_.t, t - 1.0) : t - 1.0;
-        if (!kfs.empty()) from = vi_done_ ? std::max(kfs.front()->t, t - p_.vi_check_window - 1.0) : kfs.front()->t;
+        if (!kfs.empty()) from = vi_done_ ? std::max(kfs.front()->t, t - std::max(p_.vi_check_window, p_.vi_imu_keep_s) - 1.0) : kfs.front()->t;
         while (vi_imu_.size() > 2 && vi_imu_[1].t < from - 0.1) vi_imu_.pop_front();
     }
     return track(t, img, T_wb);
@@ -523,7 +530,9 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         // KLT bridge: every tracked ORB frame is a keyframe frame (KLT asked for it or was lost)
         if (p_.klt ? klt != 2 : need_keyframe()) {
             auto t2 = std::chrono::steady_clock::now();
+            KeyFrame *prev_kf = last_kf_;
             KeyFrame *kf = create_keyframe();
+            if (vi_done_ && p_.vi_ba) vi_propagate(prev_kf, kf);
             local_mapping(kf);
             if (p_.init_multi > 0 && p_.init_reuse_s > 0) {  // candidates for a re-initialization after a reset
                 Frame f;
@@ -1195,7 +1204,19 @@ void System::local_mapping(KeyFrame *kf)
     out_->value("fuse_ms", ms_since(ta));
     if (map_.n_keyframes() > 2) {
         auto t0 = std::chrono::steady_clock::now();
-        const BaStats st = local_ba(map_, kf, cam_, pyr_, p_.ba);
+        ImuBa ib;
+        std::vector<ImuSample> ibuf;
+        const bool use_imu = p_.vi_ba && vi_done_;
+        if (use_imu) {
+            ibuf.assign(vi_imu_.begin(), vi_imu_.end());
+            ib.imu = &ibuf;
+            ib.chain = map_.keyframes();
+            ib.T_bc = cam_.T_bc;
+            ib.noise = imu_noise_default();
+            ib.max_dt = p_.vi_ba_max_dt;
+        }
+        const BaStats st = local_ba(map_, kf, cam_, pyr_, p_.ba, use_imu ? &ib : nullptr);
+        if (use_imu) out_->value("ba_imu", st.n_imu);
         out_->value("ba_ms", ms_since(t0));
         out_->value("ba_free", st.n_free);
         out_->value("ba_fixed", st.n_fixed);
@@ -1477,6 +1498,18 @@ void System::vi_step()
                 cur_.t, r.status, kfs.size(), kfs.back()->t - kfs.front()->t, r.scale, r.g_ratio, r.bg.x(), r.bg.y(), r.bg.z(), r.rot_rms_deg, r.cond);
     if (r.status != 0) return;
     vi_apply(r, kfs);
+}
+
+void System::vi_propagate(KeyFrame *prev, KeyFrame *kf)
+{
+    if (!prev || prev->bad || !prev->has_imu || kf->t - prev->t > p_.vi_ba_max_dt) return;
+    const std::vector<ImuSample> imu(vi_imu_.begin(), vi_imu_.end());
+    ImuPreint pre;
+    if (!preintegrate(imu, prev->t, kf->t, prev->ba, prev->bg, imu_noise_default(), &pre)) return;
+    const Mat3 R_wb = (prev->T_cw.inv() * cam_.T_bc.inv()).R;
+    kf->v = prev->v - Vec3(0, 0, 9.81) * pre.dt + R_wb * pre.dv;
+    kf->ba = prev->ba, kf->bg = prev->bg;
+    kf->has_imu = true;
 }
 
 // world change X_g = s R_gw X_w: camera poses R' = R R_gw^T, t' = s t; points, viewing

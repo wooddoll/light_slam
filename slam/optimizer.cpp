@@ -37,7 +37,7 @@ struct ObsRef {
 // the BA core shared by local and global BA
 BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vector<KeyFrame *> &fixed_kfs,
                const std::vector<MapPoint *> &pts, const PinholeCamera &cam, const Pyramid &pyr, const BaParams &p, int iters1,
-               int iters2)
+               int iters2, const ImuBa *imu = nullptr)
 {
     BaStats st;
     st.n_free = (int)free_kfs.size(), st.n_fixed = (int)fixed_kfs.size();
@@ -120,6 +120,38 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
         st.n_points++;
     }
     st.n_obs = (int)obs.size();
+    // IMU factors: free keyframe <- time predecessor
+    IdMap<KeyFrame, std::array<double, 9>> vbs;
+    if (imu && imu->imu && !imu->imu->empty()) {
+        IdMap<KeyFrame, KeyFrame *> pred;
+        for (size_t i = 1; i < imu->chain.size(); i++) pred[imu->chain[i]] = imu->chain[i - 1];
+        auto vb_of = [&](KeyFrame *k, bool fixed) -> double * {
+            auto it = vbs.find(k);
+            if (it != vbs.end()) return it->second.data();
+            std::array<double, 9> a;
+            for (int c = 0; c < 3; c++) a[c] = k->v[c], a[3 + c] = k->ba[c], a[6 + c] = k->bg[c];
+            double *d = (vbs[k] = a).data();
+            prob.AddParameterBlock(d, 9);
+            if (fixed) prob.SetParameterBlockConstant(d);
+            return d;
+        };
+        for (KeyFrame *kj : free_kfs) {
+            auto pi = pred.find(kj);
+            if (!kj->has_imu || pi == pred.end()) continue;
+            KeyFrame *ki = pi->second;
+            if (!ki->has_imu || kj->t - ki->t > imu->max_dt) continue;
+            ImuPreint pre;
+            if (!preintegrate(*imu->imu, ki->t, kj->t, ki->ba, ki->bg, imu->noise, &pre)) continue;
+            if (!poses.count(ki)) {  // predecessor outside the window: fixed
+                poses[ki].reset(new PoseBlock), poses[ki]->set(ki->T_cw), is_free[ki] = false;
+                prob.AddParameterBlock(poses[ki]->x, 7, &pman);
+            }
+            const bool fi = !is_free[ki];
+            double *vi = vb_of(ki, fi), *vj = vb_of(kj, false);
+            prob.AddResidualBlock(new ImuCost(pre, imu->T_bc, imu->G), nullptr, poses[ki]->x, vi, poses[kj]->x, vj);
+            st.n_imu++;
+        }
+    }
     // gauge
     bool any_fixed = false;
     for (auto &kv : poses)
@@ -212,6 +244,12 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
     // final classification (also catches new outliers after pass 2) and write-back
     for (auto &kv : poses)
         if (is_free[kv.first]) kv.first->T_cw = kv.second->get();
+    for (auto &kv : vbs)
+        if (is_free[kv.first]) {
+            const auto &d = kv.second;
+            if (!std::all_of(d.begin(), d.end(), [](double v) { return std::isfinite(v); })) continue;
+            kv.first->v = Vec3(d[0], d[1], d[2]), kv.first->ba = Vec3(d[3], d[4], d[5]), kv.first->bg = Vec3(d[6], d[7], d[8]);
+        }
     for (size_t i = 0; i < pts.size(); i++) {
         if (!used[i]) continue;
         const Vec3 Xn = point_of(i);
@@ -288,7 +326,7 @@ int optimize_pose(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double
     return inliers;
 }
 
-BaStats local_ba(Map &map, KeyFrame *kf, const PinholeCamera &cam, const Pyramid &pyr, const BaParams &p)
+BaStats local_ba(Map &map, KeyFrame *kf, const PinholeCamera &cam, const Pyramid &pyr, const BaParams &p, const ImuBa *imu)
 {
     std::vector<KeyFrame *> free_kfs = {kf};
     for (auto *k : kf->best_covis(p.max_free))
@@ -321,7 +359,7 @@ BaStats local_ba(Map &map, KeyFrame *kf, const PinholeCamera &cam, const Pyramid
         }
     }
     std::sort(free_kfs.begin(), free_kfs.end(), [](KeyFrame *a, KeyFrame *b) { return a->id < b->id; });
-    return run_ba(map, free_kfs, fixed_kfs, pts, cam, pyr, p, p.iters1, p.iters2);
+    return run_ba(map, free_kfs, fixed_kfs, pts, cam, pyr, p, p.iters1, p.iters2, imu);
 }
 
 BaStats global_ba(Map &map, const std::vector<KeyFrame *> &kfs, const PinholeCamera &cam, const Pyramid &pyr, const BaParams &p,
