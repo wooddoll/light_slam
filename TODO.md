@@ -128,6 +128,8 @@
 - [ ] IMU preintegration 연결 (`vio_test` core), 공시 Local BA에 IMU 잔차·속도·공유 bias
   - 노이즈: datasheet 백색잡음만 키우지 말고 bias 불확실도(초기 σ, random walk 확대)를 `results/M3/imu_check.md` 일관성 배율로 정한다. 자이로 bias 초기 추정(시각 KF 회전 대비 최소제곱, VINS식)은 2단계 초기화 맨 앞에 둔다
 - [ ] 2단계 초기화: 시각 초기 지도 → 중력/스케일/bias 정렬 (전환 조건: dev_plan 2.5절)
+  - [x] 3a 오프라인 정렬 모듈·평가 (`slam/vi_init`, `apps/vi_init_eval`, `results/M3/vi_init.md`, 2026-12-08): 4 s 창 스케일 오차 중앙값 4.5%, 중력 0.8°, 꼬리 p90 10~35%. 일관성·여기 조건은 꼬리를 못 거른다 → 꼬리는 4단계(VI BA, 재정렬, 스케일 급변 게이트)에서
+  - [ ] 3b System 연결: 4 s 이상 쌓이면 정렬, 지도를 중력 정렬·미터 단위로 변환, KF 속도·bias 저장 (옵션, 기본 꺼짐)
   - [ ] 전환 조건 튜닝: KF 수, 성숙점 수, 시차 20 px, 가속도 여기 0.25 m/s², 정렬 잔차
   - [ ] 시각 초기 구간 KF 간 거리 비율(GT Sim3) 0.95~1.05 감시
 - [ ] 정지 ZUPT: IMU 분산 + 광류 임계로 KF 생성 차단. 같은 판정으로 속도 0 prior와 자이로 bias 갱신까지 넣는다 (considerations 1-4)

@@ -3,6 +3,7 @@ add_library(light_slam
   config.cpp
   dataset.cpp
   imu.cpp
+  vi_init.cpp
   orb_features.cpp
   map.cpp
   matcher.cpp

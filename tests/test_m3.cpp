@@ -13,6 +13,7 @@
 
 #include "dataset.h"
 #include "imu.h"
+#include "vi_init.h"
 
 static int fails = 0;
 #define CHECK(c)                                                         \
@@ -150,6 +151,43 @@ void test_jacobian()
     CHECK(worst < 1e-4);
 }
 
+// Visual-inertial alignment on the analytic trajectory: the visual world is rotated, shifted and
+// scaled by 1/3 against the true one; the alignment must recover scale 3, gravity, b_g, v.
+void test_vi_align()
+{
+    const auto imu = synth(0.0, 4.0, 200.0);
+    SE3 T_bc(so3_exp(Vec3(1.2, -0.4, 0.3)), Vec3(0.05, -0.02, 0.01));
+    const Mat3 R_vw = so3_exp(Vec3(0.3, -0.5, 1.0));
+    const Vec3 o_v(1.0, 2.0, -0.5);
+    const double s_v = 1.0 / 3.0;
+    std::vector<ViInitKf> kfs;
+    for (double t = 0.2; t <= 3.2 + 1e-9; t += 0.25) {
+        const SE3 T_wb(R_at(t), p_at(t)), T_wc = T_wb * T_bc;
+        SE3 T_vc(R_vw * T_wc.R, s_v * (R_vw * T_wc.t) + o_v);
+        kfs.push_back({t, T_vc.inv()});
+    }
+    ViInitOptions o;
+    o.estimate_ba = true;
+    const ViInitResult r = vi_init_align(kfs, T_bc, imu, o);
+    const Vec3 Gv = R_vw * kG;
+    const double gerr = std::acos(std::min(1.0, r.G.normalized().dot(Gv.normalized()))) * 180 / M_PI;
+    const double verr = (r.v[3] - R_vw * v_at(kfs[3].t)).norm();
+    std::printf("vi_align synthetic: status %d scale %.5f (3), g ratio %.4f, gravity err %.4f deg, bg err %.1e, ba err %.1e, v err %.1e, cond %.1e\n",
+                r.status, r.scale, r.g_ratio, gerr, (r.bg - kBg).norm(), (r.ba - kBa).norm(), verr, r.cond);
+    ViInitOptions o0 = o;
+    o0.estimate_ba = false;
+    const ViInitResult r0 = vi_init_align(kfs, T_bc, imu, o0);
+    std::printf("vi_align synthetic without b_a: scale %.5f (3)\n", r0.scale);
+    CHECK(r0.status == 0 && std::fabs(r0.scale - 3.0) < 0.3);  // b_a 0.05-0.08 m/s^2 left out: a few percent
+    CHECK(r.status == 0);
+    CHECK(std::fabs(r.scale - 3.0) < 3.0 * 0.002);
+    CHECK((r.ba - kBa).norm() < 0.01);
+    CHECK(gerr < 1.0);
+    CHECK((r.bg - kBg).norm() < 1e-4);
+    CHECK(verr < 0.05);
+    CHECK((r.R_gw * r.G.normalized() - Vec3::UnitZ()).norm() < 1e-9);
+}
+
 // EuRoC V1_01: preintegration from the GT state (GT bias) over 0.5 s windows.
 void test_euroc(const std::string &data)
 {
@@ -217,6 +255,7 @@ int main()
     test_exact();
     test_bias_correction();
     test_jacobian();
+    test_vi_align();
     if (const char *d = std::getenv("LS_DATA")) test_euroc(d);
     else std::fprintf(stderr, "LS_DATA not set: EuRoC IMU test skipped\n");
     std::printf("%s (%d failures)\n", fails ? "FAILED" : "OK", fails);

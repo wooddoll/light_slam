@@ -1,0 +1,60 @@
+// Visual-inertial alignment of a monocular keyframe window (dev_plan 2.5, TODO M3 step 3).
+//
+// Input: keyframes with up-to-scale camera poses from the visual map, the camera-body
+// extrinsic and the IMU samples. Output: gyro bias, metric scale, gravity in the visual world,
+// keyframe velocities. The structure follows VINS-Mono initial alignment (Qin, Li, Shen 2018):
+//   1. gyro bias: least squares on the rotation residuals Log(dR_ij(b_g)^T R_bi^T R_bj) of
+//      consecutive keyframes (first-order J_R_bg), re-preintegrated and repeated;
+//   2. velocities, gravity and scale: linear least squares on the preintegrated dv and dp of
+//      consecutive keyframes, with body positions p_b = s c + R_wc p_cb (c: visual camera
+//      centre, metric lever arm);
+//   3. gravity refinement: |G| fixed to g_norm, 2-DoF tangent update, solved again.
+// With estimate_ba the refinement also solves the accelerometer bias (first-order J_v_ba, J_p_ba;
+// Mur-Artal & Tardos, VI ORB-SLAM 2017). EuRoC (results/M3/vi_init.md): over 10 s windows it
+// halves the scale error (p50 1.7 % against 3.4 %), but over 2-4 s it trades against gravity
+// (direction p90 up to 30-60 deg). The default keeps b_a = 0 for the first alignment; a later,
+// longer window may estimate it. Unconstrained |G| / g_norm and the residuals are the quality checks.
+#ifndef LIGHT_SLAM_VI_INIT_H
+#define LIGHT_SLAM_VI_INIT_H
+
+#include <vector>
+
+#include "dataset.h"
+#include "geometry.h"
+#include "imu.h"
+
+namespace ls {
+
+struct ViInitOptions {
+    double g_norm = 9.81;
+    int bg_iters = 2;             // gyro bias solve / re-preintegrate rounds
+    int g_refine_iters = 4;
+    bool estimate_ba = false;     // accelerometer bias in the gravity refinement (long windows only)
+    double max_g_ratio_err = 0.1; // unconstrained |G| / g_norm within 1 +- this
+    double max_bg = 0.2;          // rad/s
+    ImuNoise noise = imu_noise_default();
+};
+
+struct ViInitKf {
+    double t;
+    SE3 T_cw;  // visual map pose (arbitrary scale)
+};
+
+struct ViInitResult {
+    int status = -1;  // 0 ok, -1 too few keyframes / IMU gap, -2 singular, -3 gravity norm, -4 bias, -5 scale <= 0
+    Vec3 bg = Vec3::Zero(), ba = Vec3::Zero();
+    double scale = 0;            // metric = scale x visual
+    Vec3 G = Vec3::Zero();       // gravity (accelerometer at rest) in the visual world, |G| = g_norm
+    double g_ratio = 0;          // unconstrained |G| / g_norm before the refinement
+    double rot_rms_deg = 0;      // gyro rotation residual after the bias (consecutive keyframes)
+    double dv_rms = 0, dp_rms = 0;  // linear residuals of the final solution (m/s, m)
+    double cond = 0;             // condition number of the final linear system
+    std::vector<Vec3> v;         // world velocities of the keyframes (visual world axes, metric)
+    Mat3 R_gw = Mat3::Identity();  // rotates the visual world into a gravity-aligned world (G -> +z)
+};
+
+ViInitResult vi_init_align(const std::vector<ViInitKf> &kfs, const SE3 &T_bc, const std::vector<ImuSample> &imu,
+                           const ViInitOptions &o);
+
+}  // namespace ls
+#endif
