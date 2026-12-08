@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <map>
 #include <stdexcept>
 
@@ -79,6 +80,9 @@ void SystemParams::declare(Config *c)
     c->declare("vi.max_g_ratio_err", "0.1", "vi.init: accept when the unconstrained |G| / 9.81 is within 1 +- this");
     c->declare("vi.check_s", "0", "after the alignment: log the alignment of the recent keyframes every this many s (0 = off; diagnosis, nothing applied)");
     c->declare("vi.check_window", "10", "vi.check_s: seconds of keyframes");
+    c->declare("vi.gate", "0", "health gate on the vi.check_s alignments: reset the map when the IMU scale jumps or turns non-positive (1 = on)");
+    c->declare("vi.gate_jump", "0.3", "vi.gate: |log| of the scale ratio between consecutive checks");
+    c->declare("vi.gate_grav", "10", "vi.gate: checks whose gravity is off by more than this (deg) are not trusted (low excitation, b_a trade)");
     c->declare("vi.check_ba", "1", "vi.check_s: estimate the accelerometer bias");
     c->declare("track.gyro_bias_ema", "0", "online gyro bias from tracked rotations: EMA weight per tracked frame (0 = off, bias 0); kept across resets");
     c->declare("klt.gain", "0", "KLT brightness gain: the previous image is scaled to the current mean (4x4 subsample) before LK when they differ by more than 3% (1 = on)");
@@ -187,6 +191,10 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_check_s = c.num("vi.check_s");
     p.vi_check_window = c.num("vi.check_window");
     p.vi_check_ba = c.integer("vi.check_ba") != 0;
+    p.vi_gate = c.integer("vi.gate") != 0;
+    p.vi_gate_jump = c.num("vi.gate_jump");
+    p.vi_gate_grav = c.num("vi.gate_grav");
+    if (p.vi_gate && p.vi_check_s <= 0) throw std::runtime_error("vi.gate needs vi.check_s > 0");
     p.img_eq_ema = c.num("img.eq_ema");
     if (p.img_eq < 0 || p.img_eq > 2) throw std::runtime_error("img.eq: 0 | 1 | 2");
     p.fuse_max_targets = c.integer("fuse.max_targets");
@@ -562,6 +570,12 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         klt_pts_.clear(), klt_mps_.clear(), klt_kpu_.clear();
         lost_count_++;
         if (map_.n_keyframes() <= 5 || lost_count_ > p_.lost_frames) reset("tracking lost");
+    }
+    if (!vi_reset_.empty()) {
+        // the frame's pose comes from the map the gate rejected: not reported
+        reset(vi_reset_);
+        vi_reset_.clear();
+        ok = false;
     }
     out_->value("n_kfs", (double)map_.n_keyframes());
     return ok;
@@ -1392,6 +1406,7 @@ void System::reset(const std::string &reason)
     lost_count_ = 0;
     n_suspect_ = 0;
     vi_done_ = false;
+    vi_prev_check_ = 0;
     // init.reuse_s: the recent keyframe frames (and this one, which was extracted) restart the
     // initialization at once; a reference too far away fails its match count and restarts as usual
     init_buf_.clear();
@@ -1443,6 +1458,19 @@ void System::vi_step()
         const double dg = r.status == 0 ? std::acos(std::min(1.0, r.G.normalized().z())) * 180.0 / M_PI : -1.0;
         out_->event("vi check at %.6f: status %d, %zu keyframes over %.1f s, scale %.4f, gravity %.2f deg, g ratio %.3f, ba %.3f %.3f %.3f\n",
                     cur_.t, r.status, kfs.size(), kfs.back()->t - kfs.front()->t, r.scale, dg, r.g_ratio, r.ba.x(), r.ba.y(), r.ba.z());
+        if (p_.vi_gate) {
+            // results/M3/vi_init.md (3c): the check scale follows the GT local scale (|log| p90 5 %),
+            // its gravity does not (low excitation trades it against b_a), so gravity only screens
+            char why[96] = "";
+            if (r.status == -5 && vi_prev_check_ > 0)
+                std::snprintf(why, sizeof why, "vi scale non-positive");
+            else if (r.status == 0 && dg < p_.vi_gate_grav) {
+                if (vi_prev_check_ > 0 && std::abs(std::log(r.scale / vi_prev_check_)) > p_.vi_gate_jump)
+                    std::snprintf(why, sizeof why, "vi scale jump %.3f -> %.3f", vi_prev_check_, r.scale);
+                vi_prev_check_ = r.scale;
+            }
+            if (why[0]) vi_reset_ = why;
+        }
         return;
     }
     out_->event("vi init try at %.6f: status %d, %zu keyframes over %.1f s, scale %.4f, g ratio %.3f, bg %.4f %.4f %.4f, rot rms %.3f deg, cond %.3g\n",

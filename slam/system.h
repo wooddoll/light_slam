@@ -99,6 +99,10 @@ struct SystemParams {
     double vi_check_s = 0;        // log the alignment of the last vi_check_window s every vi_check_s (0 = off)
     double vi_check_window = 10;
     bool vi_check_ba = true;      // the check estimates the accelerometer bias
+    // health gate on the checks (M3 step 3c): a map whose IMU scale jumps between consecutive
+    // checks (|log ratio| > vi_gate_jump, check gravity < vi_gate_grav) or turns non-positive is reset
+    bool vi_gate = false;
+    double vi_gate_jump = 0.3, vi_gate_grav = 10.0;
     bool diag_points = false;  // points.csv: new points and final observations (GT depth check)
 
     static void declare(Config *c);
@@ -164,6 +168,8 @@ private:
     std::deque<ImuSample> vi_imu_;
     bool vi_done_ = false;
     double vi_next_check_ = 0;
+    double vi_prev_check_ = 0;     // last trusted check scale of this map (0: none)
+    std::string vi_reset_;          // gate fired: reset at the end of this frame
 
     // KLT bridge state, all belonging to last_ (the image the tracks are in)
     // non-keyframe frame: 0 no pose, 1 pose but an ORB keyframe frame is due, 2 KLT frame done
