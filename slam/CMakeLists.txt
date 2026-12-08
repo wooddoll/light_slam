@@ -2,6 +2,7 @@ add_library(light_slam
   camera.cpp
   config.cpp
   dataset.cpp
+  imu.cpp
   orb_features.cpp
   map.cpp
   matcher.cpp

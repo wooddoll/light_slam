@@ -1,0 +1,224 @@
+// M3 unit tests: IMU preintegration and residual (slam/imu.h).
+//   synthetic: exactness against an analytic trajectory, first-order bias correction, the
+//   analytic Jacobian against central differences on the state manifold;
+//   EuRoC (LS_DATA, optional): preintegration from the GT state agrees with the GT
+//   (results/M3/imu_check.md levels).
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "dataset.h"
+#include "imu.h"
+
+static int fails = 0;
+#define CHECK(c)                                                         \
+    do {                                                                 \
+        if (!(c)) {                                                      \
+            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); \
+            fails++;                                                     \
+        }                                                                \
+    } while (0)
+
+using namespace ls;
+
+namespace {
+
+const Vec3 kG(0, 0, 9.81);
+const Vec3 kBa(0.05, -0.03, 0.08), kBg(0.01, -0.008, 0.005);
+const Vec3 kC(0.4, -0.3, 0.6);  // constant body rate: R(t) = R0 Exp(c t)
+const Mat3 kR0 = so3_exp(Vec3(0.1, 0.2, -0.3));
+
+// truth: R(t), p(t), v(t), a_w(t)
+Mat3 R_at(double t) { return kR0 * so3_exp(kC * t); }
+Vec3 p_at(double t) { return Vec3(std::sin(1.3 * t), std::cos(0.7 * t), 0.2 * t * t); }
+Vec3 v_at(double t) { return Vec3(1.3 * std::cos(1.3 * t), -0.7 * std::sin(0.7 * t), 0.4 * t); }
+Vec3 a_at(double t) { return Vec3(-1.69 * std::sin(1.3 * t), -0.49 * std::cos(0.7 * t), 0.4); }
+
+std::vector<ImuSample> synth(double t0, double t1, double rate)
+{
+    std::vector<ImuSample> v;
+    for (double t = t0; t <= t1 + 1e-12; t += 1.0 / rate) {
+        ImuSample s;
+        s.t = t;
+        const Vec3 acc = R_at(t).transpose() * (a_at(t) + kG) + kBa, gyr = kC + kBg;
+        for (int i = 0; i < 3; i++) s.acc[i] = acc[i], s.gyr[i] = gyr[i];
+        v.push_back(s);
+    }
+    return v;
+}
+
+ImuState state_at(double t)
+{
+    ImuState s;
+    s.R = R_at(t), s.p = p_at(t), s.v = v_at(t), s.ba = kBa, s.bg = kBg;
+    return s;
+}
+
+const ImuNoise kNoise{0.02, 1e-3, 3e-3, 2e-5};
+
+void test_exact()
+{
+    const auto imu = synth(0.0, 2.0, 200.0);
+    for (double T : {0.05, 0.5, 1.0}) {
+        ImuPreint pre;
+        CHECK(preintegrate(imu, 0.3, 0.3 + T, kBa, kBg, kNoise, &pre));
+        const ImuState a = state_at(0.3), b = state_at(0.3 + T);
+        const double rot = so3_log(pre.dR.transpose() * a.R.transpose() * b.R).norm();
+        const Vec3 dv = a.R.transpose() * (b.v - a.v + kG * T), dp = a.R.transpose() * (b.p - a.p - a.v * T + 0.5 * kG * T * T);
+        std::printf("exact T=%.2f: rot %.2e rad, v %.2e, p %.2e\n", T, rot, (pre.dv - dv).norm(), (pre.dp - dp).norm());
+        CHECK(std::fabs(pre.dt - T) < 1e-12);
+        CHECK(rot < 1e-9);                       // constant rate: exact
+        CHECK((pre.dv - dv).norm() < 2e-5 * T);  // midpoint rule on a smooth acceleration
+        CHECK((pre.dp - dp).norm() < 1e-5 * T + 1e-6);
+        Vec15 r;
+        imu_residual(pre, a, b, kG, &r, nullptr);
+        CHECK(r.norm() < 1e-2);  // whitened: far inside 1 sigma
+    }
+    // windows not starting on a sample: interpolated ends
+    ImuPreint pre;
+    CHECK(preintegrate(imu, 0.3012, 0.8037, kBa, kBg, kNoise, &pre));
+    CHECK(std::fabs(pre.dt - 0.5025) < 1e-12);
+    CHECK(!preintegrate(imu, 1.9, 2.5, kBa, kBg, kNoise, &pre));  // not covered
+}
+
+void test_bias_correction()
+{
+    const auto imu = synth(0.0, 2.0, 200.0);
+    const Vec3 dba(0.02, -0.01, 0.015), dbg(0.004, 0.003, -0.002);
+    ImuPreint p0, p1;
+    CHECK(preintegrate(imu, 0.2, 0.7, kBa, kBg, kNoise, &p0));
+    CHECK(preintegrate(imu, 0.2, 0.7, kBa + dba, kBg + dbg, kNoise, &p1));
+    const Mat3 dRc = p0.dR * so3_exp(p0.J_R_bg * dbg);
+    const Vec3 dvc = p0.dv + p0.J_v_ba * dba + p0.J_v_bg * dbg, dpc = p0.dp + p0.J_p_ba * dba + p0.J_p_bg * dbg;
+    // first order: the remaining error is far below the change itself
+    const double er = so3_log(dRc.transpose() * p1.dR).norm(), ev = (dvc - p1.dv).norm(), ep = (dpc - p1.dp).norm();
+    const double cr = so3_log(p0.dR.transpose() * p1.dR).norm(), cv = (p0.dv - p1.dv).norm(), cp = (p0.dp - p1.dp).norm();
+    std::printf("bias correction: rot %.1e of %.1e, v %.1e of %.1e, p %.1e of %.1e\n", er, cr, ev, cv, ep, cp);
+    CHECK(er < 0.02 * cr && ev < 0.02 * cv && ep < 0.02 * cp);
+}
+
+ImuState perturb(const ImuState &s, const Eigen::Matrix<double, 15, 1> &d)
+{
+    ImuState o = s;
+    o.R = s.R * so3_exp(d.segment<3>(0));
+    o.p += d.segment<3>(3);
+    o.v += d.segment<3>(6);
+    o.ba += d.segment<3>(9);
+    o.bg += d.segment<3>(12);
+    return o;
+}
+
+void test_jacobian()
+{
+    const auto imu = synth(0.0, 2.0, 200.0);
+    ImuPreint pre;
+    CHECK(preintegrate(imu, 0.4, 0.9, kBa, kBg, kNoise, &pre));
+    std::mt19937 rng(3);
+    std::normal_distribution<double> N(0.0, 1.0);
+    double worst = 0;
+    for (int trial = 0; trial < 5; trial++) {
+        // states off the truth (nonzero residual, bias away from the linearization point)
+        Eigen::Matrix<double, 15, 1> di, dj;
+        for (int k = 0; k < 15; k++) di[k] = 0.02 * N(rng), dj[k] = 0.02 * N(rng);
+        di.segment<6>(9) *= 0.2, dj.segment<6>(9) *= 0.2;
+        const ImuState si = perturb(state_at(0.4), di), sj = perturb(state_at(0.9), dj);
+        Vec15 r;
+        Mat15x30 J;
+        imu_residual(pre, si, sj, kG, &r, &J);
+        const double h = 1e-6;
+        for (int c = 0; c < 30; c++) {
+            Eigen::Matrix<double, 15, 1> d = Eigen::Matrix<double, 15, 1>::Zero();
+            d[c % 15] = h;
+            Vec15 rp, rm;
+            if (c < 15) {
+                imu_residual(pre, perturb(si, d), sj, kG, &rp, nullptr);
+                imu_residual(pre, perturb(si, -d), sj, kG, &rm, nullptr);
+            } else {
+                imu_residual(pre, si, perturb(sj, d), kG, &rp, nullptr);
+                imu_residual(pre, si, perturb(sj, -d), kG, &rm, nullptr);
+            }
+            const Vec15 num = (rp - rm) / (2 * h);
+            const double scale = std::max(1.0, J.col(c).norm());
+            worst = std::max(worst, (num - J.col(c)).norm() / scale);
+        }
+    }
+    std::printf("jacobian: worst relative column error %.2e\n", worst);
+    CHECK(worst < 1e-4);
+}
+
+// EuRoC V1_01: preintegration from the GT state (GT bias) over 0.5 s windows.
+void test_euroc(const std::string &data)
+{
+    Sequence s;
+    std::string err;
+    if (!s.open(data + "/euroc/V1_01_easy", Perturb{}, &err)) {
+        std::fprintf(stderr, "skip EuRoC IMU test: %s\n", err.c_str());
+        return;
+    }
+    std::vector<ImuSample> imu;
+    InputFrame f;
+    while (s.next(&f)) imu.insert(imu.end(), f.imu.begin(), f.imu.end());
+    const auto &gt = s.gt();
+    double se_r = 0, se_p = 0;
+    int n = 0;
+    std::vector<double> nees[3];  // whitened [theta, v, p] blocks with imu_noise_default()
+    for (size_t i = 0; i + 1 < gt.size(); i += 20) {  // OpenVINS GT is 20 Hz on V1_01: windows 1 s apart
+        GtPose a = gt[i], b;
+        if (!s.gt_at(a.t + 0.5, &b)) continue;
+        ImuPreint pre;
+        if (!preintegrate(imu, a.t, b.t, Vec3(a.ba[0], a.ba[1], a.ba[2]), Vec3(a.bg[0], a.bg[1], a.bg[2]), kNoise, &pre)) continue;
+        auto R = [](const GtPose &g) { return Eigen::Quaterniond(g.q[0], g.q[1], g.q[2], g.q[3]).toRotationMatrix(); };
+        const Mat3 Ra = R(a), Rb = R(b);
+        const Vec3 pa(a.p[0], a.p[1], a.p[2]), pb(b.p[0], b.p[1], b.p[2]), va(a.v[0], a.v[1], a.v[2]);
+        const double T = pre.dt;
+        {
+            ImuPreint pd;
+            preintegrate(imu, a.t, b.t, Vec3(a.ba[0], a.ba[1], a.ba[2]), Vec3(a.bg[0], a.bg[1], a.bg[2]), imu_noise_default(), &pd);
+            ImuState si, sj;
+            si.R = Ra, si.p = pa, si.v = va, si.ba = pd.ba, si.bg = pd.bg;
+            sj.R = Rb, sj.p = pb, sj.v = Vec3(b.v[0], b.v[1], b.v[2]), sj.ba = pd.ba, sj.bg = pd.bg;
+            // whitening by blocks: Linv is lower triangular, so use the per-block covariance
+            Vec15 e;
+            const Mat3 dRc = pd.dR;
+            e.segment<3>(0) = so3_log(dRc.transpose() * Ra.transpose() * Rb);
+            e.segment<3>(3) = Ra.transpose() * (sj.v - si.v + kG * T) - pd.dv;
+            e.segment<3>(6) = Ra.transpose() * (pb - pa - va * T + 0.5 * kG * T * T) - pd.dp;
+            for (int k = 0; k < 3; k++) {
+                const Vec3 eb = e.segment<3>(3 * k);
+                nees[k].push_back(eb.dot(pd.cov.block<3, 3>(3 * k, 3 * k).ldlt().solve(eb)));
+            }
+        }
+        se_r += so3_log(pre.dR.transpose() * Ra.transpose() * Rb).squaredNorm();
+        se_p += (Ra.transpose() * (pb - pa - va * T + 0.5 * kG * T * T) - pre.dp).squaredNorm();
+        n++;
+    }
+    const double rr = std::sqrt(se_r / std::max(n, 1)) * 180 / M_PI, rp = std::sqrt(se_p / std::max(n, 1));
+    std::printf("EuRoC V1_01 0.5 s: %d windows, rot rms %.3f deg, pos rms %.4f m (imu_check: 0.076, 0.0109)\n", n, rr, rp);
+    CHECK(n > 50);
+    CHECK(rr < 0.15 && rp < 0.02);
+    // consistency of imu_noise_default() at 0.5 s: median NEES of chi2(3) is 2.37
+    double med[3];
+    for (int k = 0; k < 3; k++) {
+        std::sort(nees[k].begin(), nees[k].end());
+        med[k] = nees[k].empty() ? 0 : nees[k][nees[k].size() / 2];
+    }
+    std::printf("EuRoC V1_01 0.5 s NEES median rot / vel / pos with imu_noise_default(): %.2f / %.2f / %.2f (consistent 2.37)\n", med[0], med[1], med[2]);
+    for (int k = 0; k < 3; k++) CHECK(med[k] > 0.5 && med[k] < 10.0);  // within a factor of 2 in sigma
+}
+
+}  // namespace
+
+int main()
+{
+    test_exact();
+    test_bias_correction();
+    test_jacobian();
+    if (const char *d = std::getenv("LS_DATA")) test_euroc(d);
+    else std::fprintf(stderr, "LS_DATA not set: EuRoC IMU test skipped\n");
+    std::printf("%s (%d failures)\n", fails ? "FAILED" : "OK", fails);
+    return fails ? 1 : 0;
+}

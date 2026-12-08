@@ -122,7 +122,7 @@
   - 주의: EuRoC GT의 bias·속도는 추정값이고 MH(Leica)는 자세 정확도가 V(Vicon)보다 낮다. 시퀀스 그룹별로 따로 본다
 - **M3 진행 순서 (2026-12-08 합의):** 예측 개선만 먼저 넣지 않는다(M2 3절·6.4: 스케일이 묶이지 않은 채 예측만 좋아지면 리셋이 침묵 붕괴로 바뀐다). IMU는 스케일 정렬·BA 통합과 한 묶음으로 켠다
   1. [x] 입력 정리: IMU 로더 확인, 시간 오프셋(`tools/td_check.py`), `imu_check` GT를 `gt_openvins.csv`로 (2026-12-08)
-  2. 사전적분: `vio_test` `core/include/vio/imu_impl.h`(`7c6288e`, 템플릿)를 `double`로 복사. 단위 테스트는 `vio_test` `core/tests/test_imu.cpp`를 옮긴다. 노이즈는 `imu_check` 일관성 배율로
+  2. [x] (2026-12-08, `reports/M3.md` 3절) 사전적분: `vio_test` `core/include/vio/imu_impl.h`(`7c6288e`, 템플릿)를 `double`로 복사. 단위 테스트는 `vio_test` `core/tests/test_imu.cpp`를 옮긴다. 노이즈는 `imu_check` 일관성 배율로
   3. 2단계 초기화: 시각 초기 지도 → 자이로 bias(KF 회전 최소제곱) → 중력·스케일·속도 선형 정렬 → inertial-only 정밀화. 초기화 검증 구간과 건강 게이트를 같이 넣는다
   4. Local BA에 IMU 잔차(Ceres 비용 함수, `factor_eval` 해석 야코비안을 옮김)·속도·공유 bias, 그다음 ZUPT
 - [ ] IMU preintegration 연결 (`vio_test` core), 공시 Local BA에 IMU 잔차·속도·공유 bias
