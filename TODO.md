@@ -94,7 +94,7 @@
    - [ ] (낮음) `Map::replace`: descriptor를 다양성 검사 없이 `max_desc`까지 추가하고 `normal`·`min_dist`·`max_dist`를 다시 계산하지 않는다
    - [ ] (낮음) `RotHist::add`: 각도가 `[0, 360)` 밖(예: KLT 키포인트의 -1)이면 bin 범위 초과. 현재 경로에서는 KLT 프레임이 방향 검사에 들어가지 않음
 3. [x] **후보 설정 정합성:** `config/m2_gftt.cfg`에 `track.gyro_pred=1`이 있지만 M2 3절은 기각 판정이다(GFTT 끔 비교는 starved 0·motion_map 이전 구성에서만 했다). 현재 후보에서 끔 비교 후 근거와 설정을 일치시킨다. detector별 기본값(`tri.starve_points` 등) 반영도 함께 확정 → 현재 후보에서 끄면 섭동 붕괴 V1_03 1, V2_03 1(켬 0). `track.gyro_pred=1` 유지, `reports/M2.md` 3절에 재판정 추가
-4. [ ] **재방문 매칭 재현율을 실제 지도로 확인 (M4 전제):** 오프라인 `tools/desc_match.py`는 시야각 25° 이내 쌍만 봤다. 실제 지도에서 시야각 변화가 큰 재방문 쌍(로봇청소기 반대 방향 주행 포함)에 GFTT 3레벨 + 점당 다중 descriptor(`K ≤ 4`) 재현율이 충분한지 본다
+4. [→ M4] **재방문 매칭 재현율을 실제 지도로 확인 (M4 전제):** 오프라인 `tools/desc_match.py`는 시야각 25° 이내 쌍만 봤다. 실제 지도에서 시야각 변화가 큰 재방문 쌍(로봇청소기 반대 방향 주행 포함)에 GFTT 3레벨 + 점당 다중 descriptor(`K ≤ 4`) 재현율이 충분한지 본다
 5. [x] (선택) **fuse 대상 KF 상한:** `fuse.max_targets` 옵션(기본 0 = 상한 없음). `fuse_neighbors`가 1차 이웃 20 + 각 2차 이웃 5로 최대 약 120 KF까지 커진다(MH_03 fuse 프레임당 40 ms). 총 상한 20~30이 정확도 손실 없이 비용을 줄이는지 확인(문제 크기 제한이라 1.1절 범위 안) → **기각**: KF p90 비용 −15~22%지만 30은 V1_03 섭동 붕괴 1, 20은 깨끗한 V2_03 붕괴
 
 6. [x] **영상 밝기 전처리** (`considerations.md` `305a0f6` 1-1, ablation 백로그에서 당김): 1프레임 지연 LUT 평활화(`vio_test` `HISTLAG_S4E`: 4×4 subsample 히스토그램 + EMA 0.5, LUT 256 B). OpenCV `equalizeHist`와 비교하고, 기본 꺼짐 옵션으로 깨끗한 11개 + 섭동 세트에서 판정
@@ -106,7 +106,9 @@
    - `klt.gain_max=0.3`(큰 노출 점프에서 보정 생략) → **기각**: V1_03·V2_03 40회 붕괴 2(기준 2, `klt.gain` 1). 세 구성 모두 1~2회라 이득 처리 문제가 아니다
    - [ ] 침묵 붕괴를 리셋으로 바꾸는 건강 게이트(10 s 창 스케일 급변, 추적 점 깊이 중앙값 급변 등). 순수 단안에서도 쓸 수 있는지 먼저 본다. M3 IMU 뒤에는 IMU-시각 스케일 불일치로 대체
    - 남은 붕괴가 KLT 약한 통과 패턴이면 KLT 수락 기준(inlier 수·비율)을 지도 탐색 전환과 함께 다시 본다
-7. [ ] (작은 ablation) **pose-only outlier 재분류 패스 수** (considerations 2.1-7): `optimize_pose`는 이미 2패스이고 이전 outlier 복귀를 허용한다. ORB-SLAM의 4패스와 비교해 KLT 실패 후 `track_motion_map` 경로 생존율·비용을 본다
+7. [→ 백로그] (작은 ablation) **pose-only outlier 재분류 패스 수** (considerations 2.1-7): `optimize_pose`는 이미 2패스이고 이전 outlier 복귀를 허용한다. ORB-SLAM의 4패스와 비교해 KLT 실패 후 `track_motion_map` 경로 생존율·비용을 본다
+
+**M2 종료 (2026-12-08, 사용자 승인):** `reports/M2.md` 10절. 4번은 M4 시작 게이트로, 7번은 백로그로 옮긴다. 섭동 100회의 남은 붕괴 1회(8번)는 M3(IMU 스케일·건강 게이트)에서 다룬다.
 
 ## M3. IMU 통합 & 2단계 초기화
 
@@ -118,6 +120,11 @@
   - 쓰임: 사전적분 가중치(노이즈 파라미터 팽창 계수), coast-through 0.5 s 상한, Health Gate 임계, 최대 KF 간격, ZUPT 판정 근거
   - 알려진 것(재확인 생략): 오차 성장 차수(Woodman 2007), 연속↔이산 노이즈 변환·Allan variance(Kalibr IMU noise model, IEEE 952), 사전적분 공분산(Forster 2017). 실제 설정은 datasheet 값을 그대로 쓰는 쪽(ORB-SLAM3, OpenVINS)과 크게 키우는 쪽(VINS-Fusion `gyr_n 0.01`, `acc_n 0.1`)으로 갈린다. 따라서 범위는 "우리 Δt에서 몇 배가 일관적인가"와 GT 시간 정렬로 좁힌다
   - 주의: EuRoC GT의 bias·속도는 추정값이고 MH(Leica)는 자세 정확도가 V(Vicon)보다 낮다. 시퀀스 그룹별로 따로 본다
+- **M3 진행 순서 (2026-12-08 합의):** 예측 개선만 먼저 넣지 않는다(M2 3절·6.4: 스케일이 묶이지 않은 채 예측만 좋아지면 리셋이 침묵 붕괴로 바뀐다). IMU는 스케일 정렬·BA 통합과 한 묶음으로 켠다
+  1. [x] 입력 정리: IMU 로더 확인, 시간 오프셋(`tools/td_check.py`), `imu_check` GT를 `gt_openvins.csv`로 (2026-12-08)
+  2. 사전적분: `vio_test` `core/include/vio/imu_impl.h`(`7c6288e`, 템플릿)를 `double`로 복사. 단위 테스트는 `vio_test` `core/tests/test_imu.cpp`를 옮긴다. 노이즈는 `imu_check` 일관성 배율로
+  3. 2단계 초기화: 시각 초기 지도 → 자이로 bias(KF 회전 최소제곱) → 중력·스케일·속도 선형 정렬 → inertial-only 정밀화. 초기화 검증 구간과 건강 게이트를 같이 넣는다
+  4. Local BA에 IMU 잔차(Ceres 비용 함수, `factor_eval` 해석 야코비안을 옮김)·속도·공유 bias, 그다음 ZUPT
 - [ ] IMU preintegration 연결 (`vio_test` core), 공시 Local BA에 IMU 잔차·속도·공유 bias
   - 노이즈: datasheet 백색잡음만 키우지 말고 bias 불확실도(초기 σ, random walk 확대)를 `results/M3/imu_check.md` 일관성 배율로 정한다. 자이로 bias 초기 추정(시각 KF 회전 대비 최소제곱, VINS식)은 2단계 초기화 맨 앞에 둔다
 - [ ] 2단계 초기화: 시각 초기 지도 → 중력/스케일/bias 정렬 (전환 조건: dev_plan 2.5절)
@@ -148,11 +155,16 @@
 - [ ] 중력 정렬 BRIEF 패치 (considerations 2.1-3): 중력을 영상에 투영한 각으로 패치를 돌린다. 지금의 upright BRIEF와 재방문 재현율(M2 점검 4번)로 비교. 로봇청소기는 roll이 거의 없어 이득이 EuRoC보다 작을 수 있다
 - [ ] 섭동 세트 리셋 검사 (E8 기준 2/110 이하)
 - [ ] 확인: 고정 KF가 없는 관성 Local BA에서 KF 간 IMU 사전적분 보관 비용 (E8 "다음 후보 (1)")
-- [ ] 진입 시 OpenLORIS 카메라-IMU 시간 오프셋(`td`)과 GT 지연을 IMU 로더·사전적분 연결과 함께 확인 (M0 잔여 항목; M5에서 알고리즘 오차와 동기 오차가 섞이지 않게)
+- [x] 진입 시 OpenLORIS 카메라-IMU 시간 오프셋(`td`)과 GT 지연을 IMU 로더·사전적분 연결과 함께 확인 (M0 잔여 항목; M5에서 알고리즘 오차와 동기 오차가 섞이지 않게) → `results/M3/td_check.md` (2026-12-08)
+  - t265 영상 시각이 IMU보다 7.1 ms 이르다(상관 0.83 이상 10개 시퀀스 중앙값, 범위 6.3~7.9). EuRoC는 ±3 ms(분해능) 안에서 0
+  - 로더 `imu.td`(기본 `auto`: OpenLORIS 0.0071, EuRoC 0), IMU 시각을 −td만큼 옮긴다. EuRoC 출력은 바이트 단위로 같다. `tests/test_m0`에 확인 추가
+  - OpenLORIS GT 자세는 각속도 수준 회전 검증에 못 쓴다(상관 0.23~0.61, 오프셋 −50~+32 ms로 흩어짐). GT 위치 지연은 M5에서 위치 궤적으로 따로 본다
+  - M2 구성 OpenLORIS 첫 결과(`ol_m2`, `ol_td`): office 7개 ATE 3~57 mm. home1-4는 sdrift90 48%(td 적용 후 15%, 1회 실행), cafe1-2는 32%로 붕괴 기준을 넘는다. M3 판정 세트에 OpenLORIS 14개를 넣는다
 - [ ] Local BA 점 표현 `1/d`(자유 KF host) vs XYZ 재판정을 M2 마무리 또는 M3 안정화 직후로 앞당긴다. M1 보류 사유(V1 섭동 붕괴)가 M2에서 0이 되었고, `1/d`는 M7 `1×1` 스칼라 Schur의 전제다
 
 ## M4. MIH 루프 클로저 & 4-DoF Pose Graph
 
+- [ ] **시작 게이트:** 재방문 매칭 재현율을 실제 지도로 확인 (M2 점검 4번에서 옮김)
 - [ ] MIH 통합 (16-bit × 16조각, stop-bucket), 다중 descriptor 색인
 - [ ] 2차 검증: 2-point 4-DoF PnP + 2회 연속 일치 + yaw 일관성 게이트 2°
   - [ ] 경쟁 가설 검사 (`vio_test` E7, considerations 1-2): 최적 모델의 외곽점에서 2등 모델을 따로 찾아 지지 수 × 2 ≤ 최적 지지 수일 때만 수락. 반복 구조 오수락 5/50 → 0
