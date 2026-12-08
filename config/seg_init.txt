@@ -1,0 +1,11 @@
+# Init-heavy segments for the post-init reset unit test (scripts/run_seg.sh).
+# seq  start_s  dur_s   -- picked from c_mm11 + p_mm.p events.log: init followed by a
+# reset within 5 keyframes clusters at the start of MH_01/03/05, V1_02, V2_02 and at
+# 65-80 s and 105-110 s of V2_03 (53 of 65 quick fails).
+MH_01_easy        0  15
+MH_03_medium      0  15
+MH_05_difficult   0  15
+V1_02_medium      0  12
+V2_02_medium      0  12
+V2_03_difficult  60  25
+V2_03_difficult 100  12

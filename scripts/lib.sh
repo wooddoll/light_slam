@@ -7,7 +7,7 @@ OPENLORIS_SEQS=(office1-1 office1-2 office1-3 office1-4 office1-5 office1-6 offi
                 home1-1 home1-2 home1-3 home1-4 home1-5 cafe1-1 cafe1-2)
 # stability set (dev_plan 1.3): start offset 0..4 s x drop seed 1,2 at 5 % frame drop
 PERTURB_OFFSETS=(0 1 2 3 4)
-PERTURB_SEEDS=(1 2)
+PERTURB_SEEDS=(${LS_PERTURB_SEEDS:-1 2})  # override: LS_PERTURB_SEEDS="3 4"
 PERTURB_DROP=0.05
 
 seq_dir() {
