@@ -83,6 +83,10 @@ void SystemParams::declare(Config *c)
     c->declare("vi.ba", "0", "IMU factors (velocity, shared-rate biases) in the local BA after vi.init (1 = on)");
     c->declare("vi.ba_max_dt", "1.0", "vi.ba: longest keyframe gap with an IMU factor (s)");
     c->declare("vi.imu_keep_s", "15", "IMU samples kept after the alignment (s)");
+    c->declare("vi.realign", "0", "apply a stable, trusted vi.check_s alignment to the whole map (scale, gravity, velocities, biases; 1 = on)");
+    c->declare("vi.realign_min", "0.08", "vi.realign: |log scale| below this is left alone (check noise: |log| p90 0.054)");
+    c->declare("vi.realign_agree", "0.05", "vi.realign: the previous check's scale must agree within this |log| ratio");
+    c->declare("vi.realign_grav", "5", "vi.realign: check gravity error below this (deg)");
     c->declare("vi.gate", "0", "health gate on the vi.check_s alignments: reset the map when the IMU scale jumps or turns non-positive (1 = on)");
     c->declare("vi.gate_jump", "0.3", "vi.gate: |log| of the scale ratio between consecutive checks");
     c->declare("vi.gate_grav", "10", "vi.gate: checks whose gravity is off by more than this (deg) are not trusted (low excitation, b_a trade)");
@@ -199,6 +203,11 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_imu_keep_s = c.num("vi.imu_keep_s");
     if (p.vi_ba && !p.vi_init) throw std::runtime_error("vi.ba needs vi.init");
     p.vi_gate = c.integer("vi.gate") != 0;
+    p.vi_realign = c.integer("vi.realign") != 0;
+    p.vi_realign_min = c.num("vi.realign_min");
+    p.vi_realign_agree = c.num("vi.realign_agree");
+    p.vi_realign_grav = c.num("vi.realign_grav");
+    if (p.vi_realign && p.vi_check_s <= 0) throw std::runtime_error("vi.realign needs vi.check_s > 0");
     p.vi_gate_jump = c.num("vi.gate_jump");
     p.vi_gate_grav = c.num("vi.gate_grav");
     if (p.vi_gate && p.vi_check_s <= 0) throw std::runtime_error("vi.gate needs vi.check_s > 0");
@@ -1428,6 +1437,7 @@ void System::reset(const std::string &reason)
     n_suspect_ = 0;
     vi_done_ = false;
     vi_prev_check_ = 0;
+    vi_last_check_ = 0;
     // init.reuse_s: the recent keyframe frames (and this one, which was extracted) restart the
     // initialization at once; a reference too far away fails its match count and restarts as usual
     init_buf_.clear();
@@ -1479,6 +1489,8 @@ void System::vi_step()
         const double dg = r.status == 0 ? std::acos(std::min(1.0, r.G.normalized().z())) * 180.0 / M_PI : -1.0;
         out_->event("vi check at %.6f: status %d, %zu keyframes over %.1f s, scale %.4f, gravity %.2f deg, g ratio %.3f, ba %.3f %.3f %.3f\n",
                     cur_.t, r.status, kfs.size(), kfs.back()->t - kfs.front()->t, r.scale, dg, r.g_ratio, r.ba.x(), r.ba.y(), r.ba.z());
+        const double prev_raw = vi_last_check_;
+        vi_last_check_ = r.status == 0 && dg < p_.vi_realign_grav ? r.scale : 0;
         if (p_.vi_gate) {
             // results/M3/vi_init.md (3c): the check scale follows the GT local scale (|log| p90 5 %),
             // its gravity does not (low excitation trades it against b_a), so gravity only screens
@@ -1492,12 +1504,17 @@ void System::vi_step()
             }
             if (why[0]) vi_reset_ = why;
         }
+        if (p_.vi_realign && vi_reset_.empty() && vi_last_check_ > 0 && prev_raw > 0 &&
+            std::abs(std::log(vi_last_check_ / prev_raw)) < p_.vi_realign_agree && std::abs(std::log(r.scale)) > p_.vi_realign_min) {
+            vi_apply(r, kfs, "vi realign");
+            vi_last_check_ = 0, vi_prev_check_ = 0;  // later checks are in the new frame
+        }
         return;
     }
     out_->event("vi init try at %.6f: status %d, %zu keyframes over %.1f s, scale %.4f, g ratio %.3f, bg %.4f %.4f %.4f, rot rms %.3f deg, cond %.3g\n",
                 cur_.t, r.status, kfs.size(), kfs.back()->t - kfs.front()->t, r.scale, r.g_ratio, r.bg.x(), r.bg.y(), r.bg.z(), r.rot_rms_deg, r.cond);
     if (r.status != 0) return;
-    vi_apply(r, kfs);
+    vi_apply(r, kfs, "vi init");
 }
 
 void System::vi_propagate(KeyFrame *prev, KeyFrame *kf)
@@ -1515,7 +1532,7 @@ void System::vi_propagate(KeyFrame *prev, KeyFrame *kf)
 // world change X_g = s R_gw X_w: camera poses R' = R R_gw^T, t' = s t; points, viewing
 // statistics, keyframe velocities and the tracker's frames follow. The odom output jumps here,
 // so the event cuts the trajectory for evaluation like a reset ("frame change at").
-void System::vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs)
+void System::vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs, const char *what)
 {
     const double s = r.scale;
     const Mat3 Rg = r.R_gw;
@@ -1527,6 +1544,8 @@ void System::vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs)
         p->min_dist *= s, p->max_dist *= s;
         for (auto &d : p->descs) d.n = Rg * d.n, d.dist *= s;
     }
+    for (KeyFrame *k : map_.keyframes())
+        if (k->has_imu) k->v = s * (Rg * k->v);  // re-alignment: keyframes outside the window
     for (size_t i = 0; i < kfs.size(); i++) {
         kfs[i]->has_imu = true;
         kfs[i]->v = Rg * r.v[i];
@@ -1538,7 +1557,7 @@ void System::vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs)
     gb_R_wb_ = Rg * gb_R_wb_;
     vi_done_ = true;
     vi_next_check_ = cur_.t + p_.vi_check_s;
-    out_->event("frame change at %.6f: vi init, scale %.4f, %zu keyframes\n", cur_.t, s, kfs.size());
+    out_->event("frame change at %.6f: %s, scale %.4f, %zu keyframes\n", cur_.t, what, s, kfs.size());
 }
 
 void System::finish()

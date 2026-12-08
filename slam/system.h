@@ -104,6 +104,11 @@ struct SystemParams {
     bool vi_ba = false;           // IMU factors in the local BA after the alignment (M3 step 4)
     double vi_ba_max_dt = 1.0;    // longest keyframe gap with an IMU factor (s)
     double vi_imu_keep_s = 15;    // IMU kept after the alignment (local BA reach)
+    // delayed refinement (M3 step 4b): a stable, trusted check (two consecutive scales within
+    // vi_realign_agree in log, gravity < vi_realign_grav) off by more than vi_realign_min in log
+    // is applied to the whole map (scale, gravity, keyframe velocities and biases)
+    bool vi_realign = false;
+    double vi_realign_min = 0.08, vi_realign_agree = 0.05, vi_realign_grav = 5.0;
     bool vi_gate = false;
     double vi_gate_jump = 0.3, vi_gate_grav = 10.0;
     bool diag_points = false;  // points.csv: new points and final observations (GT depth check)
@@ -167,12 +172,13 @@ private:
     std::deque<ImuSample> imu_buf_;
     // vi.init: IMU since the current map's first keyframe, alignment state of the current map
     void vi_step();
-    void vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs);
+    void vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs, const char *what);
     void vi_propagate(KeyFrame *prev, KeyFrame *kf);  // IMU state of a new keyframe from its predecessor
     std::deque<ImuSample> vi_imu_;
     bool vi_done_ = false;
     double vi_next_check_ = 0;
     double vi_prev_check_ = 0;     // last trusted check scale of this map (0: none)
+    double vi_last_check_ = 0;     // last check scale with gravity < vi_realign_grav (0: none)
     std::string vi_reset_;          // gate fired: reset at the end of this frame
 
     // KLT bridge state, all belonging to last_ (the image the tracks are in)
