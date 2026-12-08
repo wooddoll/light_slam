@@ -80,36 +80,72 @@
 
 정리되면 M2를 끝내고 M3로 넘어간다(dev_plan M2 "종료 판단"). 순수 단안의 V1_03/V2_03 리셋·KF 비율 완전 해소는 목표가 아니다.
 
-1. [ ] **초기화 직후 손실 원인과 수정** (진행 중)
-   - 분석(`c_mm11` + `p_mm` quick fail 97건, 초기화 후 KF 5개 안에 리셋):
-     - 초기 지도가 얇다. 첫 KLT 프레임 inlier 중간값은 61개다.
-     - 69건: KLT가 35~50점을 따라가지만 `klt.min` 50 미만이라 KF가 필요해진다. descriptor 재검색이 31%만 찾아 손실.
-     - 26건: KLT 자체 실패.
-     - 블러는 일부 요인이다(실패 프레임 자이로 각속도 중간값 39 vs 성공 25 °/s, 선명도 0.8배 미만 47% vs 20%).
-   - 단위 테스트: `scripts/run_seg.sh` + `config/seg_init.txt`(초기화 집중 구간 7개 × 10회, 세트당 약 6분) + `tools/seg_summary.py`
-   - 기각(구간 테스트): `klt.keep_fallback`(전체 섭동에서 V2_03 붕괴 1, MH_05 정확도 악화), `klt.fallback_min` 30, `klt.blur_dps` 40/60(악화), `klt.seed_local`(변화 없음)
-   - 리뷰가 지적한 의심 지점(코드 대조로 확인):
-     - `track_seeded`가 `gftt.radius` 대신 반경 1.0을 쓴다 → `klt.seed_radius` 옵션, 시험 중
-     - `search_local`·`fuse` 옥타브 창 `[lvl-1, lvl]`은 `gftt.level_step=2`(검출 옥타브 0/2/4)에서 유효 옥타브를 하나만 담는다 → `match.level_win` 옵션, 시험 중
-     - `map_.n_keyframes() <= 5`이면 한 번의 실패가 곧바로 리셋이 된다(설계 선택, 위 수정 후 재검토)
+1. [x] **초기화 직후 손실 원인과 수정** (2026-12-07, `reports/M2.md` 6.2절)
+   - 단위 테스트: `scripts/run_seg.sh` + `config/seg_init.txt` + `tools/seg_summary.py`(7개 구간 × 10회, 세트당 약 6분)
+   - quick fail은 초기화 점 수와 강하게 연관된다(50–70점 85%, 100점 이상 15%). `init.min_tri` 80/100은 구간 테스트에서 quick fail이 93 → 20/12건이었다.
+   - 하지만 전체 검증에서는 붕괴(V1_03 깨끗한 33% / 섭동 2/10)와 정확도 악화가 생겨 기각했다. quick fail은 빨리 재초기화하므로 대체로 무해하고, 약한 초기화가 살아남는 쪽이 해롭다.
+   - 기각: `klt.keep_fallback`, `klt.fallback_min`, `klt.blur_dps`, `klt.seed_local`, `init.min_tri` 80/100, `init.gyro_gate_deg`(보류)
+   - 초기화 품질 판정은 M3 IMU 2단계 초기화(정렬 잔차)에서 다시 본다. `map_.n_keyframes() <= 5`이면 한 번의 실패가 곧 리셋이 되는 설계는 유지한다.
 2. [ ] **코드 리뷰 잠재 버그** (모두 코드 대조로 확인)
-   - [ ] (높음) `local_mapping(kf)` 뒤 `kf->mps`가 `cur_.mps`에 반영되지 않는다. 새 삼각측량 점이 KLT 시드에 안 들어가고, fuse로 교체된 점은 `replaced`가 있는데도 탈락하며, BA outlier는 남는다. 높은 KF 비율·빠른 트랙 감소의 원인 후보 → `kf.sync_mps` 옵션, 시험 중
-   - [ ] (높음) `Matcher::fuse` 옥타브 필터: `level_step=2` 창 문제는 `match.level_win`으로 시험 중. `single_level` 예외 누락은 수정(기본 적용, 단일 레벨 구성에만 영향)
+   - [x] (높음) `local_mapping(kf)` 뒤 `kf->mps`가 `cur_.mps`에 반영되지 않는다. 새 삼각측량 점이 KLT 시드에 안 들어가고, fuse로 교체된 점은 `replaced`가 있는데도 탈락하며, BA outlier는 남는다. 높은 KF 비율·빠른 트랙 감소의 원인 후보 → `kf.sync_mps` 옵션 → **기각**(`reports/M2.md` 6.3): 동기화하면 V2_03 섭동 붕괴 7/10. 새 점이 다음 KF에서 다시 찾혀야 추적에 쓰이는 지연이 사실상 2계층 승격 역할을 한다. 동작은 유지하고 의도를 주석으로 남긴다
+   - [x] (높음) `Matcher::fuse` 옥타브 필터: `level_step=2` 창 문제는 `match.level_win`으로 시험 중. `single_level` 예외 누락은 수정(기본 적용, 단일 레벨 구성에만 영향) → `match.level_win` 2 **기각**(섭동 붕괴 V1_03 3, V2_03 2)
    - [x] (중간) `Matcher::search_local`에 `Xc.z() <= 0` 검사 없음(`track_seeded`·`track_motion_map` 경로) → 수정, 기본 적용
-   - [ ] (중간) `pyr_` 레벨 수가 GFTT 최대 옥타브와 연동되지 않는다. `(gftt.levels-1)*gftt.level_step >= orb.levels`면 `pyr_.s[oct]` 범위 초과(현재 후보는 최대 옥타브 4라 해당 없음) → 설정 검사 또는 피라미드 크기 연동
+   - [x] (중간) `pyr_` 레벨 수가 GFTT 최대 옥타브와 연동되지 않는다. `(gftt.levels-1)*gftt.level_step >= orb.levels`면 `pyr_.s[oct]` 범위 초과(현재 후보는 최대 옥타브 4라 해당 없음) → 시작 시 설정 검사로 거부(2026-12-07)
    - [ ] (낮음) `Map::replace`: descriptor를 다양성 검사 없이 `max_desc`까지 추가하고 `normal`·`min_dist`·`max_dist`를 다시 계산하지 않는다
    - [ ] (낮음) `RotHist::add`: 각도가 `[0, 360)` 밖(예: KLT 키포인트의 -1)이면 bin 범위 초과. 현재 경로에서는 KLT 프레임이 방향 검사에 들어가지 않음
-3. [ ] **후보 설정 정합성:** `config/m2_gftt.cfg`에 `track.gyro_pred=1`이 있지만 M2 3절은 기각 판정이다(GFTT 끔 비교는 starved 0·motion_map 이전 구성에서만 했다). 현재 후보에서 끔 비교 후 근거와 설정을 일치시킨다. detector별 기본값(`tri.starve_points` 등) 반영도 함께 확정
+3. [x] **후보 설정 정합성:** `config/m2_gftt.cfg`에 `track.gyro_pred=1`이 있지만 M2 3절은 기각 판정이다(GFTT 끔 비교는 starved 0·motion_map 이전 구성에서만 했다). 현재 후보에서 끔 비교 후 근거와 설정을 일치시킨다. detector별 기본값(`tri.starve_points` 등) 반영도 함께 확정 → 현재 후보에서 끄면 섭동 붕괴 V1_03 1, V2_03 1(켬 0). `track.gyro_pred=1` 유지, `reports/M2.md` 3절에 재판정 추가
 4. [ ] **재방문 매칭 재현율을 실제 지도로 확인 (M4 전제):** 오프라인 `tools/desc_match.py`는 시야각 25° 이내 쌍만 봤다. 실제 지도에서 시야각 변화가 큰 재방문 쌍(로봇청소기 반대 방향 주행 포함)에 GFTT 3레벨 + 점당 다중 descriptor(`K ≤ 4`) 재현율이 충분한지 본다
-5. [ ] (선택) **fuse 대상 KF 상한:** `fuse_neighbors`가 1차 이웃 20 + 각 2차 이웃 5로 최대 약 120 KF까지 커진다(MH_03 fuse 프레임당 40 ms). 총 상한 20~30이 정확도 손실 없이 비용을 줄이는지 확인(문제 크기 제한이라 1.1절 범위 안)
+5. [x] (선택) **fuse 대상 KF 상한:** `fuse.max_targets` 옵션(기본 0 = 상한 없음). `fuse_neighbors`가 1차 이웃 20 + 각 2차 이웃 5로 최대 약 120 KF까지 커진다(MH_03 fuse 프레임당 40 ms). 총 상한 20~30이 정확도 손실 없이 비용을 줄이는지 확인(문제 크기 제한이라 1.1절 범위 안) → **기각**: KF p90 비용 −15~22%지만 30은 V1_03 섭동 붕괴 1, 20은 깨끗한 V2_03 붕괴
+
+6. [x] **영상 밝기 전처리** (`considerations.md` `305a0f6` 1-1, ablation 백로그에서 당김): 1프레임 지연 LUT 평활화(`vio_test` `HISTLAG_S4E`: 4×4 subsample 히스토그램 + EMA 0.5, LUT 256 B). OpenCV `equalizeHist`와 비교하고, 기본 꺼짐 옵션으로 깨끗한 11개 + 섭동 세트에서 판정
+   - OpenVINS에서는 기하평균 ATE −22%(V1_03 0.535 → 0.074)였지만 V2_03·MH_05는 전처리 없음이 최선이었다
+   - light_slam은 BRIEF(단조 변환 불변)와 상대 임계 GFTT라 이득이 작을 수 있고, 프레임마다 LUT가 바뀌면 KLT 밝기 일정 가정을 해칠 수 있다
+   - 같은 판정에 KLT 직전 전역 밝기 비 보정도 넣는다(considerations `dd66c53` 2.1-4, DSO/Basalt식): 서브샘플 평균·중앙값 비로 이전 영상 대비 이득만 맞춘다. OpenCV LK는 밝기 이득 불변이 아니므로 AE 점프에 직접 효과가 있을 수 있다. `convertTo` 한 번이라 1.1절 범위 안
+   - → **평활화 기각, `klt.gain=1` 채택** (M2 보고서 6.4): `img.eq` 1·2는 섭동 붕괴 V1_03 2~5, V2_03 3~5. `klt.gain`은 깨끗한 ATE −10%, 섭동 붕괴 0, sdrift90 최대 V1_03 27.8 → 14.9%. 시드 1~4 섭동 100회에서는 기준 붕괴 2(V2_03), `klt.gain` 1(V1_03, 큰 노출 점프에서 KLT가 약하게 통과). 보고서 6.4
+8. [ ] **섭동 100회 붕괴 (시드 3, 4에서 발견):** 기준 V2_03 o0_s4·o3_s4, `klt.gain` V1_03 o3_s3. 시드 1, 2 50회의 "붕괴 0"은 표본이 작았다. 이후 구성 판정은 시드 1~4 100회로 한다
+   - `klt.gain_max=0.3`(큰 노출 점프에서 보정 생략) → **기각**: V1_03·V2_03 40회 붕괴 2(기준 2, `klt.gain` 1). 세 구성 모두 1~2회라 이득 처리 문제가 아니다
+   - [ ] 침묵 붕괴를 리셋으로 바꾸는 건강 게이트(10 s 창 스케일 급변, 추적 점 깊이 중앙값 급변 등). 순수 단안에서도 쓸 수 있는지 먼저 본다. M3 IMU 뒤에는 IMU-시각 스케일 불일치로 대체
+   - 남은 붕괴가 KLT 약한 통과 패턴이면 KLT 수락 기준(inlier 수·비율)을 지도 탐색 전환과 함께 다시 본다
+7. [ ] (작은 ablation) **pose-only outlier 재분류 패스 수** (considerations 2.1-7): `optimize_pose`는 이미 2패스이고 이전 outlier 복귀를 허용한다. ORB-SLAM의 4패스와 비교해 KLT 실패 후 `track_motion_map` 경로 생존율·비용을 본다
 
 ## M3. IMU 통합 & 2단계 초기화
 
+- [x] (M3 진입 전, 오프라인) **IMU 신뢰도·적분 신뢰도를 GT로 평가** → `results/M3/imu_check.md` (2026-12-07): bias 0.08 rad/s라 bias 없는 자이로는 초기화 검사에 부족하다. datasheet 공분산은 0.5 s에서 10~25배 과신하고 배율이 Δt와 함께 커진다(bias형 오차) → M3 사전적분은 bias 불확실도로 모델링한다. coast 0.5 s 위치 오차는 1~2 cm (`tools/imu_check.py`, vio_test에는 없던 분석)
+  - 원시 신호: GT 자세 미분 각속도 vs 자이로(GT bias 제거) 잔차 → 노이즈 밀도·bias 안정성을 캘리브 값(gyro 1.70e-4 rad/s/√Hz, random walk 1.94e-5)과 비교. 가속도는 GT 위치 2차 미분이 노이즈를 키우므로 평활 후 참고만
+  - 시간 정렬: 자이로 노름과 GT 각속도 노름 상호상관으로 IMU–GT 오프셋 추정(OpenLORIS `td` 확인의 사전 연습)
+  - 적분 신뢰도: GT 상태(R, v, p, bias)에서 시작해 Δt = 0.05/0.1/0.5/1/2 s 사전적분 → GT 대비 ΔR·Δv·Δp 오차의 Δt 성장 곡선과, 전파 공분산 대비 NEES·3σ 포함률(과신·과소신 판정, E4 depth seed 과신 사례와 같은 검사)
+  - bias를 GT 값 / 0 / 시퀀스 상수 추정으로 바꿔 bias 오차의 기여 분리
+  - 쓰임: 사전적분 가중치(노이즈 파라미터 팽창 계수), coast-through 0.5 s 상한, Health Gate 임계, 최대 KF 간격, ZUPT 판정 근거
+  - 알려진 것(재확인 생략): 오차 성장 차수(Woodman 2007), 연속↔이산 노이즈 변환·Allan variance(Kalibr IMU noise model, IEEE 952), 사전적분 공분산(Forster 2017). 실제 설정은 datasheet 값을 그대로 쓰는 쪽(ORB-SLAM3, OpenVINS)과 크게 키우는 쪽(VINS-Fusion `gyr_n 0.01`, `acc_n 0.1`)으로 갈린다. 따라서 범위는 "우리 Δt에서 몇 배가 일관적인가"와 GT 시간 정렬로 좁힌다
+  - 주의: EuRoC GT의 bias·속도는 추정값이고 MH(Leica)는 자세 정확도가 V(Vicon)보다 낮다. 시퀀스 그룹별로 따로 본다
 - [ ] IMU preintegration 연결 (`vio_test` core), 공시 Local BA에 IMU 잔차·속도·공유 bias
+  - 노이즈: datasheet 백색잡음만 키우지 말고 bias 불확실도(초기 σ, random walk 확대)를 `results/M3/imu_check.md` 일관성 배율로 정한다. 자이로 bias 초기 추정(시각 KF 회전 대비 최소제곱, VINS식)은 2단계 초기화 맨 앞에 둔다
 - [ ] 2단계 초기화: 시각 초기 지도 → 중력/스케일/bias 정렬 (전환 조건: dev_plan 2.5절)
   - [ ] 전환 조건 튜닝: KF 수, 성숙점 수, 시차 20 px, 가속도 여기 0.25 m/s², 정렬 잔차
   - [ ] 시각 초기 구간 KF 간 거리 비율(GT Sim3) 0.95~1.05 감시
-- [ ] 정지 ZUPT: IMU 분산 + 광류 임계로 KF 생성 차단
+- [ ] 정지 ZUPT: IMU 분산 + 광류 임계로 KF 생성 차단. 같은 판정으로 속도 0 prior와 자이로 bias 갱신까지 넣는다 (considerations 1-4)
+- [ ] 관성 정렬에 bias 사전 분산을 넣은 MAP 형태 (considerations 2.2-3): 저가속 구간에서 가속도 bias가 중력과 섞여 발산하는 것을 막는다. 최소제곱 정렬과 비교. 등속·저가속 구간에서는 `ba` 랜덤워크를 조이거나 갱신을 동결하는 변형도 함께(로봇청소기 주행의 대부분이 이 구간)
+- [ ] 다중 프레임 초기화 (M2 끝 ~ M3 1단계, VINS-Mono SfM 창 방식): 기준 프레임부터 KLT로 트랙을 이어 가다가, 시차가 충분해지면 기준·현재 2뷰로 E와 삼각측량을 한다. 중간 프레임은 시차 증분 기준으로 3~5개를 골라 PnP로 자세를 넣고(M3에서는 자이로 회전을 초기값으로), 모두 묶어 전역 BA를 돌린다
+  - 기대 효과: 3뷰 이상 관측점으로 초기 지도가 두꺼워진다(quick fail 69건이 얇은 지도에서 다음 KF 재검색 실패). 다중 뷰 재투영 inlier 비율이 점 수보다 나은 초기화 품질 지표가 된다(틀린 E·블러 쌍 거부). 시작부터 KF가 4~7개라 `n_keyframes() <= 5` 즉시 리셋 구간도 짧아진다
+  - 주의: 기선이 짧은 중간 KF에서 이후 새 점 삼각측량이 나빠질 수 있다(culling 대상 표시 또는 BA 전용). 비용은 1회성 BA라 작다
+  - 실패해도 버리지 않고 누적 재시도: 후보 프레임 창(예: 최근 2~3 s, 트랙 2D 위치 + 선택 프레임의 특징만 보관, 수십 KB)을 유지하고 새 프레임이 들어올 때마다 다시 푼다
+    - 시차 부족(퇴화)으로 실패하면 프레임을 더 모은다. 다중 뷰 불일치(블러·틀린 E)로 실패하면 잔차가 큰 프레임·트랙을 빼고 다시 푼다
+    - 기준 프레임까지 이어진 트랙이 문턱 아래로 줄면 창의 앞쪽을 버리고 기준을 앞으로 민다
+    - 리셋 직후에도 창을 비우지 않고 이미 모인 프레임으로 바로 다시 시도한다(리셋 후 공백 = coverage 손실 감소)
+    - 주의: 반복 시도가 RANSAC 우연으로 약한 해를 수락하지 않게, 수락 기준은 다중 뷰 일관성 + 초기화 검증 구간으로 둔다
+  - **M2에서 시험 (2026-12-08, 보고서 6.4, 기본 꺼짐):** `init.multi`, `init.multi_keep`, `init.reuse_s` 구현. 구간 quick fail 81 → 26(`klt.gain` 켬), 섭동 붕괴 0(`multi_keep=0`). 그러나 MH 계열 ATE가 약 2배(깨끗한 MH_01 0.019 → 0.147)라 보류
+    - [ ] MH_01 정확도 손실 원인 찾기. 2026-12-08 확인한 것:
+      - 10 s 창 스케일(GT/추정)은 40 s 뒤 양쪽 모두 일정하다(0.81 대 4.85). 계속 커지는 드리프트가 아니다
+      - sim3 오차는 50~110 s 구간에서만 커진다(0.24~0.33 m, 기준은 0.04 m 이하)
+      - 지도 단위가 6배 다르다(1 단위 = 0.81 m 대 4.85 m). 하지만 최종 지도에서 k0가 기준인 점의 깊이는 미터로 p50 4.3 대 4.6 m로 같다(`diag.points`, `t_dkg`, `t_dmi`). "첫 지도가 먼 점 위주"라는 가설은 지지되지 않는다
+      - GT는 1403636580.84에 시작해 초기화 구간(579.8~580.0)에는 GT가 없다. 다음은 50~110 s 구간의 KF·점 수, 리셋 직전과 같은 약한 추적 이벤트를 두 실행에서 비교한다
+    - `init.reuse_s`(리셋 직후 KF 프레임 재사용)는 quick fail 26 → 23으로 효과가 작다
+  - 구현 메모(considerations `dd66c53` 2.2-1과 일치): 창 안에서는 KLT 트랙만으로 SfM + BA를 끝내고, 성공 시점에 선택 KF에만 BRIEF를 부여해 `MapPoint`로 승격한다. M3에서는 이 포즈에 선형 중력·스케일 정렬을 바로 잇는다
+  - 판정: 구간 테스트(`config/seg_init.txt`) → 깨끗한 11개 + 섭동 세트, `c_mm11`/`p_mm` 대비 붕괴 0 유지
+- [ ] 지연 스케일 재정밀화 (considerations 2.2-2, ORB-SLAM3식): 관성 초기화 후 5 s·15 s에 inertial-only BA를 1~2회 더 돌려 여기 부족으로 남은 스케일·bias 오차를 줄인다. 시각 초기 구간 거리 비율 0.95~1.05 감시와 함께 판정
+- [ ] 초기화 검증 구간 (considerations 1-3, `vio_test` E3: 감지된 실패 23건 중 19건이 초기화 후 8 s 안): 초기화 뒤 일정 시간 속도·위치 도약과 정렬 잔차를 검사하고, 30 s 안 반복 실패를 표시한다
+  - M2 결론(`reports/M2.md` 6.2)과 연결: 리셋 수보다 살아남은 약한 초기화가 해롭다. 점 수 문턱은 품질 지표로 부족했으므로, 이 구간의 검사가 초기화 품질 판정을 맡는다
+- [ ] 중력 정렬 BRIEF 패치 (considerations 2.1-3): 중력을 영상에 투영한 각으로 패치를 돌린다. 지금의 upright BRIEF와 재방문 재현율(M2 점검 4번)로 비교. 로봇청소기는 roll이 거의 없어 이득이 EuRoC보다 작을 수 있다
 - [ ] 섭동 세트 리셋 검사 (E8 기준 2/110 이하)
 - [ ] 확인: 고정 KF가 없는 관성 Local BA에서 KF 간 IMU 사전적분 보관 비용 (E8 "다음 후보 (1)")
 - [ ] 진입 시 OpenLORIS 카메라-IMU 시간 오프셋(`td`)과 GT 지연을 IMU 로더·사전적분 연결과 함께 확인 (M0 잔여 항목; M5에서 알고리즘 오차와 동기 오차가 섞이지 않게)
@@ -119,6 +155,8 @@
 
 - [ ] MIH 통합 (16-bit × 16조각, stop-bucket), 다중 descriptor 색인
 - [ ] 2차 검증: 2-point 4-DoF PnP + 2회 연속 일치 + yaw 일관성 게이트 2°
+  - [ ] 경쟁 가설 검사 (`vio_test` E7, considerations 1-2): 최적 모델의 외곽점에서 2등 모델을 따로 찾아 지지 수 × 2 ≤ 최적 지지 수일 때만 수락. 반복 구조 오수락 5/50 → 0
+- [ ] 루프 접합부 MapPoint fuse + 접합부 KF만의 소규모 BA 1회 (considerations 2.3-1): 4-DoF pose graph 뒤 중복 점과 접합부 단차 제거. 전역 BA 대신
 - [ ] 4-DoF Pose Graph (yaw σ 3°, 순차 yaw σ 0.1°/m, Huber 3σ), `map → odom` 분리 출력
 - [ ] GT 오수락 검사 (위치 `> 0.3 m` 또는 yaw `> 5°`), 출처별(투영 / 자세 예측 없는 검색) 분리 집계
   - [ ] 0% 목표용 추가 게이트 후보: 최소 지지 inlier 수 하한, 지지점 공간 분산 (E8 잔여 오수락 1.2%, 지지점 2~4개 사례)
@@ -132,6 +170,15 @@
   - [ ] 어안(KB4) KLT 초기 흐름 예측: `klt_track`이 비왜곡 픽셀 변위를 왜곡 영상 좌표에 그대로 더한다. 영상 가장자리에서 왜곡 차가 크므로 재왜곡 투영으로 바꾼다
 - [ ] MapPoint Aging (반복 투영·연속 매칭 실패 점 삭제)
 - [ ] 휠 오도메트리 약결합 (옵션, Huber 게이트)
+  - 지상 로봇 전용 옵션으로 분리(EuRoC 코어에는 넣지 않음, considerations 3절):
+  - [ ] 휠 스케일 즉시 초기화: 저가속 평면 주행에서 스케일은 휠로 고정하고 IMU는 중력·자이로 bias 정렬만
+  - [ ] 비홀로노믹 소프트 제약 `v_y ≈ 0`, `v_z ≈ 0` (Huber)
+  - [ ] 휠 슬립·들림 감지: IMU/시각 속도와 휠 속도 불일치가 지속되면 휠 팩터 차단, 들림이면 재위치 모드
+  - [ ] 바퀴 반경 저빈도 온라인 보정
+  - [ ] (조건부) 평면 주행 중력 soft prior: roll/pitch 드리프트나 `ba_z`–중력 공선성이 확인될 때만
+- [ ] 바닥 높이 반사점 필터 (considerations 3-3): 카메라 높이 + 중력으로 바닥 아래 삼각측량 점을 버린다. 광택 타일·유리 바닥 대응, 비용 거의 0
+- [ ] 경량 동적 물체 마스킹 (considerations 2.1-11): IMU 예측 대비 재투영 잔차가 군집으로 튀는 격자 셀을 일시 제외. OpenLORIS 사람·문 구간에서 필요할 때만
+- [ ] KB4 왜곡 LUT (considerations 2.1-13): 반복 unproject 비용이 프로파일에 보일 때
 - [ ] 메모리·KF당 시간 O(1) 확인 (활성 서브맵 상한 `MAX_LOCAL_KF`, `MAX_FIXED_KF`, `MAX_ACTIVE_PTS`)
 
 ## M6. 추적 실패 복구
@@ -140,6 +187,7 @@
 - [ ] IMU-only coast-through 0.5 s 상한, 출력에 상태 플래그·공분산
 - [ ] 재위치 우선 복구 (MIH + 2-point PnP, 자세 고정 재초기화; `up_c`는 원시 IMU에서)
 - [ ] 게이트된 안전 재초기화
+- [ ] 서브맵 분할·병합 (Atlas식, considerations 2.3-2): 추적 실패 시 지도를 버리지 않고 새 서브맵으로 이어 가다가 MIH 재인식 시 병합. 비활성 서브맵 메모리 상한(IDM)을 함께 정한다. M2 섭동 V2_03 리셋 118회가 매번 지도 폐기라는 점이 근거
 - [ ] 시나리오: kidnapped, 암전 0.5 s / 3 s
 
 ## M7. 자체 커널 치환 & DSP 프로파일링
@@ -147,6 +195,9 @@
 - [ ] Local BA / pose-only를 `float32` + arena + `1×1` Schur로 치환, Ceres `double` 해와 대조
 - [ ] phase별 연산 수·arena 피크 리포트 (`vio_test` `opcount` 재사용)
 - [ ] 활성 서브맵 상한 튜닝, 병목 커널 목록
+- [ ] BA 커널 후보 (`vio_test` E2/E3/E6, considerations 2.3-4): 연산 예산 조기 종료(`max_ops`)·예측 감소 종료(`model_stop`, E2 연산 −36~52%), Powell dogleg, 거부 step 선형화 재사용, warm start, BA 투입 점 공간 균등 상한 + 점당 관측 상한, 후반 redescending polish·MAD 적응 Huber, phase 간 arena 시분할
+- [ ] 광도 보정 KLT 커널 (M2 `klt.gain` 결과에 따라): 패치별 affine 밝기(대비·오프셋)를 변위와 함께 푸는 LK(Jin·Favaro·Soatto 2001), 또는 프레임 전역 이득을 모든 특징의 변위와 함께 푸는 gain-adaptive KLT(Zach·Gallup·Frahm 2008), 또는 Basalt식 평균 정규화 패치 잔차. OpenCV LK에는 광도 항이 없어 자체 커널이 필요하므로 M7에서 다룬다. 그 전까지는 이미지 단위 이득 보정과, 추적점 주변 패치 밝기 비로 구한 이득을 OpenCV LK 앞에 적용하는 방식으로 대신한다
+- [ ] Schur 점 불확실도 `σ = sqrt(tr(Hpp⁻¹))`를 점 성숙·culling에 사용 (considerations 1-5, 추가 비용 없음)
 - [ ] 착탈식 Sparse Stereo 옵션 검증
 
 ## ablation 백로그 (마일스톤 밖)
@@ -154,7 +205,19 @@
 - [ ] MIH 조각 비트 수 12 / 14 / 16 (메모리 vs recall)
 - [ ] descriptor 수 `K` = 1 / 2 / 4 (재방문 recall, 오매칭, 메모리)
 - [ ] 고정 고리 크기 (`kf_fixed` 8 / 15 / 20)
-- [ ] 영상 밝기 전처리 (CLAHE 등, `vio_test/reports/X_clahe.md` 결과 참조)
+- [ ] 영상 밝기 전처리 → M2 점검 6번으로 옮김
+- [ ] 불확실도 기반 탐색 반경 (considerations 2.1-5): M3 이후 점 깊이·포즈 공분산이 생기면 `search_local` 고정 반경과 비교
+- [ ] 원거리 저시차 점 bearing-only 처리 (considerations 2.2-6)
+- [ ] 회전 보상 시차 기반 KF 판단 (considerations 2.1-6, VINS-Mono식): 지금 KF는 트랙 감소(`klt.kf_ratio`, `klt.min`)로 생긴다. 제자리 회전에서는 점이 시야를 벗어나 재검출 KF가 필요하므로 그대로 대체할 수는 없다. 대신 회전 보상 시차가 작은 KF는 새 점 삼각측량을 건너뛰거나 culling 우선 대상으로 두는 변형을 M3에서 본다(로봇청소기 제자리 회전 구간, OpenLORIS)
+- [ ] 2계층 점 승격 (considerations 2.1-8): 트랙 길이·시차·재투영 조건을 만족한 점만 영구 `MapPoint`로. 지금도 새 점 culling(found ratio, 2 KF 뒤 관측 수)이 비슷한 역할을 하고, 삼각측량 스케일 일관성 검사(거리 비 vs 옥타브 비)는 이미 있다(`reports/M2.md` 7절). 메모리 압박이 확인되면 검토
+
+## considerations 보류·기각 (`dd66c53` 번호 기준, 판단 근거)
+
+- 보류(M7 이후, 자체 커널 필요 → dev_plan 1.1 M0~M5 원칙과 충돌):
+  - SVO식 sparse image alignment(2.1-1), host-KF 패치 정합(2.1-2), ZNCC KLT(2.1-4), 확률적 depth filter(2.1-9, BA prior로는 쓰지 않음), edgelet(2.1-10)
+  - host-KF 정합의 "KLT 연쇄 드리프트"는 지금 구조가 KF마다 새로 검출하므로 영향이 작다
+- 보류(하드웨어 확정 후): 롤링 셔터·`td` 온라인 추정(2.2-4, EuRoC는 글로벌 셔터라 검증 불가. OpenLORIS `td` 오프라인 확인은 M3 항목), `R_CI` 온라인 보정(2.2-5), AE/게인 메타데이터 밝기 보정(2.1-4)
+- 기각: MSCKF식 비키프레임 갱신(2.1-12). 현재 pose-only + KF BA 구조와 맞지 않고 이득 근거가 없다
 
 ## 정리/결정 대기
 
@@ -162,4 +225,4 @@
 
 ## 마지막에 해볼 만한 일
 
-- [ ] 면적 기준 KF 예산: 같은 구간 반복 주행에서 KF 수가 시간이 아니라 면적에 비례하도록 한다(재방문 인식 + 중복 culling + 바닥 격자 × 방향 셀당 KF 상한). 필요하면 지울 KF를 마지널라이제이션 + 그래프 희소화로 요약
+- [ ] 면적 기준 KF 예산: 같은 구간 반복 주행에서 KF 수가 시간이 아니라 면적에 비례하도록 한다(재방문 인식 + 중복 culling + 바닥 격자 × 방향 셀당 KF 상한). 필요하면 지울 KF를 마지널라이제이션 + 그래프 희소화로 요약(비선형 팩터 복구 NFR, considerations 2.3-3)
