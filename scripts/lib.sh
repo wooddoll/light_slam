@@ -5,6 +5,7 @@ EUROC_SEQS=(MH_01_easy MH_02_easy MH_03_medium MH_04_difficult MH_05_difficult
             V1_01_easy V1_02_medium V1_03_difficult V2_01_easy V2_02_medium V2_03_difficult)
 OPENLORIS_SEQS=(office1-1 office1-2 office1-3 office1-4 office1-5 office1-6 office1-7
                 home1-1 home1-2 home1-3 home1-4 home1-5 cafe1-1 cafe1-2)
+CID_SEQS=(cid_apartment1_3 cid_office_3)  # CID-SIMS (tools/cidsims_to_asl.py), docs/datasets.md
 # stability set (dev_plan 1.3): start offset 0..4 s x drop seed 1,2 at 5 % frame drop
 PERTURB_OFFSETS=(0 1 2 3 4)
 PERTURB_SEEDS=(${LS_PERTURB_SEEDS:-1 2})  # override: LS_PERTURB_SEEDS="3 4"
@@ -13,6 +14,7 @@ PERTURB_DROP=0.05
 seq_dir() {
     case "$1" in
         MH_*|V1_*|V2_*) echo "$LS_DATA/euroc/$1" ;;
+        cid_*) echo "$LS_DATA/cid_sims/$1" ;;
         office*|home*|cafe*|market*|corridor*) echo "$LS_DATA/openloris/t265/$1" ;;
         *) echo "unknown sequence $1" >&2; return 1 ;;
     esac

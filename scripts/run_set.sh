@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run one configuration over a sequence set (inside the container: docker/run.sh scripts/run_set.sh ...).
 #
-#   scripts/run_set.sh NAME [--seqs euroc|openloris|"SEQ ..."] [--perturb] [-j N] [-- run_seq args...]
+#   scripts/run_set.sh NAME [--seqs euroc|openloris|cid|"SEQ ..."] [--perturb] [-j N] [-- run_seq args...]
 #
 # Clean runs go to results/runs/NAME/<seq>/, the stability set (--perturb) to
 # results/runs/NAME.p/o<offset>_s<seed>/<seq>/. Every run is single-threaded and deterministic;
@@ -13,7 +13,7 @@ SEQS=("${EUROC_SEQS[@]}"); PERTURB=0; EXTRA=(); JOBS=1
 while [ $# -gt 0 ]; do
     case "$1" in
         --seqs) shift
-                case "$1" in euroc) SEQS=("${EUROC_SEQS[@]}") ;; openloris) SEQS=("${OPENLORIS_SEQS[@]}") ;; *) read -ra SEQS <<< "$1" ;; esac ;;
+                case "$1" in euroc) SEQS=("${EUROC_SEQS[@]}") ;; openloris) SEQS=("${OPENLORIS_SEQS[@]}") ;; cid) SEQS=("${CID_SEQS[@]}") ;; *) read -ra SEQS <<< "$1" ;; esac ;;
         --perturb) PERTURB=1 ;;
         -j) shift; JOBS=$1 ;;
         --) shift; EXTRA=("$@"); break ;;

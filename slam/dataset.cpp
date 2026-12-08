@@ -167,8 +167,14 @@ bool Sequence::open(const std::string &dir, const Perturb &pt, std::string *err)
     std::string d = dir;
     while (!d.empty() && d.back() == '/') d.pop_back();
     name_ = d.substr(d.find_last_of('/') + 1);
+    double calib_td = NAN;
     if (exists(d + "/calib.yaml")) {
-        kind_ = "openloris";
+        // calib.yaml: OpenLORIS (vio_test openloris_to_asl.py) or CID-SIMS (tools/cidsims_to_asl.py,
+        // marked "dataset: cidsims", camera-IMU offset "imu_td:" from the Kalibr timeshift)
+        const std::string all = read_all(d + "/calib.yaml");
+        kind_ = all.find("\ndataset: cidsims") != std::string::npos ? "cidsims" : "openloris";
+        const auto td = nums_after(all, "\nimu_td:", 1, 0, all.size());
+        if (!td.empty()) calib_td = td[0];
         if (!read_openloris_cam(d + "/calib.yaml", 0, &cam_[0])) {
             *err = "cannot read cam0 from " + d + "/calib.yaml";
             return false;
@@ -188,7 +194,8 @@ bool Sequence::open(const std::string &dir, const Perturb &pt, std::string *err)
     if (has_cam1_) img1_ = read_images(d + "/mav0/cam1");
     // camera-IMU offset: OpenLORIS t265 image stamps are 7.1 ms early against the IMU (median of
     // 10 sequences with correlation >= 0.83, tools/td_check.py, results/M3/td_check.md); EuRoC 0 (+-3 ms)
-    imu_td_ = std::isnan(pt.imu_td) ? (kind_ == "openloris" ? 0.0071 : 0.0) : pt.imu_td;
+    // CID-SIMS: calib.yaml imu_td (Kalibr timeshift_CtoI, -9.8 ms)
+    imu_td_ = !std::isnan(pt.imu_td) ? pt.imu_td : !std::isnan(calib_td) ? calib_td : kind_ == "openloris" ? 0.0071 : 0.0;
     {
         std::ifstream f(d + "/mav0/imu0/data.csv");
         std::string line;

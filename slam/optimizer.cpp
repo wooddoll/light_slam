@@ -151,6 +151,9 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
             prob.AddResidualBlock(new ImuCost(pre, imu->T_bc, imu->G), nullptr, poses[ki]->x, vi, poses[kj]->x, vj);
             st.n_imu++;
         }
+        if (imu->zupt_sigma > 0)
+            for (KeyFrame *k : free_kfs)
+                if (k->still && vbs.count(k)) prob.AddResidualBlock(new ZeroVelCost(imu->zupt_sigma), nullptr, vbs[k].data());
     }
     // gauge
     bool any_fixed = false;

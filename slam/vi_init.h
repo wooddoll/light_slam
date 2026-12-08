@@ -33,6 +33,10 @@ struct ViInitOptions {
     double max_g_ratio_err = 0.1; // unconstrained |G| / g_norm within 1 +- this
     double max_bg = 0.2;          // rad/s
     ImuNoise noise = imu_noise_default();
+    // static start (M3 step 4c): gravity (accelerometer at rest, visual world) and gyro bias from
+    // the IMU mean over a still interval; with them fixed only velocities and scale are solved
+    bool g_known = false, bg_known = false;
+    Vec3 G_known = Vec3::Zero(), bg0 = Vec3::Zero();
 };
 
 struct ViInitKf {

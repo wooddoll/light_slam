@@ -9,6 +9,8 @@
 //              re-estimated GT; the original state_groundtruth_estimate0 is never used)
 //   OpenLORIS  <dir>/mav0/{cam0,cam1,imu0,odom0}, <dir>/calib.yaml, <dir>/gt_imu.csv (IMU pose,
 //              written by vio_test scripts/convert_openloris.sh)
+//   CID-SIMS   the OpenLORIS layout with "dataset: cidsims" and "imu_td: [s]" in calib.yaml
+//              (tools/cidsims_to_asl.py); imu_td is the default camera-IMU offset
 //
 // The whole sequence index is read up front; next() hands out one frame at a time with the IMU
 // samples since the previous delivered frame. Nothing depends on wall-clock time.
@@ -71,7 +73,7 @@ public:
     bool open(const std::string &dir, const Perturb &pt, std::string *err);
 
     const std::string &name() const { return name_; }
-    const std::string &kind() const { return kind_; }  // "euroc" | "openloris"
+    const std::string &kind() const { return kind_; }  // "euroc" | "openloris" | "cidsims"
     const Camera &cam0() const { return cam_[0]; }
     const Camera &cam1() const { return cam_[1]; }
     bool has_cam1() const { return has_cam1_; }

@@ -109,6 +109,15 @@ struct SystemParams {
     // is applied to the whole map (scale, gravity, keyframe velocities and biases)
     bool vi_realign = false;
     double vi_realign_min = 0.08, vi_realign_agree = 0.05, vi_realign_grav = 5.0;
+    // static start (M3 step 4c): while the init reference stays still in the image (median
+    // track displacement < vi_static_px), the IMU mean gives gravity and gyro bias at the
+    // reference keyframe; the alignment then solves only velocities and scale
+    bool vi_static = false;
+    double vi_static_px = 2.0, vi_static_min_s = 0.5;
+    // ZUPT (M3 step 4c): median KLT flow below vi_zupt_px for vi_zupt_s = still; no keyframe for
+    // the frame-count rule while still, and still keyframes get a zero-velocity prior in the BA
+    bool vi_zupt = false;
+    double vi_zupt_px = 0.3, vi_zupt_s = 0.3, vi_zupt_sigma = 0.01;
     bool vi_gate = false;
     double vi_gate_jump = 0.3, vi_gate_grav = 10.0;
     bool diag_points = false;  // points.csv: new points and final observations (GT depth check)
@@ -173,11 +182,15 @@ private:
     // vi.init: IMU since the current map's first keyframe, alignment state of the current map
     void vi_step();
     void vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs, const char *what);
+    std::vector<ImuSample> vi_imu_to(double t) const;  // IMU buffer, held to t when the last sample is just before it
     void vi_propagate(KeyFrame *prev, KeyFrame *kf);  // IMU state of a new keyframe from its predecessor
     std::deque<ImuSample> vi_imu_;
     bool vi_done_ = false;
     double vi_next_check_ = 0;
     double vi_prev_check_ = 0;     // last trusted check scale of this map (0: none)
+    double zupt_since_ = -1;  // start of the current small-flow run (-1: moving)
+    bool zupt_still_ = false;
+    double vi_static_ref_ = -1, vi_static_end_ = -1, last_init_t_ = -1;  // still interval of the init reference (s)
     double vi_last_check_ = 0;     // last check scale with gravity < vi_realign_grav (0: none)
     std::string vi_reset_;          // gate fired: reset at the end of this frame
 

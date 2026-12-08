@@ -51,6 +51,7 @@ struct ImuBa {
     Vec3 G = Vec3(0, 0, 9.81);
     ImuNoise noise;
     double max_dt = 1.0;
+    double zupt_sigma = 0;  // > 0: zero-velocity prior (m/s) on free keyframes marked still
 };
 
 struct BaStats {

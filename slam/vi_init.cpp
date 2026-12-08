@@ -43,9 +43,9 @@ ViInitResult vi_init_align(const std::vector<ViInitKf> &kfs, const SE3 &T_bc, co
         return true;
     };
     // 1. gyro bias
-    Vec3 bg = Vec3::Zero();
+    Vec3 bg = o.bg_known ? o.bg0 : Vec3::Zero();
     if (!integrate_all(bg)) return res;
-    for (int it = 0; it < o.bg_iters; it++) {
+    for (int it = 0; it < (o.bg_known ? 0 : o.bg_iters); it++) {
         Mat3 A = Mat3::Zero();
         Vec3 b = Vec3::Zero();
         for (int k = 0; k + 1 < n; k++) {
@@ -69,9 +69,9 @@ ViInitResult vi_init_align(const std::vector<ViInitKf> &kfs, const SE3 &T_bc, co
 
     // 2./3. velocities, gravity (3 free, then 2-DoF tangent), scale
     const int nv = 3 * n;
-    auto solve = [&](bool refine, const Vec3 &gdir, Eigen::VectorXd *x, double *cond, double *dv_rms, double *dp_rms) {
+    auto solve = [&](bool refine, const Vec3 &gdir, Eigen::VectorXd *x, double *cond, double *dv_rms, double *dp_rms, bool gfix = false) {
         const bool wba = refine && o.estimate_ba;
-        const int ng = refine ? 2 : 3, is = nv + ng, iba = is + 1, N = is + 1 + (wba ? 3 : 0);
+        const int ng = gfix ? 0 : refine ? 2 : 3, is = nv + ng, iba = is + 1, N = is + 1 + (wba ? 3 : 0);
         const Eigen::Matrix<double, 3, 2> B = tangent(gdir);
         Eigen::MatrixXd M = Eigen::MatrixXd::Zero(6 * (n - 1), N);
         Eigen::VectorXd y = Eigen::VectorXd::Zero(6 * (n - 1));
@@ -85,7 +85,9 @@ ViInitResult vi_init_align(const std::vector<ViInitKf> &kfs, const SE3 &T_bc, co
             Mat3 MG = Rit * dt;
             y.segment<3>(r0) = pre[k].dv;
             if (wba) M.block<3, 3>(r0, iba) = -pre[k].J_v_ba;  // dv + J_v_ba b_a
-            if (refine) {
+            if (gfix) {
+                y.segment<3>(r0) -= MG * gdir * o.g_norm;
+            } else if (refine) {
                 M.block<3, 2>(r0, nv) = MG * B;
                 y.segment<3>(r0) -= MG * gdir * o.g_norm;
             } else {
@@ -97,7 +99,9 @@ ViInitResult vi_init_align(const std::vector<ViInitKf> &kfs, const SE3 &T_bc, co
             M.block<3, 1>(r0 + 3, is) = Rit * (c[k + 1] - c[k]);
             y.segment<3>(r0 + 3) = pre[k].dp - Rit * (a[k + 1] - a[k]);
             if (wba) M.block<3, 3>(r0 + 3, iba) = -pre[k].J_p_ba;
-            if (refine) {
+            if (gfix) {
+                y.segment<3>(r0 + 3) -= MG * gdir * o.g_norm;
+            } else if (refine) {
                 M.block<3, 2>(r0 + 3, nv) = MG * B;
                 y.segment<3>(r0 + 3) -= MG * gdir * o.g_norm;
             } else {
@@ -119,6 +123,20 @@ ViInitResult vi_init_align(const std::vector<ViInitKf> &kfs, const SE3 &T_bc, co
     };
     Eigen::VectorXd x;
     double cond, dvr, dpr;
+    if (o.g_known) {
+        const Vec3 gdir = o.G_known.normalized();
+        if (!solve(true, gdir, &x, &cond, &dvr, &dpr, true)) return res.status = -2, res;
+        res.g_ratio = 1.0;
+        res.G = gdir * o.g_norm;
+        res.scale = x[nv];
+        if (o.estimate_ba) res.ba = x.segment<3>(nv + 1);
+        res.cond = cond, res.dv_rms = dvr, res.dp_rms = dpr;
+        res.v.resize(n);
+        for (int k = 0; k < n; k++) res.v[k] = x.segment<3>(3 * k);
+        res.R_gw = Eigen::Quaterniond::FromTwoVectors(gdir, Vec3::UnitZ()).toRotationMatrix();
+        res.status = res.scale > 0 ? 0 : -5;
+        return res;
+    }
     if (!solve(false, Vec3::UnitZ(), &x, &cond, &dvr, &dpr)) return res.status = -2, res;
     Vec3 G = x.segment<3>(nv);
     res.g_ratio = G.norm() / o.g_norm;

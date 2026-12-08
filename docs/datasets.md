@@ -9,12 +9,13 @@ light_slam이 개발·판정에 쓰는 데이터셋의 특징, 바꾼 것, 주�
 | 깨끗한 세트 | EuRoC 11개 시퀀스 | 11 | 정확도(ATE, RPE, 재방문, 스케일), 비용, 기본값 바이트 동일성 |
 | 섭동 세트 | EuRoC 5개 × 시작 오프셋 0~4 s × 드롭 시드 1~4 | 100 | 안정성(붕괴, 리셋). 대원칙 1 판정 |
 | 제품 대리 세트 | OpenLORIS-Scene t265 14개 | 14 | 지상 로봇 조건(평면, 저가속, 정지, 제자리 회전). M3부터 판정에 포함 |
+| 제품 대리 세트 (CID-SIMS) | CID-SIMS 2개 | 2 | 바닥 가까운 지상 로봇, 긴 주행(4~6분), 잦은 제자리 회전, 진동. M3부터 판정에 포함 |
 
 - **데이터 위치:** `~/Workspace/vio_data` (컨테이너 안에서는 `/data`, `LS_DATA`).
 - **캘리브레이션·GT 원본:** `~/Workspace/open_vins/config/<데이터셋>`, `ov_data`. **읽기 전용**으로 쓰고 고치지 않는다.
-- **시퀀스 목록:** `scripts/lib.sh`의 `EUROC_SEQS`, `OPENLORIS_SEQS`.
+- **시퀀스 목록:** `scripts/lib.sh`의 `EUROC_SEQS`, `OPENLORIS_SEQS`, `CID_SEQS`(`--seqs cid`).
 - **로더:** `slam/dataset.{h,cpp}`. ASL 레이아웃을 자동으로 구분한다.
-- 같은 폴더에 UZH-FPV, CID-SIMS, KAIST Urban도 있지만 지금은 쓰지 않는다.
+- 같은 폴더에 UZH-FPV, KAIST Urban도 있지만 지금은 쓰지 않는다(드론 고속 비행, 차량 도심 주행으로 제품 조건과 멀다).
 
 ## 2. EuRoC MAV
 
@@ -112,7 +113,51 @@ light_slam이 개발·판정에 쓰는 데이터셋의 특징, 바꾼 것, 주�
 - **M2 구성 첫 결과:** office ATE는 3~57 mm다. home1-4는 sdrift90 48%(td 적용 후 15%)이고 cafe1-2는 32%로 붕괴 기준을 넘는다.
 - **휠 오도메트리(`odom0`)는 아직 쓰지 않는다.** dev_plan에서는 M5에 옵션으로 약결합할 예정이다. 저여기 구간의 스케일 기준 후보다.
 
-## 4. 판정과 평가 방법
+## 4. CID-SIMS
+
+### 4.1 구성
+
+- **기체·센서:** 실내 휠 로봇. RealSense 컬러 640×480, 30 Hz, radtan 왜곡이다. IMU는 200 Hz이고, 깊이·마스크 영상과 휠 오도메트리(`odom.txt`)가 있다.
+- **시퀀스와 GT:**
+
+| 시퀀스 | 원본 | 길이 | 경로 | 자이로 p50 / p90 °/s | 60 °/s 넘는 시간 | 속도 p50 m/s | 정지 비율 |
+|---|---|---|---|---|---|---|---|
+| `cid_office_3` | office_building/office_3.zip | 239 s, 7132장 | 95 m | 17 / 48 | 2.3% | 0.43 | 4.2% |
+| `cid_apartment1_3` | apartment/apartment1_3.zip | 377 s, 11280장 | 154 m | 14 / 50 | 4.1% | 0.41 | 2.2% |
+
+- **GT:** `groundtruth.txt`(TUM, 약 84 Hz). 높이 변화가 4~5 cm뿐인 평면 주행이다.
+- **특징:** 자이로 30 °/s 넘는 시간이 약 30%로 제자리 회전이 많다. 바닥 진동으로 가속도 크기 표준편차가 1.0 m/s²다(EuRoC 비행 중 0.2~0.7). OpenLORIS보다 길고 회전이 잦다.
+
+### 4.2 바꾼 것
+
+- **ASL 레이아웃으로 변환했다.** `tools/cidsims_to_asl.py`를 썼다. 결과는 `~/Workspace/vio_data/cid_sims/<시퀀스>/`의 `calib.yaml`, `gt_imu.csv`, `mav0/{cam0,imu0,odom0}`이다.
+  - 컬러 영상은 8비트 그레이로 바꿨다. 깊이·마스크는 옮기지 않았다.
+  - `calib.yaml`은 OpenLORIS 형식에 `dataset: cidsims`, `imu_td:` 줄을 더했다. 로더는 이 표시로 종류를 `cidsims`로 정한다.
+  - `T_imu_cam0`는 원본 `T_ItoC`(IMU→카메라 점 변환)의 역행렬이다.
+  - 시퀀스 이름 앞에 `cid_`를 붙였다. `office_3`가 OpenLORIS `office*` 매핑과 겹치기 때문이다.
+- **카메라-IMU 시간 오프셋:** 원본 캘리브레이션의 `timeshift_CtoI` −9.8 ms(IMU 시각 = 카메라 시각 + shift)를 로더 기본값으로 쓴다. `td_check`로 잰 값은 office_3에서 −11.5 ms(상관 0.53)로 비슷하다.
+- **GT 프레임:** GT 각속도가 자이로와 시간 이동 0에서 맞는다(y축 상관 0.996, rms 0.03 rad/s). `T_ItoC`의 회전이 0.5° 안이라 IMU 프레임인지 카메라 프레임인지는 각속도로 가릴 수 없다. IMU 자세로 보고 쓴다(레버 암 3 cm).
+
+### 4.3 주의사항
+
+- **IMU 샘플이 영상 시각에 있지 않다.** 프레임의 마지막 IMU 샘플이 영상 시각보다 최대 한 주기(5 ms) 이르다. 최신 키프레임의 사전적분이 실패하지 않도록, VI 정렬·IMU BA·속도 전파는 마지막 샘플을 영상 시각까지 유지해서 쓴다(`System::vi_imu_to`). EuRoC는 영상 시각마다 샘플이 있어 결과가 같다.
+- **IMU 노이즈:** 원본 값(gyr_n 1.8e-4, acc_n 1.1e-3)은 EuRoC와 같은 자릿수다. 지금은 EuRoC 기준으로 키운 기본 노이즈를 그대로 쓴다.
+- **GT-IMU 오프셋:** `td_check`로 GT는 −5.9 ms(상관 0.72)다. 짧은 RPE에는 영향이 작다.
+- **휠 오도메트리:** `odom0/data.csv`는 원본 열(t x y z qx qy qz qw vx vy vz wx wy wz)을 그대로 두었다. 의미 확인과 사용은 M5에서 한다.
+- **첫 결과 (2026-12-08, `c_m2`, `c_m3`):**
+
+| 시퀀스 | 구성 | 리셋 | 커버리지 | ATE m (Sim3) | ATE m (미터) | sdrift90 |
+|---|---|---|---|---|---|---|
+| office_3 | M2 (`m2_gftt.cfg`) | 8 | 0.94 | 1.557 | — | 78% |
+| office_3 | M3 (vi.init, check, gate, ba, realign) | 0 | 0.96 | 0.125 | 0.240 | 12% |
+| apartment1_3 | M2 | 40 | 0.82 | 1.019 | — | 58% |
+| apartment1_3 | M3 | 46 | 0.62 | 0.267 | 0.646 | 30% |
+
+  - M2만으로는 두 시퀀스 모두 붕괴 기준(30%)을 넘는다. IMU를 넣으면 office_3는 리셋 없이 끝난다.
+  - office_3에서 재정렬이 9번 일어났고 모두 1.08~1.44배로 같은 방향이다. IMU BA가 지도 스케일 감소를 막지 못한다.
+  - apartment1_3는 추적 실패 리셋이 45번이다. 정렬 후 리셋이 나면 VI를 처음부터 다시 맞춘다(정렬 16번).
+
+## 5. 판정과 평가 방법
 
 - **실행:**
 

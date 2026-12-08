@@ -17,6 +17,7 @@
 #include "vi_init.h"
 
 static int fails = 0;
+#undef CHECK  // glog (via Ceres)
 #define CHECK(c)                                                         \
     do {                                                                 \
         if (!(c)) {                                                      \
@@ -264,6 +265,13 @@ void test_vi_align()
     CHECK((r.bg - kBg).norm() < 1e-4);
     CHECK(verr < 0.05);
     CHECK((r.R_gw * r.G.normalized() - Vec3::UnitZ()).norm() < 1e-9);
+    // static start: known gravity and gyro bias, b_a estimated
+    ViInitOptions og = o;
+    og.g_known = og.bg_known = true;
+    og.G_known = Gv, og.bg0 = kBg;
+    const ViInitResult rg = vi_init_align(kfs, T_bc, imu, og);
+    std::printf("vi_align synthetic, gravity known: status %d scale %.5f (3), ba err %.1e\n", rg.status, rg.scale, (rg.ba - kBa).norm());
+    CHECK(rg.status == 0 && std::fabs(rg.scale - 3.0) < 3.0 * 0.002 && (rg.ba - kBa).norm() < 0.01);
 }
 
 // EuRoC V1_01: preintegration from the GT state (GT bias) over 0.5 s windows.

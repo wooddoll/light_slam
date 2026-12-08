@@ -104,6 +104,15 @@ static void test_dataset(const std::string &data)
                 found = found || std::fabs((x.t - y.t) - 0.0071) < 1e-6;  // stamps ~1.6e9 s: double resolution ~2e-7 s
         CHECK(found);
     }
+    // CID-SIMS (tools/cidsims_to_asl.py), optional: radtan cam0, imu_td from calib.yaml
+    ls::Sequence cs;
+    if (cs.open(data + "/cid_sims/cid_office_3", ls::Perturb{}, &err)) {
+        CHECK(cs.kind() == "cidsims");
+        CHECK(cs.cam0().model == ls::CamModel::Radtan && cs.cam0().width == 640 && !cs.has_cam1());
+        CHECK(std::fabs(cs.cam0().T_bc[3] - 0.027093993) < 1e-6);  // inv(T_ItoC)
+        CHECK(std::fabs(cs.imu_td() + 0.009764878) < 1e-9);
+        CHECK(cs.gt().size() > 100);
+    }
     CHECK(c.imu_td() == 0.0);  // EuRoC auto
 }
 

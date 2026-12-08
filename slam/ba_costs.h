@@ -232,6 +232,25 @@ private:
     Vec3 G_;
 };
 
+// zero-velocity prior on a [v, b_a, b_g] block (ZUPT, M3 step 4c): r = v / sigma
+class ZeroVelCost : public ceres::SizedCostFunction<3, 9> {
+public:
+    explicit ZeroVelCost(double sigma) : w_(1.0 / sigma) {}
+    bool Evaluate(double const *const *x, double *r, double **J) const override
+    {
+        for (int k = 0; k < 3; k++) r[k] = w_ * x[0][k];
+        if (J && J[0]) {
+            Eigen::Map<Eigen::Matrix<double, 3, 9, Eigen::RowMajor>> M(J[0]);
+            M.setZero();
+            M.leftCols<3>() = w_ * Mat3::Identity();
+        }
+        return true;
+    }
+
+private:
+    double w_;
+};
+
 struct PoseBlock {
     double x[7];  // t, q (x y z w)
     void set(const SE3 &T)
