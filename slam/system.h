@@ -113,7 +113,7 @@ struct SystemParams {
     // is applied to the whole map (scale, gravity, keyframe velocities and biases)
     bool vi_realign = false;
     double vi_realign_min = 0.08, vi_realign_agree = 0.05, vi_realign_grav = 5.0;
-    bool vi_realign_keep_g = false;  // re-alignment keeps the current gravity (M3 5c)
+    int vi_realign_keep_g = 0;  // re-alignment keeps the current gravity (M3 5c; 2: scale must agree with the check)
     // static start (M3 step 4c): while the init reference stays still in the image (median
     // track displacement < vi_static_px), the IMU mean gives gravity and gyro bias at the
     // reference keyframe; the alignment then solves only velocities and scale

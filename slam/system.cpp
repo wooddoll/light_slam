@@ -86,7 +86,7 @@ void SystemParams::declare(Config *c)
     c->declare("vi.realign", "0", "apply a stable, trusted vi.check_s alignment to the whole map (scale, gravity, velocities, biases; 1 = on)");
     c->declare("vi.realign_min", "0.08", "vi.realign: |log scale| below this is left alone (check noise: |log| p90 0.054)");
     c->declare("vi.realign_agree", "0.05", "vi.realign: the previous check's scale must agree within this |log| ratio");
-    c->declare("vi.realign_keep_g", "0", "vi.realign: keep the current gravity, re-solve velocities and scale with it (1 = on)");
+    c->declare("vi.realign_keep_g", "0", "vi.realign: keep the current gravity, re-solve velocities and scale with it (1 = on; 2 = only when that scale agrees with the check within vi.realign_agree)");
     c->declare("vi.realign_grav", "5", "vi.realign: check gravity error below this (deg)");
     c->declare("vi.static", "0", "vi.init: gravity and gyro bias from the IMU mean while the init reference stays still (1 = on)");
     c->declare("vi.static_px", "2.0", "vi.static: median track displacement from the init reference below this (px) = still (EuRoC at rest with motors on: ~1.4 px jitter)");
@@ -238,7 +238,7 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_realign_min = c.num("vi.realign_min");
     p.vi_realign_agree = c.num("vi.realign_agree");
     p.vi_realign_grav = c.num("vi.realign_grav");
-    p.vi_realign_keep_g = c.integer("vi.realign_keep_g") != 0;
+    p.vi_realign_keep_g = c.integer("vi.realign_keep_g");
     if (p.vi_realign && p.vi_check_s <= 0) throw std::runtime_error("vi.realign needs vi.check_s > 0");
     p.vi_gate_jump = c.num("vi.gate_jump");
     p.vi_gate_grav = c.num("vi.gate_grav");
@@ -1603,7 +1603,9 @@ void System::vi_step()
                 og.g_known = true, og.G_known = Vec3::UnitZ();
                 const ViInitResult rg = vi_init_align(in, cam_.T_bc, imu, og);
                 out_->event("vi realign keep gravity: status %d, scale %.4f (check %.4f)\n", rg.status, rg.scale, r.scale);
-                if (rg.status == 0) vi_apply(rg, kfs, "vi realign");
+                // 2: the gravity-fixed scale must agree with the check scale (vi.realign_agree)
+                const bool agree = p_.vi_realign_keep_g < 2 || (rg.scale > 0 && std::abs(std::log(rg.scale / r.scale)) < p_.vi_realign_agree);
+                if (rg.status == 0 && agree) vi_apply(rg, kfs, "vi realign");
             } else
                 vi_apply(r, kfs, "vi realign");
             vi_last_check_ = 0, vi_prev_check_ = 0;  // later checks are in the new frame

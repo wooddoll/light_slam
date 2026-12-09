@@ -127,7 +127,10 @@
   4. Local BA에 IMU 잔차(Ceres 비용 함수, `factor_eval` 해석 야코비안을 옮김)·속도·공유 bias, 그다음 ZUPT
      - [x] 4a Local BA IMU 인자 (`vi.ba`, 2026-12-08, `results/M3/vi_ba.md`): 섭동 리셋 366 → 271, 붕괴 0. 고정 KF가 초기 스케일 오차를 붙잡는 문제가 남았다(MH_01 1.13, V1_03 1.29)
      - [x] 4b 지연 재정렬 (`vi.realign`, 2026-12-08): 안정·신뢰 check를 지도 전체에 적용. 스케일 보정 없는 ATE MH_01 0.508 → 0.095, V1_03 0.389 → 0.224 m, 섭동 MH_05 p50 1.33 → 0.26 m, 붕괴 0
-       - [ ] MH_02 후반 재정렬 상쇄(0.086 → 0.173 m): 일치 check 수 3 또는 재정렬 기간 한정을 시험
+       - [ ] MH_02 재정렬 악화 (지금 구성 m3e: 재정렬 1회, 0.086 → 0.124 m). 원인 가설: 재정렬이 check 중력(3.2° 기울어짐)까지 적용
+         - [x] 5c `vi.realign_keep_g` 1·2 (재정렬 때 중력 고정) → **보류** (2026-12-10, `reports/M3.md` 13절): MH_02·V1_03은 좋아지지만 섭동 MH_05와 로봇 office1-4·1-7이 나빠진다
+         - [ ] `vi.realign_grav` 5° → 2° (`m5d`, 판정 중)
+         - [ ] 남은 후보: 일치 check 수 3, 재정렬 기간 한정, check 중력 신뢰 판별(가속도 여기)
      - [x] 4c 정지 시작 IMU 초기화 + ZUPT + 플랫폼별 설정 (2026-12-09, `results/M3/vi_ba.md`, `results/M3/imu_k.md`): `config/m3_robot.cfg`(제품 기본: 정지 시작 on, ZUPT off), `config/m3_euroc.cfg`. `vi.ba_acc_k` 5로 섭동 리셋 279 → 263, 로봇 세트 ATE 평균 0.199 → 0.169. ZUPT 재설계는 M5 항목으로
      - [x] 5a 추적에 VI 자이로 bias 연동 (2026-12-09, `track.vi_bg`, reports/M3.md 11절: 섭동 중립(리셋 263 → 267), 로봇 세트 변화 없음 → 설정에 넣지 않음) (considerations `6c64222` 2.1-1, 확인함): `gyro_delta()`의 `gyro_bias_`는 `track.gyro_bias_ema`(M3 설정에서 0)로만 갱신되어, VI 정렬·Local BA의 `b_g`(EuRoC 약 0.08 rad/s)가 추적 회전 예측에 남는다. 정렬·BA 뒤 최신 KF의 `bg`를 `gyro_bias_`에 넣는다. 리셋 뒤 유지 여부도 함께. 섭동·로봇 세트로 판정
      - [x] 5b → **기각** (2026-12-09, `reports/M3.md` 12절): `track.vi_pred` + `track.vi_prior_r/p`(기본 off). 섭동 붕괴 0 → 1(0.5°/2 cm), 4(0.2°/1 cm), MH_03·MH_05 미터 ATE p50 악화. 원인: prior가 추적 포즈를 IMU 적분 쪽으로 끌어 check(건강 게이트)가 지도 스케일 오류를 못 본다. 원래 항목: 추적 포즈 초기값을 IMU 사전적분(R, v, p)으로 예측하고 `optimize_pose()`에 IMU prior 결합 (considerations 2.1-2): 약한 시각 프레임의 포즈 점프·추적 손실 억제. 섭동 리셋 263, CID apartment1_3 리셋 37~45가 대상. 5a 뒤에
