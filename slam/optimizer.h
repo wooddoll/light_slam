@@ -64,7 +64,12 @@ struct BaStats {
 
 // pose-only Gauss-Newton on the frame's matches; marks outliers in f.outlier and returns the
 // inlier count
-int optimize_pose(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double huber2 = 5.991);
+// prior on the frame pose (M3 step 5b: IMU-predicted pose); sigma_r rad, sigma_p m (camera centre)
+struct PosePrior {
+    SE3 T_cw;
+    double sigma_r = 0, sigma_p = 0;
+};
+int optimize_pose(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double huber2 = 5.991, const PosePrior *prior = nullptr);
 
 // covisibility local BA around kf (free: kf + best covisible up to max_free; fixed: other
 // keyframes observing the local points, up to max_fixed by shared count)

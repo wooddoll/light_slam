@@ -336,6 +336,45 @@ void test_euroc(const std::string &data)
 
 }  // namespace
 
+// PosePriorCost (M3 5b): zero at the prior, Jacobian against central differences on the manifold
+void test_pose_prior()
+{
+    const SE3 Tp(so3_exp(Vec3(0.3, -0.2, 1.1)), Vec3(0.5, -1.0, 2.0));
+    ba::PosePriorCost cost(Tp, 0.01, 0.02);
+    ba::PoseManifold man;
+    ba::PoseBlock pb;
+    pb.set(Tp);
+    double r[6];
+    const double *x0[1] = {pb.x};
+    using Vec6 = Eigen::Matrix<double, 6, 1>;
+    CHECK(cost.Evaluate(x0, r, nullptr) && Eigen::Map<Vec6>(r).norm() < 1e-9);
+    // a pose near the prior (the rotation Jacobian drops J_r^-1: exact at the prior, ~ |dtheta| off)
+    const SE3 T(Tp.R * so3_exp(Vec3(0.004, -0.003, 0.002)), Tp.t + Vec3(0.01, 0.02, -0.01));
+    pb.set(T);
+    const double *x[1] = {pb.x};
+    double J7[6 * 7];
+    double *J[1] = {J7};
+    CHECK(cost.Evaluate(x, r, J));
+    double worst = 0;
+    const double h = 1e-6;
+    for (int c = 0; c < 6; c++) {
+        double d[6] = {0, 0, 0, 0, 0, 0}, xp[7], xm[7], rp[6], rm[6];
+        d[c] = h;
+        man.Plus(pb.x, d, xp);
+        d[c] = -h;
+        man.Plus(pb.x, d, xm);
+        const double *a[1] = {xp}, *b[1] = {xm};
+        cost.Evaluate(a, rp, nullptr), cost.Evaluate(b, rm, nullptr);
+        for (int k = 0; k < 6; k++) {
+            const double e = std::abs((rp[k] - rm[k]) / (2 * h) - J7[k * 7 + c]) / (1.0 + std::abs(J7[k * 7 + c]));
+            if (e > 1e-2) std::printf("  prior J r%d c%d num %.4f ana %.4f\n", k, c, (rp[k] - rm[k]) / (2 * h), J7[k * 7 + c]);
+            worst = std::max(worst, e);
+        }
+    }
+    std::printf("pose prior Jacobian worst relative error %.2e\n", worst);
+    CHECK(worst < 1e-2);
+}
+
 int main()
 {
     test_exact();
@@ -343,6 +382,7 @@ int main()
     test_jacobian();
     test_vi_align();
     test_imu_cost();
+    test_pose_prior();
     if (const char *d = std::getenv("LS_DATA")) test_euroc(d);
     else std::fprintf(stderr, "LS_DATA not set: EuRoC IMU test skipped\n");
     std::printf("%s (%d failures)\n", fails ? "FAILED" : "OK", fails);

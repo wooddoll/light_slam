@@ -42,7 +42,7 @@ def main():
     ap.add_argument("--label", action="append", default=[])
     ap.add_argument("--metric", action="append", default=[])
     ap.add_argument("--collapse", type=float, default=30.0)
-    a = ap.parse_args()
+    a = ap.parse_intermixed_args()
     labels = a.label or [p.rsplit("/", 1)[-1].replace(".csv", "") for p in a.items]
     metrics = a.metric + [None] * (len(a.items) - len(a.metric))
     print("| set | seq | runs | resets (runs) | collapse | sdrift90 p50 / max | ATE p50 / max m | RPE1 p50 % |")

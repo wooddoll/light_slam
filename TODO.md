@@ -130,7 +130,9 @@
        - [ ] MH_02 후반 재정렬 상쇄(0.086 → 0.173 m): 일치 check 수 3 또는 재정렬 기간 한정을 시험
      - [x] 4c 정지 시작 IMU 초기화 + ZUPT + 플랫폼별 설정 (2026-12-09, `results/M3/vi_ba.md`, `results/M3/imu_k.md`): `config/m3_robot.cfg`(제품 기본: 정지 시작 on, ZUPT off), `config/m3_euroc.cfg`. `vi.ba_acc_k` 5로 섭동 리셋 279 → 263, 로봇 세트 ATE 평균 0.199 → 0.169. ZUPT 재설계는 M5 항목으로
      - [x] 5a 추적에 VI 자이로 bias 연동 (2026-12-09, `track.vi_bg`, reports/M3.md 11절: 섭동 중립(리셋 263 → 267), 로봇 세트 변화 없음 → 설정에 넣지 않음) (considerations `6c64222` 2.1-1, 확인함): `gyro_delta()`의 `gyro_bias_`는 `track.gyro_bias_ema`(M3 설정에서 0)로만 갱신되어, VI 정렬·Local BA의 `b_g`(EuRoC 약 0.08 rad/s)가 추적 회전 예측에 남는다. 정렬·BA 뒤 최신 KF의 `bg`를 `gyro_bias_`에 넣는다. 리셋 뒤 유지 여부도 함께. 섭동·로봇 세트로 판정
-     - [ ] 5b 추적 포즈 초기값을 IMU 사전적분(R, v, p)으로 예측하고 `optimize_pose()`에 IMU prior 결합 (considerations 2.1-2): 약한 시각 프레임의 포즈 점프·추적 손실 억제. 섭동 리셋 263, CID apartment1_3 리셋 37~45가 대상. 5a 뒤에
+     - [x] 5b → **기각** (2026-12-09, `reports/M3.md` 12절): `track.vi_pred` + `track.vi_prior_r/p`(기본 off). 섭동 붕괴 0 → 1(0.5°/2 cm), 4(0.2°/1 cm), MH_03·MH_05 미터 ATE p50 악화. 원인: prior가 추적 포즈를 IMU 적분 쪽으로 끌어 check(건강 게이트)가 지도 스케일 오류를 못 본다. 원래 항목: 추적 포즈 초기값을 IMU 사전적분(R, v, p)으로 예측하고 `optimize_pose()`에 IMU prior 결합 (considerations 2.1-2): 약한 시각 프레임의 포즈 점프·추적 손실 억제. 섭동 리셋 263, CID apartment1_3 리셋 37~45가 대상. 5a 뒤에
+       - [ ] 게이트 독립성을 지키는 prior 재설계: (1) 시각 inlier가 적거나 KLT가 약한 프레임에서만 prior, (2) check·게이트는 prior 없는 시각 포즈(별도 보관)로 계산, (3) prior 속도(KF BA 출처)를 최근 시각 속도와 대조해 어긋나면 prior 끔. 판정 기준은 섭동 붕괴 0 유지가 먼저
+       - [ ] prior σ(`track.vi_prior_r`, `track.vi_prior_p`) 값 찾기: 하드웨어(IMU 노이즈, 카메라-IMU 동기, 프레임률)에 따라 달라지므로 제품 센서에서 정한다. 근거 후보: `tools/imu_noise_k.py`로 잰 프레임 간격 예측 오차 분포. 시범(대표 6개)에서 0.5°/2 cm는 ATE, 0.2°/1 cm는 리셋 쪽이 나았다
 - [x] IMU preintegration 연결 (`vio_test` core), 공시 Local BA에 IMU 잔차·속도·공유 bias (2단계·4a)
   - 노이즈: datasheet 백색잡음만 키우지 말고 bias 불확실도(초기 σ, random walk 확대)를 `results/M3/imu_check.md` 일관성 배율로 정한다. 자이로 bias 초기 추정(시각 KF 회전 대비 최소제곱, VINS식)은 2단계 초기화 맨 앞에 둔다
 - [ ] 2단계 초기화: 시각 초기 지도 → 중력/스케일/bias 정렬 (전환 조건: dev_plan 2.5절)

@@ -285,7 +285,7 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
 
 }  // namespace
 
-int optimize_pose(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double huber2)
+int optimize_pose(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double huber2, const PosePrior *prior)
 {
     PoseBlock pb;
     pb.set(f.T_cw);
@@ -311,6 +311,7 @@ int optimize_pose(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double
             n++;
         }
         if (n < 3) break;
+        if (prior) prob.AddResidualBlock(new PosePriorCost(prior->T_cw, prior->sigma_r, prior->sigma_p), nullptr, pb.x);
         ceres::Solver::Summary sum;
         ceres::Solve(solver_options(10, false), &prob, &sum);
         // classify all (an outlier of pass 1 may come back)

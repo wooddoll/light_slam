@@ -251,6 +251,38 @@ private:
     double w_;
 };
 
+// prior on a T_cw pose block (M3 step 5b, IMU-predicted pose in tracking):
+//   r = [ Log(R_p^T R) / sigma_r ; (c - c_p) / sigma_p ],  c = -R^T t (camera centre)
+// R <- R Exp(dtheta), t <- t + dt:  dc/ddt = -R^T,  dc/ddtheta = [c]x;  d r_rot / d dtheta = J_r^-1(e)
+// ~ I + [e]x / 2. Checked numerically in test_m3.
+class PosePriorCost : public ceres::SizedCostFunction<6, 7> {
+public:
+    PosePriorCost(const SE3 &T_cw, double sigma_r, double sigma_p)
+        : Rp_(T_cw.R), cp_(T_cw.center()), wr_(1.0 / sigma_r), wp_(1.0 / sigma_p) {}
+    bool Evaluate(double const *const *x, double *r, double **J) const override
+    {
+        Mat3 R;
+        Vec3 t;
+        pose_of(x[0], &R, &t);
+        const Vec3 c = -R.transpose() * t;
+        const Vec3 er = so3_log(Rp_.transpose() * R), ec = c - cp_;
+        for (int k = 0; k < 3; k++) r[k] = wr_ * er[k], r[3 + k] = wp_ * ec[k];
+        if (J && J[0]) {
+            Eigen::Map<Eigen::Matrix<double, 6, 7, Eigen::RowMajor>> M(J[0]);
+            M.setZero();
+            M.block<3, 3>(0, 3) = wr_ * (Mat3::Identity() + 0.5 * skew(er));  // J_r^-1 to first order
+            M.block<3, 3>(3, 0) = -wp_ * R.transpose();
+            M.block<3, 3>(3, 3) = wp_ * skew(c);
+        }
+        return true;
+    }
+
+private:
+    Mat3 Rp_;
+    Vec3 cp_;
+    double wr_, wp_;
+};
+
 struct PoseBlock {
     double x[7];  // t, q (x y z w)
     void set(const SE3 &T)

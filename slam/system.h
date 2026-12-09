@@ -64,6 +64,9 @@ struct SystemParams {
     double init_reuse_s = 0;      // init.multi: seconds of keyframe frames reused after a reset  // multi-frame initialization
     double gyro_bias_ema = 0;     // online gyro bias EMA weight (0: bias 0)
     bool track_vi_bg = false;     // gyro prediction bias from the VI keyframe state (M3 5a)
+    bool track_vi_pred = false;   // frame pose predicted by IMU preintegration from the VI state (M3 5b)
+    double track_vi_prior_r = 0;  // ... and kept as a pose-only prior: rotation sigma (deg), 0 = no prior
+    double track_vi_prior_p = 0;  // camera-centre sigma (m)
     bool klt_gain = false;        // KLT exposure gain compensation
     double klt_gain_max = 0;      // skip the gain when |g - 1| is above this (0 = no limit)
     int img_eq = 0;               // brightness normalization: 0 none, 1 equalizeHist, 2 lagged LUT
@@ -110,6 +113,7 @@ struct SystemParams {
     // is applied to the whole map (scale, gravity, keyframe velocities and biases)
     bool vi_realign = false;
     double vi_realign_min = 0.08, vi_realign_agree = 0.05, vi_realign_grav = 5.0;
+    bool vi_realign_keep_g = false;  // re-alignment keeps the current gravity (M3 5c)
     // static start (M3 step 4c): while the init reference stays still in the image (median
     // track displacement < vi_static_px), the IMU mean gives gravity and gyro bias at the
     // reference keyframe; the alignment then solves only velocities and scale
@@ -186,7 +190,18 @@ private:
     void vi_step();
     void vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs, const char *what);
     std::vector<ImuSample> vi_imu_to(double t) const;  // IMU buffer, held to t when the last sample is just before it
-    void vi_propagate(KeyFrame *prev, KeyFrame *kf);  // IMU state of a new keyframe from its predecessor
+    void vi_propagate(KeyFrame *prev, KeyFrame *kf);
+    // M3 5b: IMU state of the last tracked frame (pose, velocity, biases), set from each new VI
+    // keyframe and carried frame to frame by the IMU; the predicted pose of the current frame
+    void vi_frame_predict();
+    void vi_frame_update(bool from_kf, const KeyFrame *kf);
+    const PosePrior *vi_prior() const { return pred_ok_ && p_.track_vi_prior_r > 0 ? &pred_prior_ : nullptr; }
+    bool fr_ok_ = false, pred_ok_ = false;
+    double fr_t_ = 0;
+    Mat3 fr_Rwb_ = Mat3::Identity();
+    Vec3 fr_p_ = Vec3::Zero(), fr_v_ = Vec3::Zero(), fr_ba_ = Vec3::Zero(), fr_bg_ = Vec3::Zero();
+    ImuPreint pred_pre_;
+    PosePrior pred_prior_;  // IMU state of a new keyframe from its predecessor
     std::deque<ImuSample> vi_imu_;
     bool vi_done_ = false;
     double vi_next_check_ = 0;

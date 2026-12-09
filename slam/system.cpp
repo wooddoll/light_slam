@@ -86,6 +86,7 @@ void SystemParams::declare(Config *c)
     c->declare("vi.realign", "0", "apply a stable, trusted vi.check_s alignment to the whole map (scale, gravity, velocities, biases; 1 = on)");
     c->declare("vi.realign_min", "0.08", "vi.realign: |log scale| below this is left alone (check noise: |log| p90 0.054)");
     c->declare("vi.realign_agree", "0.05", "vi.realign: the previous check's scale must agree within this |log| ratio");
+    c->declare("vi.realign_keep_g", "0", "vi.realign: keep the current gravity, re-solve velocities and scale with it (1 = on)");
     c->declare("vi.realign_grav", "5", "vi.realign: check gravity error below this (deg)");
     c->declare("vi.static", "0", "vi.init: gravity and gyro bias from the IMU mean while the init reference stays still (1 = on)");
     c->declare("vi.static_px", "2.0", "vi.static: median track displacement from the init reference below this (px) = still (EuRoC at rest with motors on: ~1.4 px jitter)");
@@ -101,6 +102,9 @@ void SystemParams::declare(Config *c)
     c->declare("vi.gate_jump", "0.3", "vi.gate: |log| of the scale ratio between consecutive checks");
     c->declare("vi.gate_grav", "10", "vi.gate: checks whose gravity is off by more than this (deg) are not trusted (low excitation, b_a trade)");
     c->declare("vi.check_ba", "1", "vi.check_s: estimate the accelerometer bias");
+    c->declare("track.vi_pred", "0", "after vi.init: frame pose predicted by IMU preintegration from the last frame's IMU state (KLT start, motion model); 1 = on");
+    c->declare("track.vi_prior_r", "0", "track.vi_pred: the prediction as a pose-only prior, rotation sigma (deg; 0 = no prior)");
+    c->declare("track.vi_prior_p", "0.02", "track.vi_pred prior: camera-centre sigma (m)");
     c->declare("track.vi_bg", "0", "gyro prediction uses the IMU BA / alignment gyro bias of the newest keyframe (needs vi.init; 1 = on)");
     c->declare("track.gyro_bias_ema", "0", "online gyro bias from tracked rotations: EMA weight per tracked frame (0 = off, bias 0); kept across resets");
     c->declare("klt.gain", "0", "KLT brightness gain: the previous image is scaled to the current mean (4x4 subsample) before LK when they differ by more than 3% (1 = on)");
@@ -203,6 +207,9 @@ SystemParams SystemParams::from(const Config &c)
     p.init_multi_keep = c.integer("init.multi_keep") != 0;
     p.gyro_bias_ema = c.num("track.gyro_bias_ema");
     p.track_vi_bg = c.integer("track.vi_bg") != 0;
+    p.track_vi_pred = c.integer("track.vi_pred") != 0;
+    p.track_vi_prior_r = c.num("track.vi_prior_r");
+    p.track_vi_prior_p = c.num("track.vi_prior_p");
     p.vi_init = c.integer("vi.init") != 0;
     p.vi_init_s = c.num("vi.init_s");
     p.vi_min_kfs = c.integer("vi.min_kfs");
@@ -223,6 +230,7 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_zupt_q = c.num("vi.zupt_q");
     p.vi_zupt_sigma = c.num("vi.zupt_sigma");
     if (p.vi_zupt && !p.vi_ba) throw std::runtime_error("vi.zupt needs vi.ba");
+    if ((p.track_vi_pred || p.track_vi_bg) && !p.vi_init) throw std::runtime_error("track.vi_pred / track.vi_bg need vi.init");
     p.vi_static = c.integer("vi.static") != 0;
     p.vi_static_px = c.num("vi.static_px");
     p.vi_static_min_s = c.num("vi.static_min_s");
@@ -230,6 +238,7 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_realign_min = c.num("vi.realign_min");
     p.vi_realign_agree = c.num("vi.realign_agree");
     p.vi_realign_grav = c.num("vi.realign_grav");
+    p.vi_realign_keep_g = c.integer("vi.realign_keep_g") != 0;
     if (p.vi_realign && p.vi_check_s <= 0) throw std::runtime_error("vi.realign needs vi.check_s > 0");
     p.vi_gate_jump = c.num("vi.gate_jump");
     p.vi_gate_grav = c.num("vi.gate_grav");
@@ -390,6 +399,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     cur_ = Frame();
     cur_.id = frame_id_++;
     cur_.t = t;
+    vi_frame_predict();
     int klt = 0;  // 0: no KLT pose, 1: KLT pose but a keyframe frame is due, 2: KLT frame
     bool force_keep = false;  // klt.keep_fallback: this extraction keeps the KLT tracks as keypoints
     auto extract = [&]() {
@@ -546,6 +556,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     }
     n_suspect_ = suspect ? n_suspect_ + 1 : 0;
     out_->value("suspect", suspect ? 1 : 0);
+    if (tracked) vi_frame_update(false, nullptr);
     if (tracked && suspect) {
         lost_count_ = 0;
         for (size_t i = 0; i < cur_.mps.size(); i++)
@@ -594,6 +605,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
             // bias of the newest keyframe after the IMU BA / alignment; kept across resets like
             // the EMA estimate (the bias drifts slowly)
             if (p_.track_vi_bg && vi_done_ && !kf->bad && kf->has_imu && kf->bg.allFinite() && kf->bg.norm() < 0.5) gyro_bias_ = kf->bg;
+            vi_frame_update(true, kf);
             out_->value("lm_ms", ms_since(t2));
             // Default (off) is deliberate: points triangulated in this keyframe enter the KLT seeds
             // only after the next keyframe's local-map search finds them again, which screens
@@ -863,6 +875,7 @@ void System::initialize()
 
 SE3 System::predict() const
 {
+    if (pred_ok_) return pred_prior_.T_cw;  // track.vi_pred
     SE3 v = vel_;
     if (p_.vel_dt && vel_dt_ > 0) {
         const double k = (cur_.t - last_.t) / vel_dt_;
@@ -877,7 +890,7 @@ SE3 System::predict() const
 int System::klt_track(const std::vector<cv::Mat> &pyr)
 {
     const auto t0 = std::chrono::steady_clock::now();
-    const SE3 Tp = have_vel_ ? predict() : last_.T_cw;
+    const SE3 Tp = have_vel_ || pred_ok_ ? predict() : last_.T_cw;
     std::vector<cv::Point2f> p1 = klt_pts_;
     int flags = 0;
     if (p_.klt_predict && have_vel_) {
@@ -972,7 +985,7 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
     int n_mp = 0;
     for (size_t i = 0; i < mps.size(); i++) cur_.mps[i] = mps[i], n_mp += mps[i] != nullptr;
     cur_.T_cw = Tp;
-    const int inl = n_mp >= 10 ? optimize_pose(cur_, cam_, pyr_) : 0;
+    const int inl = n_mp >= 10 ? optimize_pose(cur_, cam_, pyr_, 5.991, vi_prior()) : 0;
     n_inliers_ = inl;
     out_->value("klt_ms", ms_since(t0));
     out_->value("n_klt", (double)n_mp);
@@ -993,7 +1006,7 @@ bool System::track_seeded(const std::vector<MapPoint *> &seeds)
     out_->value("n_seed", (double)seeds.size());
     out_->value("n_seed_m", n);
     if (n < 20) return false;
-    const int inl = optimize_pose(cur_, cam_, pyr_);
+    const int inl = optimize_pose(cur_, cam_, pyr_, 5.991, vi_prior());
     for (size_t i = 0; i < cur_.mps.size(); i++)
         if (cur_.outlier[i]) cur_.mps[i] = nullptr, cur_.outlier[i] = false;
     return inl >= 10 && track_local_map();
@@ -1044,7 +1057,7 @@ bool System::track_motion()
         n = matcher_.search_by_projection(cur_, last_, 2 * p_.th_motion);
     }
     if (n < 20) return false;
-    const int inl = optimize_pose(cur_, cam_, pyr_);
+    const int inl = optimize_pose(cur_, cam_, pyr_, 5.991, vi_prior());
     for (size_t i = 0; i < cur_.mps.size(); i++)
         if (cur_.outlier[i]) cur_.mps[i] = nullptr, cur_.outlier[i] = false;
     return inl >= 10;
@@ -1073,7 +1086,7 @@ bool System::track_projection(const SE3 &T, std::vector<MapPoint *> pts, std::in
         if (n >= 20) break;
     }
     if (n < 20) return false;
-    const int inl = optimize_pose(cur_, cam_, pyr_);
+    const int inl = optimize_pose(cur_, cam_, pyr_, 5.991, vi_prior());
     for (size_t i = 0; i < cur_.mps.size(); i++)
         if (cur_.outlier[i]) cur_.mps[i] = nullptr, cur_.outlier[i] = false;
     return inl >= 10;
@@ -1090,7 +1103,7 @@ bool System::track_reference()
     cur_.reset_matches();
     const int n = matcher_.search_keyframe(cur_, *ref_kf_);
     if (n < 15) return false;
-    const int inl = optimize_pose(cur_, cam_, pyr_);
+    const int inl = optimize_pose(cur_, cam_, pyr_, 5.991, vi_prior());
     for (size_t i = 0; i < cur_.mps.size(); i++)
         if (cur_.outlier[i]) cur_.mps[i] = nullptr, cur_.outlier[i] = false;
     return inl >= 10;
@@ -1194,7 +1207,7 @@ bool System::track_local_map()
 {
     update_local_map();
     search_local_points();
-    optimize_pose(cur_, cam_, pyr_);
+    optimize_pose(cur_, cam_, pyr_, 5.991, vi_prior());
     n_inliers_ = 0;
     for (size_t i = 0; i < cur_.mps.size(); i++) {
         MapPoint *p = cur_.mps[i];
@@ -1498,6 +1511,7 @@ void System::reset(const std::string &reason)
     n_suspect_ = 0;
     vi_done_ = false;
     zupt_since_ = -1, zupt_still_ = false;
+    fr_ok_ = pred_ok_ = false;
     vi_prev_check_ = 0;
     vi_last_check_ = 0;
     // init.reuse_s: the recent keyframe frames (and this one, which was extracted) restart the
@@ -1582,7 +1596,16 @@ void System::vi_step()
         }
         if (p_.vi_realign && vi_reset_.empty() && vi_last_check_ > 0 && prev_raw > 0 &&
             std::abs(std::log(vi_last_check_ / prev_raw)) < p_.vi_realign_agree && std::abs(std::log(r.scale)) > p_.vi_realign_min) {
-            vi_apply(r, kfs, "vi realign");
+            if (p_.vi_realign_keep_g) {
+                // the check's scale follows the GT local scale, its gravity does not (3c): the
+                // re-alignment keeps the current world gravity (+z) and solves velocities and scale
+                ViInitOptions og = o;
+                og.g_known = true, og.G_known = Vec3::UnitZ();
+                const ViInitResult rg = vi_init_align(in, cam_.T_bc, imu, og);
+                out_->event("vi realign keep gravity: status %d, scale %.4f (check %.4f)\n", rg.status, rg.scale, r.scale);
+                if (rg.status == 0) vi_apply(rg, kfs, "vi realign");
+            } else
+                vi_apply(r, kfs, "vi realign");
             vi_last_check_ = 0, vi_prev_check_ = 0;  // later checks are in the new frame
         }
         return;
@@ -1608,6 +1631,45 @@ std::vector<ImuSample> System::vi_imu_to(double t) const
     return v;
 }
 
+// track.vi_pred (M3 5b): body pose at the current frame from the last frame's IMU state,
+// R_j = R_i dR, p_j = p_i + v_i dt + G dt^2 / 2 + R_i dp (G = (0, 0, -9.81), aligned metric world)
+void System::vi_frame_predict()
+{
+    pred_ok_ = false;
+    if (!p_.track_vi_pred || !vi_done_ || !fr_ok_) return;
+    const double dt = cur_.t - fr_t_;
+    if (dt <= 0 || dt > p_.vi_ba_max_dt) return;
+    const std::vector<ImuSample> imu = vi_imu_to(cur_.t);
+    if (!preintegrate(imu, fr_t_, cur_.t, fr_ba_, fr_bg_, imu_noise_default(), &pred_pre_)) return;
+    const Vec3 G(0, 0, -9.81);
+    const SE3 T_wb(fr_Rwb_ * pred_pre_.dR, fr_p_ + fr_v_ * dt + 0.5 * G * dt * dt + fr_Rwb_ * pred_pre_.dp);
+    pred_prior_.T_cw = (T_wb * cam_.T_bc).inv();
+    pred_prior_.sigma_r = p_.track_vi_prior_r * M_PI / 180.0;
+    pred_prior_.sigma_p = p_.track_vi_prior_p;
+    pred_ok_ = true;
+}
+
+// the frame state follows the tracked pose; the velocity is carried by the IMU from the last
+// keyframe state (a new VI keyframe resets it to its BA / propagated estimate)
+void System::vi_frame_update(bool from_kf, const KeyFrame *kf)
+{
+    if (!p_.track_vi_pred) return;
+    if (from_kf) {
+        if (!vi_done_ || !kf || kf->bad || !kf->has_imu) return;
+        const SE3 T_wb = kf->T_cw.inv() * cam_.T_bc.inv();
+        fr_Rwb_ = T_wb.R, fr_p_ = T_wb.t, fr_v_ = kf->v, fr_ba_ = kf->ba, fr_bg_ = kf->bg, fr_t_ = kf->t;
+        fr_ok_ = fr_v_.allFinite();
+        return;
+    }
+    if (!pred_ok_) {
+        fr_ok_ = false;  // stale until the next VI keyframe
+        return;
+    }
+    const SE3 T_wb = cur_.T_cw.inv() * cam_.T_bc.inv();
+    fr_v_ = fr_v_ + Vec3(0, 0, -9.81) * pred_pre_.dt + fr_Rwb_ * pred_pre_.dv;
+    fr_Rwb_ = T_wb.R, fr_p_ = T_wb.t, fr_t_ = cur_.t;
+}
+
 void System::vi_propagate(KeyFrame *prev, KeyFrame *kf)
 {
     if (!prev || prev->bad || !prev->has_imu || kf->t - prev->t > p_.vi_ba_max_dt) return;
@@ -1625,6 +1687,7 @@ void System::vi_propagate(KeyFrame *prev, KeyFrame *kf)
 // so the event cuts the trajectory for evaluation like a reset ("frame change at").
 void System::vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs, const char *what)
 {
+    fr_ok_ = false;  // track.vi_pred: the frame state is set again from the next VI keyframe
     const double s = r.scale;
     const Mat3 Rg = r.R_gw;
     auto pose = [&](SE3 &T) { T = SE3(T.R * Rg.transpose(), s * T.t); };

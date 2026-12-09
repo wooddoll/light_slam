@@ -20,7 +20,10 @@
 | M3 IMU 통합 | **진행 중, 완료 조건 미달** | 정렬·건강 게이트·IMU BA·재정렬·정지 시작까지. 섭동 100회 붕괴 0이지만 리셋과 국소 RPE가 vio_test E8 VIO에 못 미친다. `reports/M3.md` 10절 |
 | M4~M7 | 시작 전 | TODO.md 각 절 |
 
-- **지금 하던 일:** M3 5단계(추적에 IMU 넣기). 5a(`track.vi_bg`) 끝, 중립이라 설정에 넣지 않음. 5b(`track.vi_pred` IMU 포즈 예측 + `track.vi_prior_*` pose-only prior)와 5c(`vi.realign_keep_g` 재정렬 시 중력 유지) 판정 실행 중. 결과는 `reports/M3.md` 12~13절에 정리한다.
+- **지금 하던 일:** M3 5단계(추적에 IMU 넣기).
+  - 5a(`track.vi_bg`): 중립, 설정에 넣지 않음(`reports/M3.md` 11절).
+  - 5b(`track.vi_pred` IMU 포즈 예측 + `track.vi_prior_*` pose-only prior): **기각**. 섭동 붕괴가 생긴다. prior가 건강 게이트의 독립성을 없애기 때문이다(12절). 재설계 후보는 TODO M3 5b.
+  - 5c(`vi.realign_keep_g` 재정렬 시 중력 유지): MH_02 재정렬 문제 대책, 판정 실행 중(13절).
 - **제품 기본 설정:** `config/m3_robot.cfg`(지상 로봇). 개발·회귀용은 `config/m3_euroc.cfg`(드론). 두 설정은 알고리즘 키가 같고 플랫폼 키(정지 시작, ZUPT)만 다르다. 플랫폼마다 움직임이 달라 파라미터를 공유하지 않는다는 것이 사용자 방침이다.
 
 ## 3. 규칙 (사용자 합의, 바꾸지 않는다)
@@ -67,7 +70,7 @@
 | `frame.h`, `map.{h,cpp}` | `Frame`, `KeyFrame`(자세 `T_cw`, IMU 상태 `v`, `ba`, `bg`, `has_imu`), `MapPoint`(점당 다중 descriptor), covisibility |
 | `matcher.{h,cpp}` | descriptor 매칭(BoW 없음): 직전 프레임 투영, 지역 지도 투영, KF 대 프레임, 초기화, 삼각측량 쌍, 점 융합 |
 | `geometry.h` | SE3, so3 exp/log, skew |
-| `ba_costs.h` | Ceres 비용: `PoseManifold`(T_cw, 오른쪽 섭동), 재투영(`ReprojXYZ`, `ReprojFixedPoint`, `ReprojInvDepth`), `ImuCost`(15차원 사전적분 잔차), `ZeroVelCost`(ZUPT), `PosePriorCost`(5b) |
+| `ba_costs.h` | Ceres 비용: `PoseManifold`(T_cw, 오른쪽 섭동), 재투영(`ReprojXYZ`, `ReprojFixedPoint`, `ReprojInvDepth`), `ImuCost`(15차원 사전적분 잔차), `ZeroVelCost`(ZUPT), `PosePriorCost`(5b, 기각된 옵션에서만 쓰임) |
 | `optimizer.{h,cpp}` | `optimize_pose()`(pose-only, Huber, 2패스 outlier 재분류, 선택적 `PosePrior`), Local BA(발산 가드, `ImuBa`로 IMU 인자) |
 | `imu.{h,cpp}` | 사전적분(Forster 2017 형태, midpoint), bias 1차 야코비안, 15차원 잔차와 야코비안, `imu_noise_default()`(EuRoC datasheet 백색잡음 × 가속도 15, 자이로 7) |
 | `vi_init.{h,cpp}` | 시각-관성 정렬(VINS-Mono 구조): 자이로 bias → 속도·중력·스케일 선형 → |G| 고정 정밀화. 중력 기지(정지 시작, 5c) 경로 |
