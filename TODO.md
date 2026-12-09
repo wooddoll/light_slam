@@ -128,8 +128,8 @@
      - [x] 4a Local BA IMU 인자 (`vi.ba`, 2026-12-08, `results/M3/vi_ba.md`): 섭동 리셋 366 → 271, 붕괴 0. 고정 KF가 초기 스케일 오차를 붙잡는 문제가 남았다(MH_01 1.13, V1_03 1.29)
      - [x] 4b 지연 재정렬 (`vi.realign`, 2026-12-08): 안정·신뢰 check를 지도 전체에 적용. 스케일 보정 없는 ATE MH_01 0.508 → 0.095, V1_03 0.389 → 0.224 m, 섭동 MH_05 p50 1.33 → 0.26 m, 붕괴 0
        - [ ] MH_02 후반 재정렬 상쇄(0.086 → 0.173 m): 일치 check 수 3 또는 재정렬 기간 한정을 시험
-     - [ ] 4c ZUPT + 정지 시작 IMU 초기화 (정지 시작은 구현·평가 완료, 섞인 결과로 기본 off — results/M3/vi_ba.md; ZUPT는 구현만, 평가 남음: MH_01 22~30 s 정지, OpenLORIS, CID-SIMS): EuRoC V1/V2/MH는 처음 약 3~4 s 정지(자이로 = bias 수준)하고, 로봇청소기도 도크에서 정지 상태로 출발한다. 정지 구간에서 중력 방향·자이로 bias를 IMU만으로 구하고, VI 정렬은 중력을 고정한 채 스케일·속도만 푼다(정렬 꼬리 감소 기대). 같은 정지 판정으로 KF 생성 차단, 속도 0 prior
-- [ ] IMU preintegration 연결 (`vio_test` core), 공시 Local BA에 IMU 잔차·속도·공유 bias
+     - [x] 4c 정지 시작 IMU 초기화 + ZUPT + 플랫폼별 설정 (2026-12-09, `results/M3/vi_ba.md`, `results/M3/imu_k.md`): `config/m3_robot.cfg`(제품 기본: 정지 시작 on, ZUPT off), `config/m3_euroc.cfg`. `vi.ba_acc_k` 5로 섭동 리셋 279 → 263, 로봇 세트 ATE 평균 0.199 → 0.169. ZUPT 재설계는 M5 항목으로
+- [x] IMU preintegration 연결 (`vio_test` core), 공시 Local BA에 IMU 잔차·속도·공유 bias (2단계·4a)
   - 노이즈: datasheet 백색잡음만 키우지 말고 bias 불확실도(초기 σ, random walk 확대)를 `results/M3/imu_check.md` 일관성 배율로 정한다. 자이로 bias 초기 추정(시각 KF 회전 대비 최소제곱, VINS식)은 2단계 초기화 맨 앞에 둔다
 - [ ] 2단계 초기화: 시각 초기 지도 → 중력/스케일/bias 정렬 (전환 조건: dev_plan 2.5절)
   - [x] 3a 오프라인 정렬 모듈·평가 (`slam/vi_init`, `apps/vi_init_eval`, `results/M3/vi_init.md`, 2026-12-08): 4 s 창 스케일 오차 중앙값 4.5%, 중력 0.8°, 꼬리 p90 10~35%. 일관성·여기 조건은 꼬리를 못 거른다 → 꼬리는 4단계(VI BA, 재정렬, 스케일 급변 게이트)에서
