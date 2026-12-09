@@ -137,3 +137,16 @@
 - 게이트는 섭동 100회에서 5번, 깨끗한 11개에서 1번(V2_03) 리셋했다. 모두 V1_03·V2_03이다. MH_03, MH_05, V1_02는 v_init과 결과가 같다.
 - 깨끗한 V2_03: sdrift90 64.0 → 4.1%. 하지만 ate6는 0.521로, c_kg(0.133)보다 여전히 나쁘다(정렬 후 구간들의 모양 오차). 원인은 4단계에서 본다.
 - **대원칙 1:** 섭동 100회 기준 처음으로 붕괴 0이다. 대가는 리셋 +13(+4%)이고, 정렬 전 5 s 미만 구간이 평가에서 빠져 coverage가 줄었다.
+
+## 재현
+
+- **오프라인 정렬(앞 절들):** M2 구성 실행 `c_kg`의 KF 궤적이 입력이다.
+
+```bash
+docker/run.sh "cd /light_slam && for s in MH_01_easy MH_03_medium MH_05_difficult V1_01_easy V1_02_medium V1_03_difficult V2_01_easy V2_02_medium V2_03_difficult; do build/apps/vi_init_eval --seq /data/euroc/\$s --run results/runs/c_kg/\$s --windows '2 4 6 10' --step 2; done"
+```
+
+  - `--ba`: 가속도 bias 추정 변형. `--cons 0.02,1`: 일관성 수락 조건(앞 75% 창과의 스케일 비·중력 차). `--exc`: 가속도 여기 하한.
+- **실행 중 정렬(3b), 건강 게이트(3c):** 실행 `v_init`/`v_init.p`, `v_gate`/`v_gate.p`, 기준 `c_kg`, `p_kg.p` + `p2_kg.p`. 명령은 `reports/M3.md` 부록 A.
+  - 정렬 요약: `python3 tools/vi_summary.py results/runs/v_init/*`
+  - check 대 GT 국소 스케일(세트 전체): `python3 tools/vi_check_gt.py` (경로가 `v_init`, `v_init.p`로 고정되어 있다). 실행 하나는 `python3 tools/vi_check_run.py results/runs/NAME/SEQ`.

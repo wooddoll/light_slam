@@ -48,3 +48,13 @@
 - `td_check`는 원본 IMU 파일을 직접 읽으므로, `imu.td`를 적용한 실행(`ol_td`)에서도 같은 +7 ms가 나온다. 보정 검증에는 쓸 수 없다.
 - 대신 `tests/test_m0`이 같은 원본 샘플이 정확히 7.1 ms 앞당겨지는지 확인한다. EuRoC는 `auto`가 0이고 출력이 바이트 단위로 같다(V1_03).
 - M2 구성에서는 IMU를 자이로 예측에만 쓰므로 결과가 거의 같다. 예외는 home1-4로, sdrift90이 48%에서 15%로 줄었다. 1회 실행이라 우연일 수 있다.
+
+## 재현
+
+```bash
+python3 tools/td_check.py --seq ~/Workspace/vio_data/openloris/t265/office1-1 --traj results/runs/ol_m2/office1-1/traj.txt
+```
+
+- `--traj`를 주면 시각 궤적(카메라 시각)과 자이로를, 빼면 GT와 자이로를 비교한다. EuRoC는 `--seq ~/Workspace/vio_data/euroc/V1_01_easy --traj results/runs/c_kg/V1_01_easy/traj.txt`.
+- 쓰인 실행: `c_kg`(EuRoC, M2 구성), `ol_m2`(OpenLORIS, td 적용 전), `ol_td`(td 적용 후). 명령 인자와 커밋은 `reports/M3.md` 부록 A.2.
+- 로더 쪽 확인: `tests/test_m0`(OpenLORIS 샘플이 7.1 ms 앞당겨지는지).

@@ -73,3 +73,33 @@ GT 속도 < 0.01 m/s를 정지, > 0.05 m/s를 주행으로 보고 0.3 s 지속 �
 
 - **ZUPT는 로봇에서도 off.** cid_office_3이 0.224 → 0.731 m, 리셋 1 → 4(그중 3번이 "vi scale jump", 예: 1.17 → 26.2). 천천히(약 0.03 m/s) 움직이는 구간이 정지로 판정되고(정지 비율 8%), 속도 0 prior가 스케일을 끌어당긴 것으로 본다. 다시 꺼낼 때는 IMU 쪽 근거(가속도 분산)를 함께 쓰고 prior σ를 키운다.
 - **정지 시작은 로봇에서 on.** 정지로 시작하는 4개(cafe1-2 0.59 s, office1-6 3.73 s, cid_office_3 2.70 s, cid_apartment1_3 4.76 s)만 바뀐다: cafe1-2 0.268 → 0.219, cid_apartment1_3 0.590 → 0.575(리셋 40 → 37), cid_office_3 0.224 → 0.232(리셋 1 → 0), office1-6 0.044 → 0.055. 로봇청소기는 도크에서 정지 상태로 출발한다.
+
+## 6. 실행과 재현
+
+- **실행 이름** (명령 인자 전체와 커밋은 `reports/M3.md` 부록 A.2):
+
+| 절 | 실행 | 내용 |
+|---|---|---|
+| 1 | `v_ra.p`, `v_k5.p`, `v_k3.p`, `v_zu.p`, `v_k5zu.p` | 섭동 100회. 4b 구성(`m2_gftt.cfg` + `vi.init=1 vi.check_s=5 vi.gate=1 vi.ba=1 vi.realign=1`)에 `vi.ba_acc_k`=15(기본)/5/3, `vi.zupt=1`을 바꿔 가며 |
+| 1 | `ol_m3`, `ol_k5`, `c_m3`, `c_k5` | 같은 구성의 OpenLORIS 14개, CID-SIMS 2개 |
+| 4 | `zq_log` | ZUPT 흐름 기록 실행(`vi.zupt=1`), `v_zu`, `v_zq`(`vi.zupt_q=0.9`), `ol_zu`, `ol_zq` |
+| 5 | `r_zq`, `r_st`, `r_k5st` | 로봇 후보(OpenLORIS + CID-SIMS) |
+
+- **명령:**
+
+```bash
+python3 tools/imu_noise_k.py --seqs "V1_01_easy V1_02_medium V2_01_easy MH_01_easy MH_03_medium cid_office_3 cid_apartment1_3 office1-1 office1-2 office1-3 office1-4 office1-5 office1-6 office1-7"
+```
+
+- 2절 표의 OpenLORIS 행(6개)은 이 중 office 시퀀스 결과의 범위다. 어느 하나를 뺐는지 기록이 남아 있지 않다. office1-3을 다시 돌리면 창 23개, 필요 acc k 40.9, gyro k 16.4로 범위 안이다.
+
+```bash
+python3 tools/zupt_check.py results/runs/zq_log/*
+```
+
+```bash
+python3 tools/eval.py --root results/runs/v_k5.p --sim3 --csv v_k5.p.csv && python3 tools/eval.py --root results/runs/v_k5.p --csv v_k5.p.m.csv && python3 tools/perturb_summary.py --label v_k5 v_k5.p.csv --metric v_k5.p.m.csv
+```
+
+- 1절 표의 "미터 ATE"는 스케일 보정 없는 `ate6`(metric CSV), 붕괴는 `--sim3` CSV의 sdrift90 > 30%다.
+- 2절 `imu_noise_k.py`: Δt 창마다 IMU로 적분한 속도·회전 변화와 GT 차이의 축당 rms를 EuRoC datasheet 밀도 × √Δt로 나눈 값이 "필요 k"다. GT 위치를 중앙 차분해 속도를 얻는다(`--h` 0.05 s). 시퀀스 상수 bias와 GT 시간 이동은 격자 탐색으로 맞춘다.
