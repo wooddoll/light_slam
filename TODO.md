@@ -129,13 +129,15 @@
      - [x] 4b 지연 재정렬 (`vi.realign`, 2026-12-08): 안정·신뢰 check를 지도 전체에 적용. 스케일 보정 없는 ATE MH_01 0.508 → 0.095, V1_03 0.389 → 0.224 m, 섭동 MH_05 p50 1.33 → 0.26 m, 붕괴 0
        - [ ] MH_02 후반 재정렬 상쇄(0.086 → 0.173 m): 일치 check 수 3 또는 재정렬 기간 한정을 시험
      - [x] 4c 정지 시작 IMU 초기화 + ZUPT + 플랫폼별 설정 (2026-12-09, `results/M3/vi_ba.md`, `results/M3/imu_k.md`): `config/m3_robot.cfg`(제품 기본: 정지 시작 on, ZUPT off), `config/m3_euroc.cfg`. `vi.ba_acc_k` 5로 섭동 리셋 279 → 263, 로봇 세트 ATE 평균 0.199 → 0.169. ZUPT 재설계는 M5 항목으로
+     - [ ] 5a 추적에 VI 자이로 bias 연동 (considerations `6c64222` 2.1-1, 확인함): `gyro_delta()`의 `gyro_bias_`는 `track.gyro_bias_ema`(M3 설정에서 0)로만 갱신되어, VI 정렬·Local BA의 `b_g`(EuRoC 약 0.08 rad/s)가 추적 회전 예측에 남는다. 정렬·BA 뒤 최신 KF의 `bg`를 `gyro_bias_`에 넣는다. 리셋 뒤 유지 여부도 함께. 섭동·로봇 세트로 판정
+     - [ ] 5b 추적 포즈 초기값을 IMU 사전적분(R, v, p)으로 예측하고 `optimize_pose()`에 IMU prior 결합 (considerations 2.1-2): 약한 시각 프레임의 포즈 점프·추적 손실 억제. 섭동 리셋 263, CID apartment1_3 리셋 37~45가 대상. 5a 뒤에
 - [x] IMU preintegration 연결 (`vio_test` core), 공시 Local BA에 IMU 잔차·속도·공유 bias (2단계·4a)
   - 노이즈: datasheet 백색잡음만 키우지 말고 bias 불확실도(초기 σ, random walk 확대)를 `results/M3/imu_check.md` 일관성 배율로 정한다. 자이로 bias 초기 추정(시각 KF 회전 대비 최소제곱, VINS식)은 2단계 초기화 맨 앞에 둔다
 - [ ] 2단계 초기화: 시각 초기 지도 → 중력/스케일/bias 정렬 (전환 조건: dev_plan 2.5절)
   - [x] 3a 오프라인 정렬 모듈·평가 (`slam/vi_init`, `apps/vi_init_eval`, `results/M3/vi_init.md`, 2026-12-08): 4 s 창 스케일 오차 중앙값 4.5%, 중력 0.8°, 꼬리 p90 10~35%. 일관성·여기 조건은 꼬리를 못 거른다 → 꼬리는 4단계(VI BA, 재정렬, 스케일 급변 게이트)에서
   - [x] 3b System 연결 (`vi.init`, 기본 꺼짐, 2026-12-08, `reports/M3.md` 5절): EuRoC 9/11에서 Sim3 스케일 0.91~1.09, 중력 1~2°. check 스케일이 남은 스케일 오차를 0.02 안으로 다시 잡는다. 섭동 100회 붕괴 기준 1 대 vi 2(셋 다 V1_03)
   - [x] 3c 건강 게이트 (`vi.gate`, 기본 꺼짐, 2026-12-08, `reports/M3.md` 6절): check 스케일 |log| 점프 > 0.3(check 중력 < 10°) 또는 음수 스케일이면 리셋한다. 섭동 100회 붕괴 1(기준) → 0, 리셋 366 → 379. check 스케일은 GT 국소 스케일과 p90 5%로 맞고, check 중력은 저여기에서 신뢰할 수 없다
-  - [ ] 정렬 스케일 오차(MH_03, V1_02, MH_04 27~43%)를 check 결과로 재정렬해 고칠지, 4단계 VI BA에 맡길지 판단한다. 깨끗한 V2_03 ate6 0.52(c_kg 0.133)의 원인도 함께 본다
+  - [x] (4a·4b로 해소, considerations 2.3) 정렬 스케일 오차(MH_03, V1_02, MH_04 27~43%)를 check 결과로 재정렬해 고칠지, 4단계 VI BA에 맡길지 판단한다. 깨끗한 V2_03 ate6 0.52(c_kg 0.133)의 원인도 함께 본다
     - 좌표계 변경 시 `odom`이 Sim3로 점프한다(스케일은 `map → odom` 4-DoF로 흡수할 수 없다). 평가는 "frame change at" 구간 절단으로 처리한다. 실제 출력은 VI 정렬 전에는 `odom`을 내지 않거나 미정렬 플래그를 단다. 정렬 후 재정렬·지연 정밀화의 보정분은 `map → odom`으로 보낸다 (considerations `55a37c5` 2.1 점프 처리)
   - [ ] 전환 조건 튜닝: KF 수, 성숙점 수, 시차 20 px, 가속도 여기 0.25 m/s², 정렬 잔차
   - [ ] 시각 초기 구간 KF 간 거리 비율(GT Sim3) 0.95~1.05 감시
@@ -191,7 +193,7 @@
 - [ ] OpenLORIS 평가 (평면, 정지, 제자리 회전, 다중 세션)
 - [ ] ZUPT 재설계: 저속 주행(약 0.03 m/s)이 정지로 판정되어 cid_office_3 스케일 점프 리셋 3회. IMU 가속도 분산을 함께 보고 prior σ를 키운 뒤 로봇 세트로 재판정
 - [x] 플랫폼별 설정 분리 (2026-12-09, results/M3/imu_k.md 5절): `config/m3_robot.cfg`(제품 기본, 정지 시작 on, ZUPT off)와 `config/m3_euroc.cfg`(회귀·안정성 확인). 플랫폼 키: ZUPT 문턱(드론 정지 흐름 p90 0.06~0.18 px, 로봇 0.05~0.07 px), 정지 시작 초기화. `vi.ba_acc_k`는 실측상 플랫폼 차이가 없어 공통(results/M3/imu_k.md), 제품 IMU로 `tools/imu_noise_k.py` 재측정
-- [ ] CID-SIMS (2026-12-08 추가, docs/datasets.md 4절): office_3 M3 재정렬 9번이 모두 같은 방향(1.08~1.44배, IMU BA가 스케일 감소를 못 막음) — 노이즈 모델·진동·롤링 셔터 여부 확인. apartment1_3 추적 실패 리셋 45번(M2 40번) — 제자리 회전 구간 확인
+- [ ] CID-SIMS (2026-12-08 추가, docs/datasets.md 4절): office_3 M3 재정렬 9번이 모두 같은 방향(1.08~1.44배, IMU BA가 스케일 감소를 못 막음) — 노이즈 모델·진동·롤링 셔터 여부 확인. 후보 추가(considerations 2.2): Local BA 고정 KF 고리가 시각으로 수축된 이전 스케일을 붙잡아 IMU 인자가 되돌리지 못하는 구조(4a에서 확인한 고정 KF 문제와 같은 기제) — 고정 KF에 IMU 연결만 남기고 자세를 풀어 주는 변형으로 확인. acc_k 5에서 재정렬 9 → 5로 줄어 가중 균형도 관여 apartment1_3 추적 실패 리셋 45번(M2 40번) — 제자리 회전 구간 확인
   - [ ] 어안(KB4) KLT 초기 흐름 예측: `klt_track`이 비왜곡 픽셀 변위를 왜곡 영상 좌표에 그대로 더한다. 영상 가장자리에서 왜곡 차가 크므로 재왜곡 투영으로 바꾼다
 - [ ] MapPoint Aging (반복 투영·연속 매칭 실패 점 삭제)
 - [ ] 휠 오도메트리 약결합 (옵션, Huber 게이트)
