@@ -23,7 +23,8 @@
 - **지금 하던 일:** M3 5단계(추적에 IMU 넣기).
   - 5a(`track.vi_bg`): 중립, 설정에 넣지 않음(`reports/M3.md` 11절).
   - 5b(`track.vi_pred` IMU 포즈 예측 + `track.vi_prior_*` pose-only prior): **기각**. 섭동 붕괴가 생긴다. prior가 건강 게이트의 독립성을 없애기 때문이다(12절). 재설계 후보는 TODO M3 5b.
-  - 5c(`vi.realign_keep_g` 재정렬 시 중력 유지): MH_02 재정렬 문제 대책, 판정 실행 중(13절).
+  - 5c(`vi.realign_keep_g` 재정렬 시 중력 유지): 보류(13절). `vi.realign_grav` 2°: 기각, MH_02 재정렬 항목 종결(14절).
+  - 다음 후보(TODO M3): 게이트 독립성을 지키는 IMU prior 재설계, CID apartment1_3 리셋, CID office_3 고정 KF 스케일 가설, 관성 정렬 bias MAP.
 - **제품 기본 설정:** `config/m3_robot.cfg`(지상 로봇). 개발·회귀용은 `config/m3_euroc.cfg`(드론). 두 설정은 알고리즘 키가 같고 플랫폼 키(정지 시작, ZUPT)만 다르다. 플랫폼마다 움직임이 달라 파라미터를 공유하지 않는다는 것이 사용자 방침이다.
 
 ## 3. 규칙 (사용자 합의, 바꾸지 않는다)
