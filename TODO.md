@@ -129,7 +129,7 @@
      - [x] 4b 지연 재정렬 (`vi.realign`, 2026-12-08): 안정·신뢰 check를 지도 전체에 적용. 스케일 보정 없는 ATE MH_01 0.508 → 0.095, V1_03 0.389 → 0.224 m, 섭동 MH_05 p50 1.33 → 0.26 m, 붕괴 0
        - [ ] MH_02 후반 재정렬 상쇄(0.086 → 0.173 m): 일치 check 수 3 또는 재정렬 기간 한정을 시험
      - [x] 4c 정지 시작 IMU 초기화 + ZUPT + 플랫폼별 설정 (2026-12-09, `results/M3/vi_ba.md`, `results/M3/imu_k.md`): `config/m3_robot.cfg`(제품 기본: 정지 시작 on, ZUPT off), `config/m3_euroc.cfg`. `vi.ba_acc_k` 5로 섭동 리셋 279 → 263, 로봇 세트 ATE 평균 0.199 → 0.169. ZUPT 재설계는 M5 항목으로
-     - [ ] 5a 추적에 VI 자이로 bias 연동 (considerations `6c64222` 2.1-1, 확인함): `gyro_delta()`의 `gyro_bias_`는 `track.gyro_bias_ema`(M3 설정에서 0)로만 갱신되어, VI 정렬·Local BA의 `b_g`(EuRoC 약 0.08 rad/s)가 추적 회전 예측에 남는다. 정렬·BA 뒤 최신 KF의 `bg`를 `gyro_bias_`에 넣는다. 리셋 뒤 유지 여부도 함께. 섭동·로봇 세트로 판정
+     - [x] 5a 추적에 VI 자이로 bias 연동 (2026-12-09, `track.vi_bg`, reports/M3.md 11절: 섭동 중립(리셋 263 → 267), 로봇 세트 변화 없음 → 설정에 넣지 않음) (considerations `6c64222` 2.1-1, 확인함): `gyro_delta()`의 `gyro_bias_`는 `track.gyro_bias_ema`(M3 설정에서 0)로만 갱신되어, VI 정렬·Local BA의 `b_g`(EuRoC 약 0.08 rad/s)가 추적 회전 예측에 남는다. 정렬·BA 뒤 최신 KF의 `bg`를 `gyro_bias_`에 넣는다. 리셋 뒤 유지 여부도 함께. 섭동·로봇 세트로 판정
      - [ ] 5b 추적 포즈 초기값을 IMU 사전적분(R, v, p)으로 예측하고 `optimize_pose()`에 IMU prior 결합 (considerations 2.1-2): 약한 시각 프레임의 포즈 점프·추적 손실 억제. 섭동 리셋 263, CID apartment1_3 리셋 37~45가 대상. 5a 뒤에
 - [x] IMU preintegration 연결 (`vio_test` core), 공시 Local BA에 IMU 잔차·속도·공유 bias (2단계·4a)
   - 노이즈: datasheet 백색잡음만 키우지 말고 bias 불확실도(초기 σ, random walk 확대)를 `results/M3/imu_check.md` 일관성 배율로 정한다. 자이로 bias 초기 추정(시각 KF 회전 대비 최소제곱, VINS식)은 2단계 초기화 맨 앞에 둔다

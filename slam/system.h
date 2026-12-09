@@ -63,6 +63,7 @@ struct SystemParams {
     bool init_multi_keep = true;  // init.multi: keep intermediate keyframes
     double init_reuse_s = 0;      // init.multi: seconds of keyframe frames reused after a reset  // multi-frame initialization
     double gyro_bias_ema = 0;     // online gyro bias EMA weight (0: bias 0)
+    bool track_vi_bg = false;     // gyro prediction bias from the VI keyframe state (M3 5a)
     bool klt_gain = false;        // KLT exposure gain compensation
     double klt_gain_max = 0;      // skip the gain when |g - 1| is above this (0 = no limit)
     int img_eq = 0;               // brightness normalization: 0 none, 1 equalizeHist, 2 lagged LUT

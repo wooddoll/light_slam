@@ -101,6 +101,7 @@ void SystemParams::declare(Config *c)
     c->declare("vi.gate_jump", "0.3", "vi.gate: |log| of the scale ratio between consecutive checks");
     c->declare("vi.gate_grav", "10", "vi.gate: checks whose gravity is off by more than this (deg) are not trusted (low excitation, b_a trade)");
     c->declare("vi.check_ba", "1", "vi.check_s: estimate the accelerometer bias");
+    c->declare("track.vi_bg", "0", "gyro prediction uses the IMU BA / alignment gyro bias of the newest keyframe (needs vi.init; 1 = on)");
     c->declare("track.gyro_bias_ema", "0", "online gyro bias from tracked rotations: EMA weight per tracked frame (0 = off, bias 0); kept across resets");
     c->declare("klt.gain", "0", "KLT brightness gain: the previous image is scaled to the current mean (4x4 subsample) before LK when they differ by more than 3% (1 = on)");
     c->declare("klt.gain_max", "0", "klt.gain: skip the correction when |gain - 1| exceeds this, so a large exposure jump fails KLT and goes to the map search (0 = no limit)");
@@ -201,6 +202,7 @@ SystemParams SystemParams::from(const Config &c)
     p.init_reuse_s = c.num("init.reuse_s");
     p.init_multi_keep = c.integer("init.multi_keep") != 0;
     p.gyro_bias_ema = c.num("track.gyro_bias_ema");
+    p.track_vi_bg = c.integer("track.vi_bg") != 0;
     p.vi_init = c.integer("vi.init") != 0;
     p.vi_init_s = c.num("vi.init_s");
     p.vi_min_kfs = c.integer("vi.min_kfs");
@@ -588,6 +590,10 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                 gb_acc_ = Mat3::Identity(), gb_R_wb_ = R_wb, gb_t_ = cur_.t, gb_valid_ = true;
             }
             if (p_.vi_init) vi_step();
+            // track.vi_bg (M3 step 5a): the tracker's gyro prediction (gyro_delta) takes the gyro
+            // bias of the newest keyframe after the IMU BA / alignment; kept across resets like
+            // the EMA estimate (the bias drifts slowly)
+            if (p_.track_vi_bg && vi_done_ && !kf->bad && kf->has_imu && kf->bg.allFinite() && kf->bg.norm() < 0.5) gyro_bias_ = kf->bg;
             out_->value("lm_ms", ms_since(t2));
             // Default (off) is deliberate: points triangulated in this keyframe enter the KLT seeds
             // only after the next keyframe's local-map search finds them again, which screens
