@@ -34,6 +34,17 @@ static void test_config()
     CHECK(c.set("b.unknown=1", &err));
     CHECK(!c.check_unknown(&err));
     CHECK(!c.set("novalue", &err));
+    // include: relative to the including file, later lines override
+    {
+        std::ofstream f("/tmp/ls_test_m0_top.cfg");
+        f << "include ls_test_m0.cfg\na.x = 7\n";
+    }
+    ls::Config c2;
+    c2.declare("a.x", "1", "");
+    c2.declare("a.flag", "0", "");
+    CHECK(c2.load_file("/tmp/ls_test_m0_top.cfg", &err));
+    CHECK(c2.integer("a.x") == 7 && c2.flag("a.flag"));
+    std::remove("/tmp/ls_test_m0_top.cfg");
     std::remove(path.c_str());
 }
 

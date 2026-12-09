@@ -19,7 +19,7 @@ public:
     // (file, --set) for unknown keys are rejected by check_unknown().
     void declare(const std::string &key, const std::string &def, const std::string &help);
 
-    bool load_file(const std::string &path, std::string *err);
+    bool load_file(const std::string &path, std::string *err);  // "key = value" lines, '#' comments, "include FILE"
     bool set(const std::string &kv, std::string *err);  // "key=value"
     bool check_unknown(std::string *err) const;
 

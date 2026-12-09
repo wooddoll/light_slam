@@ -39,6 +39,17 @@ bool Config::load_file(const std::string &path, std::string *err)
         if (h != std::string::npos) line.resize(h);
         line = trim(line);
         if (line.empty()) continue;
+        // "include FILE": another config read in place, relative to this file's directory
+        if (line.rfind("include ", 0) == 0) {
+            std::string inc = trim(line.substr(8));
+            const size_t d = path.find_last_of('/');
+            if (!inc.empty() && inc[0] != '/' && d != std::string::npos) inc = path.substr(0, d + 1) + inc;
+            if (!load_file(inc, err)) {
+                *err = path + ":" + std::to_string(n) + ": " + *err;
+                return false;
+            }
+            continue;
+        }
         if (!set(line, err)) {
             *err = path + ":" + std::to_string(n) + ": " + *err;
             return false;

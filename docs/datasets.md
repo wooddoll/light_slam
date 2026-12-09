@@ -169,6 +169,7 @@ docker/run.sh scripts/run_set.sh NAME --seqs euroc -j 4 -- --config /light_slam/
 docker/run.sh "LS_PERTURB_SEEDS='1 2 3 4' scripts/run_set.sh NAME --perturb --seqs 'V1_02_medium V1_03_difficult V2_03_difficult MH_03_medium MH_05_difficult' -j 4 -- ..."
 ```
 
+- **M3 구성:** EuRoC는 `config/m3_euroc.cfg`, OpenLORIS·CID-SIMS는 `config/m3_robot.cfg`(제품 기본). 알고리즘 키는 같고 정지 시작 초기화 같은 플랫폼 키만 다르다(`results/M3/imu_k.md` 5절).
 - **평가:** `tools/eval.py --root results/runs --names REGEX [--sim3]`.
   - `--sim3`는 스케일 없는 지표다. IMU 정렬 전 단안 실행에 쓴다.
   - IMU 정렬 후 미터 스케일 정확도는 `--sim3` 없이 잰다.
