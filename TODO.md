@@ -138,7 +138,7 @@
        - [ ] 게이트 보강: 중력 신뢰가 낮은 check라도 스케일 급락(예: |log| > 0.7)은 리셋 근거로 (15절 `m5e` V1_02 사례). MH_05 저여기 오탐 여부를 `tools/vi_check_gt.py`로 먼저 확인
        - [ ] prior σ(`track.vi_prior_r`, `track.vi_prior_p`) 값 찾기: 하드웨어(IMU 노이즈, 카메라-IMU 동기, 프레임률)에 따라 달라지므로 제품 센서에서 정한다. 근거 후보: `tools/imu_noise_k.py`로 잰 프레임 간격 예측 오차 분포. 시범(대표 6개)에서 0.5°/2 cm는 ATE, 0.2°/1 cm는 리셋 쪽이 나았다
      - [x] 5d **`State::Lost` 0.5 s IMU coast-through + `track_motion_map` IMU 포즈 폴백** (2026-12-10, M6에서 앞당김, `reports/M3.md` 16.3절): `track.vi_coast_s`(기본 `0`, 테스트 `0.5`) + `track.vi_motion_map`(기본 `0`, 테스트 `1`) 구현(`slam/system.{h,cpp}`, `ctest` 3/3, V1_01 바이트 동일). A/B 결과: **붕괴 0**, EuRoC clean 11 리셋 12 → **9 (−25%)**(V1_03/V2_01 리셋 0, cov 0.87→0.92 / 0.92→0.97), V1_03+V2_03 섭동 ×20 리셋 110 → **88 (−20%, V2_03 100→79)**, 로봇 16 리셋 44→44(중립). 기본 off 옵션 유지
-       - [ ] `m5f`(`track.vi_prior_weak=50`, `track.vi_pred=2`) + `track.vi_coast_s=0.5` 결합 시드 1~4 섭동 100회 최종 판정 및 설정 반영 여부 결정
+       - [ ] `m5f`(`track.vi_prior_weak=50`, `track.vi_pred=2`) + `track.vi_coast_s=0.5` 결합 시드 1~4 섭동 100회 최종 판정 및 설정 반영 여부 결정 — 실행 중 (2026-12-10): `m5g`(결합), `m5h`(coast만, 전체 100회), 바이너리 g42, `reports/M3.md` 17절 예정
 - [x] IMU preintegration 연결 (`vio_test` core), 공시 Local BA에 IMU 잔차·속도·공유 bias (2단계·4a)
   - 노이즈: datasheet 백색잡음만 키우지 말고 bias 불확실도(초기 σ, random walk 확대)를 `results/M3/imu_check.md` 일관성 배율로 정한다. 자이로 bias 초기 추정(시각 KF 회전 대비 최소제곱, VINS식)은 2단계 초기화 맨 앞에 둔다
 - [ ] 2단계 초기화: 시각 초기 지도 → 중력/스케일/bias 정렬 (전환 조건: dev_plan 2.5절)
@@ -185,7 +185,7 @@
 ## M4. MIH 루프 클로저 & 4-DoF Pose Graph
 
 - *(2026-12-10 계획 수정: M3 완료 조건 대기 없이 조기 착수. 재방문 드리프트 보정 및 리셋 시 MIH 재위치로 `quick_fail` 연쇄 차단)*
-- [ ] **시작 게이트:** 재방문 매칭 재현율을 실제 지도로 확인 (M2 점검 4번에서 옮김)
+- [ ] **시작 게이트:** 재방문 매칭 재현율을 실제 지도로 확인 (M2 점검 4번에서 옮김) — 진행 중 (2026-12-10, `reports/M4.md` 2절): `diag.map_dump`, `tools/revisit_recall.py`. V1_01 같은 지도 0–30° 95%, 30–60° 77%, 60° 이상 ≈0. EuRoC 11·로봇 16 덤프 실행(`rv_e`, `rv_r`) 후 다른 지도(재위치) 쌍까지 판정
 - [ ] MIH 통합 (16-bit × 16조각, stop-bucket), 다중 descriptor 색인
 - [ ] 2차 검증: 2-point 4-DoF PnP + 2회 연속 일치 + yaw 일관성 게이트 2°
   - [ ] 경쟁 가설 검사 (`vio_test` E7, considerations 1-2): 최적 모델의 외곽점에서 2등 모델을 따로 찾아 지지 수 × 2 ≤ 최적 지지 수일 때만 수락. 반복 구조 오수락 5/50 → 0
@@ -202,8 +202,8 @@
 - [ ] OpenLORIS 평가 (평면, 정지, 제자리 회전, 다중 세션)
 - [ ] ZUPT 재설계: 저속 주행(약 0.03 m/s)이 정지로 판정되어 cid_office_3 스케일 점프 리셋 3회. IMU 가속도 분산을 함께 보고 prior σ를 키운 뒤 로봇 세트로 재판정
 - [x] 플랫폼별 설정 분리 (2026-12-09, results/M3/imu_k.md 5절): `config/m3_robot.cfg`(제품 기본, 정지 시작 on, ZUPT off)와 `config/m3_euroc.cfg`(회귀·안정성 확인). 플랫폼 키: ZUPT 문턱(드론 정지 흐름 p90 0.06~0.18 px, 로봇 0.05~0.07 px), 정지 시작 초기화. `vi.ba_acc_k`는 실측상 플랫폼 차이가 없어 공통(results/M3/imu_k.md), 제품 IMU로 `tools/imu_noise_k.py` 재측정
-- [ ]x] 어안(KB4) KLT 초기 흐름 예측 (2026-12-10, `reports/M3.md` 16절): `PinholeCamera::project_distorted()`(`slam/camera.{h,cpp}`) 및 `klt.pred_distort`(기본 `0`, `slam/system.{h,cpp}`), 단위 테스트(`tests/test_m0.cpp`) 구현. OpenLORIS 14 + CID 2 A/B (`kd0_ol` vs `kd1_ol`) 결과 KLT inlier p50 ±1~4, `kf%` 동일(중립), ATE4 0.177 → 0.201, 리셋 44 → 44 → 기본 off 옵션으로 유지 감소를 못 막음) — 노이즈 모델·진동·롤링 셔터 여부 확인. 후보 추가(considerations 2.2): Local BA 고정 KF 고리가 시각으로 수축된 이전 스케일을 붙잡아 IMU 인자가 되돌리지 못하는 구조(4a에서 확인한 고정 KF 문제와 같은 기제) — 고정 KF에 IMU 연결만 남기고 자세를 풀어 주는 변형으로 확인. acc_k 5에서 재정렬 9 → 5로 줄어 가중 균형도 관여 apartment1_3 추적 실패 리셋 45번(M2 40번) — 제자리 회전 구간 확인
-  - [ ] 어안(KB4) KLT 초기 흐름 예측: `klt_track`이 비왜곡 픽셀 변위를 왜곡 영상 좌표에 그대로 더한다. 영상 가장자리에서 왜곡 차가 크므로 재왜곡 투영으로 바꾼다
+- [ ] CID-SIMS (2026-12-08 추가, docs/datasets.md 4절): office_3 M3 재정렬 9번이 모두 같은 방향(1.08~1.44배, IMU BA가 스케일 감소를 못 막음) — 노이즈 모델·진동·롤링 셔터 여부 확인. 후보 추가(considerations 2.2): Local BA 고정 KF 고리가 시각으로 수축된 이전 스케일을 붙잡아 IMU 인자가 되돌리지 못하는 구조(4a에서 확인한 고정 KF 문제와 같은 기제) — 고정 KF에 IMU 연결만 남기고 자세를 풀어 주는 변형으로 확인. acc_k 5에서 재정렬 9 → 5로 줄어 가중 균형도 관여 apartment1_3 추적 실패 리셋 45번(M2 40번) — 제자리 회전 구간 확인
+  - [x] 어안(KB4) KLT 초기 흐름 예측 → 기본 off 옵션 유지 (2026-12-10, `reports/M3.md` 16.2절): `PinholeCamera::project_distorted()`, `klt.pred_distort`(기본 0), `tests/test_m0.cpp`. OpenLORIS 14 + CID 2 A/B(`kd0_ol` 대 `kd1_ol`)에서 KLT inlier p50 ±1~4, KF 비율 같음(중립), ATE4 0.177 → 0.201 m, 리셋 44 → 44
 - [ ] MapPoint Aging (반복 투영·연속 매칭 실패 점 삭제)
 - [ ] 휠 오도메트리 약결합 (옵션, Huber 게이트)
   - 지상 로봇 전용 옵션으로 분리(EuRoC 코어에는 넣지 않음, considerations 3절):
@@ -219,7 +219,8 @@
 
 ## M6. 추적 실패 복구
 
-- [ ] Health Gate (BA cost, 속도/위치 점프, bias 상한) — 신호 추 *(2026-12-10: `State::Lost` 0.5 s IMU 투영 복구 `track.vi_coast_s`는 M3 5d로 앞당겨 착수; M6에서는 출력 상태 플래그·공분산 및 장기 암전 시나리오를 마무리)*가 시 오탐 검사 재실행
+- *(2026-12-10: `State::Lost` 0.5 s IMU 투영 복구 `track.vi_coast_s`는 M3 5d로 앞당겨 착수. M6에서는 출력 상태 플래그·공분산과 장기 암전 시나리오를 마무리)*
+- [ ] Health Gate (BA cost, 속도/위치 점프, bias 상한) — 신호 추가 시 오탐 검사 재실행
 - [ ] IMU-only coast-through 0.5 s 상한, 출력에 상태 플래그·공분산
 - [ ] (조건부) BA·지도와 격리된 단기 KLT 브리지 (considerations `55a37c5` 2.2): coast-through만으로 짧은 블러·급회전 구간 리셋이 충분히 줄지 않을 때만 시험한다. BA와 영구 `MapPoint`에는 KF 새 검출 + BRIEF 매칭점만 넣고, 2D KLT 트랙은 리셋 방지용 단기 안전망으로만 쓴다. 다음 네 조건을 모두 지킬 때만 허용한다.
   1. M3 이후에만(순수 단안 금지)

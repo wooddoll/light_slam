@@ -133,6 +133,7 @@ struct SystemParams {
     bool vi_gate = false;
     double vi_gate_jump = 0.3, vi_gate_grav = 10.0;
     bool diag_points = false;  // points.csv: new points and final observations (GT depth check)
+    bool diag_map_dump = false;  // map_dump.csv for the M4 revisit recall gate
 
     static void declare(Config *c);
     static SystemParams from(const Config &c);
@@ -172,6 +173,8 @@ private:
     void reset(const std::string &reason);
     void dump_keyframes();
     void dump_points();  // diag_points: final observations of the current map's points
+    void dump_map();     // diag_map_dump: keyframes, keypoints, points with descriptors
+    bool map_dump_head_ = false;
 
     SystemParams p_;
     PinholeCamera cam_;

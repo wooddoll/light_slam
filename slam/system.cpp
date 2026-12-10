@@ -135,6 +135,7 @@ void SystemParams::declare(Config *c)
     c->declare("cull.min_obs", "3", "map point culling: observations needed 2 keyframes after creation");
     c->declare("cull.found_ratio", "0.25", "map point culling: found / visible minimum");
     c->declare("kfcull.redundant", "0.9", "keyframe culling: share of points seen by >= 3 others");
+    c->declare("diag.map_dump", "0", "write map_dump.csv at every reset and at the end: keyframe poses, keypoints with descriptors and point ids, points with all descriptors (M4 revisit recall gate, tools/revisit_recall.py)");
     c->declare("diag.points", "0", "write points.csv (new points, final observations) for GT depth checks");
 }
 
@@ -189,6 +190,7 @@ SystemParams SystemParams::from(const Config &c)
     p.cull_found_ratio = c.num("cull.found_ratio");
     p.kf_redundant = c.num("kfcull.redundant");
     p.diag_points = c.integer("diag.points") != 0;
+    p.diag_map_dump = c.integer("diag.map_dump") != 0;
     p.klt = c.integer("front.klt") != 0;
     p.klt_fb = c.num("klt.fb_px");
     p.klt_win = c.integer("klt.win");
@@ -1512,6 +1514,44 @@ void System::dump_keyframes()
     }
 }
 
+// diag.map_dump (M4 start gate): C header once, K map kf t tx ty tz qx qy qz qw (T_cw) / F map kf idx u v octave
+// point desc (keypoints, undistorted pixels, point -1 if none) / P map point X Y Z desc;desc...
+void System::dump_map()
+{
+    if (!p_.diag_map_dump) return;
+    std::FILE *f = out_->aux("map_dump.csv");
+    if (!f) return;
+    auto hex = [&](const uint8_t *d) {
+        for (int k = 0; k < 32; k++) std::fprintf(f, "%02x", d[k]);
+    };
+    if (!map_dump_head_) {
+        // C fx fy cx cy (undistorted pixels), T_bc tx ty tz qx qy qz qw
+        const Eigen::Quaterniond q = cam_.T_bc.q();
+        std::fprintf(f, "C,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.8f,%.8f,%.8f,%.8f\n", cam_.fx, cam_.fy, cam_.cx, cam_.cy, cam_.T_bc.t.x(), cam_.T_bc.t.y(), cam_.T_bc.t.z(), q.x(), q.y(), q.z(), q.w());
+        map_dump_head_ = true;
+    }
+    for (KeyFrame *k : map_.keyframes()) {
+        if (k->bad) continue;
+        const Eigen::Quaterniond q = k->T_cw.q();
+        std::fprintf(f, "K,%d,%ld,%.9f,%.6f,%.6f,%.6f,%.8f,%.8f,%.8f,%.8f\n", map_no_, k->id, k->t, k->T_cw.t.x(), k->T_cw.t.y(), k->T_cw.t.z(), q.x(), q.y(), q.z(), q.w());
+        for (size_t i = 0; i < k->f->size(); i++) {
+            const MapPoint *p = k->mps[i];
+            std::fprintf(f, "F,%d,%ld,%zu,%.3f,%.3f,%d,%ld,", map_no_, k->id, i, k->f->kpu[i].x(), k->f->kpu[i].y(), k->f->kps[i].octave, p && !p->bad ? p->id : -1L);
+            hex(k->f->d((int)i));
+            std::fprintf(f, "\n");
+        }
+    }
+    for (MapPoint *p : map_.points()) {
+        if (p->bad) continue;
+        std::fprintf(f, "P,%d,%ld,%.6f,%.6f,%.6f,", map_no_, p->id, p->X.x(), p->X.y(), p->X.z());
+        for (size_t j = 0; j < p->descs.size(); j++) {
+            if (j) std::fprintf(f, ";");
+            hex(p->descs[j].d);
+        }
+        std::fprintf(f, "\n");
+    }
+}
+
 void System::dump_points()
 {
     if (!p_.diag_points) return;
@@ -1533,6 +1573,7 @@ void System::reset(const std::string &reason)
     out_->reset(cur_.t, reason + ", " + std::to_string(map_.n_keyframes()) + " keyframes");
     dump_keyframes();
     dump_points();
+    dump_map();
     map_.clear();
     map_no_++;
     state_ = State::NotInit;
@@ -1769,6 +1810,7 @@ void System::finish()
 {
     dump_keyframes();
     dump_points();
+    dump_map();
     if (p_.track_vi_coast_s > 0) out_->event("vi coast recovered %d lost frames\n", n_coast_rec_);
     if (p_.track_vi_prior_weak > 0) out_->event("vi prior used on %d weak pose solves\n", n_prior_used_);
     out_->event("finish: %zu keyframes, %zu points\n", map_.n_keyframes(), map_.points().size());

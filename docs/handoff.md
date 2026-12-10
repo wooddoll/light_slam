@@ -7,7 +7,7 @@
 - **목표:** 같은 공간을 오래 반복 주행하는 실내 로봇(목표 제품: 로봇청소기, 나중에 임베디드 벡터 DSP)용 경량 하이브리드 단안 Visual-Inertial SLAM.
 - **설계 문서:** [`dev_plan.md`](../dev_plan.md). 마일스톤 M0~M7, 아키텍처(KLT 전용·ORB 전용·공용 특징점, 점당 다중 descriptor, 매 프레임 경로와 KF 경로 분리, MIH 루프 클로저), 평가 원칙(1.3절)이 있다.
 - **할 일 목록:** [`TODO.md`](../TODO.md). 마일스톤별 체크리스트이고, 완료 항목에는 날짜·결과·근거 문서가 붙어 있다.
-- **마일스톤 보고서:** [`reports/M0.md`](../reports/M0.md) ~ [`reports/M3.md`](../reports/M3.md). 각 보고서는 목표, 구현, 정량 표, 실패 원인, 채택/기각 판정, 재현 명령 순서다(`dev_plan.md` 4절 규약).
+- **마일스톤 보고서:** [`reports/M0.md`](../reports/M0.md) ~ [`reports/M4.md`](../reports/M4.md). 각 보고서는 목표, 구현, 정량 표, 실패 원인, 채택/기각 판정, 재현 명령 순서다(`dev_plan.md` 4절 규약).
 - **데이터셋 안내:** [`docs/datasets.md`](datasets.md). 데이터셋별 특징, 변환·보정한 것, 주의사항, 판정 방법.
 
 ## 2. 현재 상태 (2026-12-10)
@@ -27,6 +27,9 @@
   - 5c(`vi.realign_keep_g` 재정렬 시 중력 유지): 보류(13절). `vi.realign_grav` 2°: 기각, MH_02 재정렬 항목 종결(14절).
   - 어안(KB4) KLT 재왜곡(`klt.pred_distort`, 기본 `0`, `slam/camera.{h,cpp}`, `slam/system.{h,cpp}`, `tests/test_m0.cpp`): OpenLORIS 14 + CID 2 A/B에서 KLT 추적 중립(ATE4 0.177→0.201, 리셋 44→44) → 기본 off 옵션으로 유지(16절).
   - 5d(`track.vi_coast_s` 0.5 s IMU coast-through + `track.vi_motion_map` IMU 포즈 폴백, 기본 `0`, `slam/system.{h,cpp}`): 리셋 원인 분해(~50% `quick_fail_pre_vi` 연쇄, ~45% `State::Lost` 미복구) 기반으로 M6에서 앞당겨 구현 완료. A/B 결과 **붕괴 0**, EuRoC clean 11 리셋 12 → **9 (−25%)**, V1_03+V2_03 섭동 ×20 리셋 110 → **88 (−20%)**, 로봇 16 리셋 44 → 44(16.3절).
+  - **진행 중 (2026-12-10 오후, 이 머신에서 실행):**
+    - `m5g`(= `m5f` + `track.vi_coast_s=0.5 track.vi_motion_map=1`), `m5h`(coast만) 판정 세트 3종(섭동 100 → 깨끗한 EuRoC → 로봇). 바이너리 `build_snap/run_seq_g42`(= `b559ca7`). 끝나면 `reports/M3.md` 17절에 쓰고 설정 반영을 정한다. 다른 머신에서 이어받으면 `reports/M3.md` 부록 A.3 명령으로 같은 인자를 다시 돌린다.
+    - M4 시작 게이트: `diag.map_dump=1`로 `rv_e`(EuRoC 11), `rv_r`(로봇 16)을 만든 뒤 `tools/revisit_recall.py`로 재현율 판정(`reports/M4.md` 2절).
   - **다음 최우선:** (1) `m5f` + `track.vi_coast_s=0.5` 결합 시드 1~4 섭동 100회 판정 및 설정 반영, (2) **M4(MIH 루프 클로저 + 4-DoF Pose Graph + 재위치)** 조기 착수. 그 외 후속은 관성 정렬 bias MAP, CID `office_3` 고정 KF 스케일 구속 점검.
 - **제품 기본 설정:** `config/m3_robot.cfg`(지상 로봇). 개발·회귀용은 `config/m3_euroc.cfg`(드론). 두 설정은 알고리즘 키가 같고 플랫폼 키(정지 시작, ZUPT)만 다르다. 플랫폼마다 움직임이 달라 파라미터를 공유하지 않는다는 것이 사용자 방침이다.
 
@@ -95,6 +98,7 @@
 | `tools/perturb_summary.py` | 섭동 세트 요약표(리셋, 리셋 난 실행, 붕괴, ATE) |
 | `tools/summarize.py` | 기준 실행 대비 비교표 |
 | `tools/vi_summary.py` | 실행별 VI 정렬 요약 |
+| `tools/revisit_recall.py` | 재방문 매칭 재현율(M4 시작 게이트, `diag.map_dump=1` 실행 필요, 컨테이너에서) |
 | `tools/vi_check_gt.py`, `tools/vi_check_run.py` | `vi.check_s` 스케일을 GT 국소 스케일과 대조(세트 단위 / 실행 단위) |
 | `tools/imu_check.py`, `tools/imu_noise_k.py`, `tools/td_check.py` | IMU 신뢰도(EuRoC GT), 필요 노이즈 팽창 계수(자세 GT만 있는 데이터), 카메라·GT-IMU 시간 오프셋 |
 | `tools/cidsims_to_asl.py` | CID-SIMS zip → ASL 변환 |
