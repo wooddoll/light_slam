@@ -10,21 +10,24 @@
 - **마일스톤 보고서:** [`reports/M0.md`](../reports/M0.md) ~ [`reports/M3.md`](../reports/M3.md). 각 보고서는 목표, 구현, 정량 표, 실패 원인, 채택/기각 판정, 재현 명령 순서다(`dev_plan.md` 4절 규약).
 - **데이터셋 안내:** [`docs/datasets.md`](datasets.md). 데이터셋별 특징, 변환·보정한 것, 주의사항, 판정 방법.
 
-## 2. 현재 상태 (2026-12-09)
+## 2. 현재 상태 (2026-12-10)
 
 | 마일스톤 | 상태 | 요약 |
 |---|---|---|
 | M0 하네스 | 완료 | 결정적 실행기, 평가기(`tools/eval.py`), 기준선(vio_test E8, ORB-SLAM3). `reports/M0.md` |
 | M1 순수 시각 ORB-SLAM | 완화 조건으로 종료 | Ceres covisibility local BA, 스케일 수축 대책. `reports/M1.md` |
 | M2 KLT 브리지 | 종료 (사용자 승인 2026-12-08) | GFTT + upright BRIEF(KF) + KLT(사이 프레임). 최종 구성 `config/m2_gftt.cfg`. `reports/M2.md` |
-| M3 IMU 통합 | **진행 중, 완료 조건 미달** | 정렬·건강 게이트·IMU BA·재정렬·정지 시작까지. 섭동 100회 붕괴 0이지만 리셋과 국소 RPE가 vio_test E8 VIO에 못 미친다. `reports/M3.md` 10절 |
-| M4~M7 | 시작 전 | TODO.md 각 절 |
+| M3 IMU 통합 | **진행 중 (경계 조정 2026-12-10)** | 정렬·건강 게이트·IMU BA·재정렬·정지 시작·약한 프레임 prior(`m5f`) + M6에서 앞당긴 0.5 s IMU coast-through(EuRoC 리셋 −25%, 섭동 −20%, 붕괴 0). `reports/M3.md` 10~16절 |
+| M4 MIH 루프 클로저 | **조기 착수 예정** | M3 완료 대기 없이 다음 최우선으로 진행(`dev_plan.md` 3절, `considerations.md`) |
+| M5~M7 | 시작 전 | TODO.md 각 절 |
 
-- **지금 하던 일:** M3 5단계(추적에 IMU 넣기).
+- **지금 하던 일:** M3 5단계(추적에 IMU 넣기) + 리셋 원인 분해 기반 보강.
   - 5a(`track.vi_bg`): 중립, 설정에 넣지 않음(`reports/M3.md` 11절).
   - 5b(`track.vi_pred` IMU 포즈 예측 + `track.vi_prior_*` pose-only prior): 처음 형태는 **기각**(prior가 건강 게이트의 독립성을 없애 섭동 붕괴, 12절). 재설계(약한 프레임에서만 prior, 예측은 prior에만: `track.vi_pred=2 track.vi_prior_r=0.5 track.vi_prior_p=0.02 track.vi_prior_weak=50`)는 붕괴 0, 섭동 리셋 −8%, 로봇 ATE −12%로 **채택 후보**, 설정 반영은 사용자 확인 대기(15절).
   - 5c(`vi.realign_keep_g` 재정렬 시 중력 유지): 보류(13절). `vi.realign_grav` 2°: 기각, MH_02 재정렬 항목 종결(14절).
-  - 다음 후보(TODO M3): 게이트 독립성을 지키는 IMU prior 재설계, CID apartment1_3 리셋, CID office_3 고정 KF 스케일 가설, 관성 정렬 bias MAP.
+  - 어안(KB4) KLT 재왜곡(`klt.pred_distort`, 기본 `0`, `slam/camera.{h,cpp}`, `slam/system.{h,cpp}`, `tests/test_m0.cpp`): OpenLORIS 14 + CID 2 A/B에서 KLT 추적 중립(ATE4 0.177→0.201, 리셋 44→44) → 기본 off 옵션으로 유지(16절).
+  - 5d(`track.vi_coast_s` 0.5 s IMU coast-through + `track.vi_motion_map` IMU 포즈 폴백, 기본 `0`, `slam/system.{h,cpp}`): 리셋 원인 분해(~50% `quick_fail_pre_vi` 연쇄, ~45% `State::Lost` 미복구) 기반으로 M6에서 앞당겨 구현 완료. A/B 결과 **붕괴 0**, EuRoC clean 11 리셋 12 → **9 (−25%)**, V1_03+V2_03 섭동 ×20 리셋 110 → **88 (−20%)**, 로봇 16 리셋 44 → 44(16.3절).
+  - **다음 최우선:** (1) `m5f` + `track.vi_coast_s=0.5` 결합 시드 1~4 섭동 100회 판정 및 설정 반영, (2) **M4(MIH 루프 클로저 + 4-DoF Pose Graph + 재위치)** 조기 착수. 그 외 후속은 관성 정렬 bias MAP, CID `office_3` 고정 KF 스케일 구속 점검.
 - **제품 기본 설정:** `config/m3_robot.cfg`(지상 로봇). 개발·회귀용은 `config/m3_euroc.cfg`(드론). 두 설정은 알고리즘 키가 같고 플랫폼 키(정지 시작, ZUPT)만 다르다. 플랫폼마다 움직임이 달라 파라미터를 공유하지 않는다는 것이 사용자 방침이다.
 
 ## 3. 규칙 (사용자 합의, 바꾸지 않는다)
@@ -66,7 +69,7 @@
 |---|---|
 | `config.{h,cpp}` | `key = value` 설정. `declare(키, 기본값, 설명)`로 등록, `--config FILE`(`include FILE` 지원, 포함 파일 기준 상대 경로), `--set k=v`. 실행마다 전체 값이 `run.txt`에 기록된다 |
 | `dataset.{h,cpp}` | ASL 레이아웃 로더(EuRoC, OpenLORIS, CID-SIMS 자동 구분). 왜곡 모델, `T_bc`, IMU, GT, `imu.td`, 섭동(시작 오프셋, 프레임 드롭) |
-| `camera.{h,cpp}` | 핀홀. 키포인트를 한 번 왜곡 제거한 뒤 정규화 좌표로 처리(radtan: `cv::undistortPoints`, KB4 어안(OpenLORIS): `cv::fisheye`) |
+| `camera.{h,cpp}` | 핀홀. 키포인트를 한 번 왜곡 제거한 뒤 정규화 좌표로 처리(radtan: `cv::undistortPoints`, KB4 어안(OpenLORIS): `cv::fisheye`). `project_distorted()`로 왜곡 영상 좌표 역투영 지원(`klt.pred_distort`) |
 | `orb_features.{h,cpp}` | ORB 추출, GFTT + upright BRIEF 추출(`front.detector=gftt`) |
 | `frame.h`, `map.{h,cpp}` | `Frame`, `KeyFrame`(자세 `T_cw`, IMU 상태 `v`, `ba`, `bg`, `has_imu`), `MapPoint`(점당 다중 descriptor), covisibility |
 | `matcher.{h,cpp}` | descriptor 매칭(BoW 없음): 직전 프레임 투영, 지역 지도 투영, KF 대 프레임, 초기화, 삼각측량 쌍, 점 융합 |

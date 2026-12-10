@@ -69,6 +69,8 @@ struct SystemParams {
     double track_vi_prior_r = 0;  // ... and kept as a pose-only prior: rotation sigma (deg), 0 = no prior
     double track_vi_prior_p = 0;  // camera-centre sigma (m)
     int track_vi_prior_weak = 0;  // prior only when the prior-free solve keeps fewer inliers (0: always)
+    double track_vi_coast_s = 0;  // lost: propagate IMU pose up to this many seconds for local-map projection recovery (0 = off)
+    bool track_vi_motion_map = false;  // KLT failed: track_motion_map uses IMU predicted pose instead of constant velocity
     bool klt_gain = false;        // KLT exposure gain compensation
     double klt_gain_max = 0;      // skip the gain when |g - 1| is above this (0 = no limit)
     int img_eq = 0;               // brightness normalization: 0 none, 1 equalizeHist, 2 lagged LUT
@@ -77,6 +79,7 @@ struct SystemParams {
     bool klt_seed_local = false;  // seeded re-find fails: search the local map at the KLT pose
     bool klt_carry = true;        // keep KLT tracks the ORB frame did not re-match (if they fit its pose)
     bool klt_predict = true;      // initial flow from the motion-model pose
+    bool klt_pred_distort = false;  // klt.predict: re-distort projected points for the initial LK flow (fisheye/KB4)
     // unified detector (dev_plan M2 design b): GFTT + upright BRIEF on keyframe frames, every
     // KLT track (with or without a map point) becomes a keypoint there; implies klt
     bool gftt = false;
@@ -198,6 +201,7 @@ private:
     void vi_frame_predict();
     int opt_pose();
     int n_prior_used_ = 0;
+    int n_coast_rec_ = 0;
     void vi_frame_update(bool from_kf, const KeyFrame *kf);
     const PosePrior *vi_prior() const { return pred_ok_ && p_.track_vi_prior_r > 0 ? &pred_prior_ : nullptr; }
     bool fr_ok_ = false, pred_ok_ = false;

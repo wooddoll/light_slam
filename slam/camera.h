@@ -19,6 +19,7 @@ public:
     std::vector<Vec2> undistort(const std::vector<cv::KeyPoint> &kps) const;
 
     Vec2 project(const Vec3 &Xc) const { return Vec2(fx * Xc.x() / Xc.z() + cx, fy * Xc.y() / Xc.z() + cy); }
+    Vec2 project_distorted(const Vec3 &Xc) const;
     Vec2 normalize(const Vec2 &u) const { return Vec2((u.x() - cx) / fx, (u.y() - cy) / fy); }
     bool in_bounds(const Vec2 &u) const { return u.x() >= min_x && u.x() < max_x && u.y() >= min_y && u.y() < max_y; }
 
@@ -29,6 +30,7 @@ public:
 
 private:
     CamModel model_ = CamModel::Radtan;
+    double d_[4] = {0, 0, 0, 0};
     cv::Mat K_, D_;
 };
 

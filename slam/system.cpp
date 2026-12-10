@@ -106,6 +106,8 @@ void SystemParams::declare(Config *c)
     c->declare("track.vi_prior_r", "0", "track.vi_pred: the prediction as a pose-only prior, rotation sigma (deg; 0 = no prior)");
     c->declare("track.vi_prior_weak", "0", "track.vi_prior_r > 0: 0 = prior on every pose-only solve; N > 0 = only when the solve without it keeps fewer than N inliers (weak frames; the prior-free poses keep the vi.check gate independent)");
     c->declare("track.vi_prior_p", "0.02", "track.vi_pred prior: camera-centre sigma (m)");
+    c->declare("track.vi_coast_s", "0", "lost after vi.init: propagate IMU pose up to S seconds for local-map projection recovery (0 = off)");
+    c->declare("track.vi_motion_map", "0", "after vi.init: track_motion_map uses IMU predicted pose when KLT fails (1 = on)");
     c->declare("track.vi_bg", "0", "gyro prediction uses the IMU BA / alignment gyro bias of the newest keyframe (needs vi.init; 1 = on)");
     c->declare("track.gyro_bias_ema", "0", "online gyro bias from tracked rotations: EMA weight per tracked frame (0 = off, bias 0); kept across resets");
     c->declare("klt.gain", "0", "KLT brightness gain: the previous image is scaled to the current mean (4x4 subsample) before LK when they differ by more than 3% (1 = on)");
@@ -116,6 +118,7 @@ void SystemParams::declare(Config *c)
     c->declare("klt.fallback", "0", "keyframe frame tracking fails although the KLT pose held (>= klt.min inliers): keep the KLT pose, no keyframe (1 = on)");
     c->declare("klt.carry", "1", "keep KLT tracks the ORB keyframe frame did not re-match, if they fit its pose (1 = on)");
     c->declare("klt.predict", "1", "KLT initial flow from the motion-model pose (1 = on)");
+    c->declare("klt.pred_distort", "0", "klt.predict: re-distort projected points for the initial LK flow (1 = on; fixes fisheye/KB4)");
     c->declare("track.reloc_min_inliers", "50", "lost: local map inliers to accept a relocalization");
     c->declare("kf.min_frames", "0", "frames between keyframes, minimum");
     c->declare("kf.min_baseline", "0", "no keyframe while baseline to the last keyframe / its median depth is below this, unless tracking is weak or the map young (0 = off)");
@@ -195,6 +198,7 @@ SystemParams SystemParams::from(const Config &c)
     p.klt_kf_ratio = c.num("klt.kf_ratio");
     p.klt_min = c.integer("klt.min");
     p.klt_predict = c.integer("klt.predict") != 0;
+    p.klt_pred_distort = c.integer("klt.pred_distort") != 0;
     p.klt_carry = c.integer("klt.carry") != 0;
     p.klt_fallback = c.integer("klt.fallback") != 0;
     p.klt_seed_radius = c.num("klt.seed_radius");
@@ -213,6 +217,8 @@ SystemParams SystemParams::from(const Config &c)
     p.track_vi_prior_r = c.num("track.vi_prior_r");
     p.track_vi_prior_p = c.num("track.vi_prior_p");
     p.track_vi_prior_weak = c.integer("track.vi_prior_weak");
+    p.track_vi_coast_s = c.num("track.vi_coast_s");
+    p.track_vi_motion_map = c.integer("track.vi_motion_map") != 0;
     p.vi_init = c.integer("vi.init") != 0;
     p.vi_init_s = c.num("vi.init_s");
     p.vi_min_kfs = c.integer("vi.min_kfs");
@@ -233,7 +239,8 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_zupt_q = c.num("vi.zupt_q");
     p.vi_zupt_sigma = c.num("vi.zupt_sigma");
     if (p.vi_zupt && !p.vi_ba) throw std::runtime_error("vi.zupt needs vi.ba");
-    if ((p.track_vi_pred || p.track_vi_bg) && !p.vi_init) throw std::runtime_error("track.vi_pred / track.vi_bg need vi.init");
+    if ((p.track_vi_pred || p.track_vi_bg || p.track_vi_coast_s > 0 || p.track_vi_motion_map) && !p.vi_init)
+        throw std::runtime_error("track.vi_* options need vi.init");
     p.vi_static = c.integer("vi.static") != 0;
     p.vi_static_px = c.num("vi.static_px");
     p.vi_static_min_s = c.num("vi.static_min_s");
@@ -479,6 +486,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         return ok;
     }
     bool tracked = false;
+    bool coast_rec = false;
     if (state_ == State::Ok && klt == 2) {
         tracked = true;  // pose and n_inliers_ from klt_track
         out_->value("track_path", 5);
@@ -517,15 +525,35 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     } else if (state_ == State::Ok) {
         // the projection search needs ORB keypoints in the last frame (a KLT frame has none)
         tracked = have_vel_ && !last_.f->desc.empty() ? track_motion() : false;
-        if (!tracked && have_vel_ && last_.f->desc.empty() && p_.klt_motion_map) tracked = track_motion_map();
+        if (!tracked && (have_vel_ || (p_.track_vi_motion_map && pred_ok_)) && last_.f->desc.empty() && p_.klt_motion_map)
+            tracked = track_motion_map();
         out_->value("track_path", tracked ? 1 : 2);
         if (!tracked) tracked = track_reference();
         if (tracked) tracked = track_local_map();
     } else {
         // with relocalization on, re-acquiring after a loss needs the stricter inlier count too
         const int need = p_.reloc_kfs > 0 ? p_.reloc_min_inliers : p_.min_inliers;
-        tracked = track_reference() && track_local_map() && n_inliers_ >= need;
-        if (!tracked && p_.reloc_kfs > 0) tracked = relocalize();
+        if (p_.track_vi_coast_s > 0 && pred_ok_ && cur_.t - fr_t_ <= p_.track_vi_coast_s && last_kf_ && !last_kf_->bad) {
+            std::vector<MapPoint *> pts;
+            std::vector<KeyFrame *> kfs = last_kf_->best_covis(15);
+            kfs.push_back(last_kf_);
+            for (KeyFrame *k : kfs)
+                if (!k->bad)
+                    for (MapPoint *p : k->mps)
+                        if (p && !p->bad) pts.push_back(p);
+            if (!pts.empty()) {
+                tracked = track_projection(pred_prior_.T_cw, pts, {4.0, 8.0}) && track_local_map() && n_inliers_ >= need;
+                if (tracked) {
+                    coast_rec = true;
+                    n_coast_rec_++;
+                    out_->value("track_path", 9);
+                }
+            }
+        }
+        if (!tracked) {
+            tracked = track_reference() && track_local_map() && n_inliers_ >= need;
+            if (!tracked && p_.reloc_kfs > 0) tracked = relocalize();
+        }
     }
     if (!tracked && klt == 1 && p_.klt_fallback && klt_inl >= (p_.klt_fallback_min > 0 ? p_.klt_fallback_min : p_.klt_min)) {
         cur_ = klt_frame, n_inliers_ = klt_inl, klt = 2, tracked = true;
@@ -571,8 +599,8 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     if (tracked) {
         state_ = State::Ok;
         lost_count_ = 0;
-        have_vel_ = have_last_;
-        if (have_last_) vel_ = cur_.T_cw * last_.T_cw.inv(), vel_dt_ = cur_.t - last_.t;
+        have_vel_ = have_last_ && !coast_rec;
+        if (have_vel_) vel_ = cur_.T_cw * last_.T_cw.inv(), vel_dt_ = cur_.t - last_.t;
         // KLT bridge: every tracked ORB frame is a keyframe frame (KLT asked for it or was lost)
         if (p_.klt ? klt != 2 : need_keyframe()) {
             auto t2 = std::chrono::steady_clock::now();
@@ -897,22 +925,25 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
     std::vector<cv::Point2f> p1 = klt_pts_;
     int flags = 0;
     if (p_.klt_predict && have_vel_) {
-        // shift by the predicted motion of the map point (undistorted pixels; distortion is smooth)
+        // shift by the predicted motion of the map point (distorted pixels when klt.pred_distort is on)
         const Mat3 Rrel = Tp.R * last_.T_cw.R.transpose();
         for (size_t i = 0; i < p1.size(); i++) {
             MapPoint *p = klt_mps_[i];
             if (!p || p->bad) {
                 // no depth: rotation only (point at infinity)
                 const Vec2 &u = klt_kpu_[i];
-                const Vec3 r = Rrel * Vec3((u.x() - cam_.cx) / cam_.fx, (u.y() - cam_.cy) / cam_.fy, 1.0);
+                const Vec3 r0((u.x() - cam_.cx) / cam_.fx, (u.y() - cam_.cy) / cam_.fy, 1.0);
+                const Vec3 r = Rrel * r0;
                 if (r.z() <= 0) continue;
-                const Vec2 d = cam_.project(r) - u;
+                const Vec2 d = p_.klt_pred_distort ? (cam_.project_distorted(r) - cam_.project_distorted(r0))
+                                                   : (cam_.project(r) - u);
                 p1[i].x += (float)d.x(), p1[i].y += (float)d.y();
                 continue;
             }
             const Vec3 a = last_.T_cw * p->X, b = Tp * p->X;
             if (a.z() <= 0 || b.z() <= 0) continue;
-            const Vec2 d = cam_.project(b) - cam_.project(a);
+            const Vec2 d = p_.klt_pred_distort ? (cam_.project_distorted(b) - cam_.project_distorted(a))
+                                               : (cam_.project(b) - cam_.project(a));
             p1[i].x += (float)d.x(), p1[i].y += (float)d.y();
         }
         flags = cv::OPTFLOW_USE_INITIAL_FLOW;
@@ -1071,8 +1102,9 @@ bool System::track_motion_map()
     std::vector<MapPoint *> pts;
     for (MapPoint *p : last_.mps)
         if (p && !p->bad) pts.push_back(p);
+    const SE3 T = p_.track_vi_motion_map && pred_ok_ ? pred_prior_.T_cw : predict();
     // radius th x (2.5 or 4) x level scale: th 4 is about the motion model's 15 px
-    return track_projection(predict(), pts, {4.0, 8.0});
+    return track_projection(T, pts, {4.0, 8.0});
 }
 
 bool System::track_projection(const SE3 &T, std::vector<MapPoint *> pts, std::initializer_list<double> ths)
@@ -1654,8 +1686,8 @@ int System::opt_pose()
 // R_j = R_i dR, p_j = p_i + v_i dt + G dt^2 / 2 + R_i dp (G = (0, 0, -9.81), aligned metric world)
 void System::vi_frame_predict()
 {
-    pred_ok_ = false;
-    if (!p_.track_vi_pred || !vi_done_ || !fr_ok_) return;
+    const bool need_pred = p_.track_vi_pred || p_.track_vi_coast_s > 0 || p_.track_vi_motion_map;
+    if (!need_pred || !vi_done_ || !fr_ok_) return;
     const double dt = cur_.t - fr_t_;
     if (dt <= 0 || dt > p_.vi_ba_max_dt) return;
     const std::vector<ImuSample> imu = vi_imu_to(cur_.t);
@@ -1672,7 +1704,7 @@ void System::vi_frame_predict()
 // keyframe state (a new VI keyframe resets it to its BA / propagated estimate)
 void System::vi_frame_update(bool from_kf, const KeyFrame *kf)
 {
-    if (!p_.track_vi_pred) return;
+    if (!p_.track_vi_pred && p_.track_vi_coast_s <= 0 && !p_.track_vi_motion_map) return;
     if (from_kf) {
         if (!vi_done_ || !kf || kf->bad || !kf->has_imu) return;
         const SE3 T_wb = kf->T_cw.inv() * cam_.T_bc.inv();
@@ -1737,6 +1769,7 @@ void System::finish()
 {
     dump_keyframes();
     dump_points();
+    if (p_.track_vi_coast_s > 0) out_->event("vi coast recovered %d lost frames\n", n_coast_rec_);
     if (p_.track_vi_prior_weak > 0) out_->event("vi prior used on %d weak pose solves\n", n_prior_used_);
     out_->event("finish: %zu keyframes, %zu points\n", map_.n_keyframes(), map_.points().size());
 }
