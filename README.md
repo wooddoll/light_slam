@@ -10,7 +10,7 @@ Lightweight hybrid visual-inertial SLAM for indoor robots that revisit the same 
 |---|---|
 | `slam/` | library: config, dataset loader (EuRoC / OpenLORIS / CID-SIMS in ASL layout), run outputs; monocular SLAM (GFTT/ORB features, KLT bridge, map, matcher, Ceres covisibility local BA with divergence guard, tracking / local mapping); IMU preintegration, visual-inertial alignment, IMU factors in the local BA (M3). File-by-file table: docs/handoff.md 5 |
 | `apps/run_seq.cpp` | deterministic offline runner (one sequence, one run directory); `apps/vi_init_eval.cpp` offline alignment evaluation |
-| `config/` | `m2_gftt.cfg` (M2 front end), `m3_euroc.cfg` (drone, development), `m3_robot.cfg` (ground robot, product default) |
+| `config/` | `m2_gftt.cfg` (M2 front end), `m3_euroc.cfg` (drone, development), `m3_robot.cfg` (ground robot), `m3p_euroc.cfg` / `m3p_robot.cfg` (M3 + tracking IMU aids; `m3p_robot.cfg` is the product default) |
 | `tests/` | unit checks (`ctest`) |
 | `tools/eval.py` | ATE / RPE 1·5·10 m / revisit / resets / coverage / timing per run directory |
 | `tools/summarize.py` | comparison tables vs a reference run (markdown) |
@@ -29,7 +29,7 @@ docker/run.sh "cmake -S . -B build -G Ninja && cmake --build build && ./build/te
 ```
 
 ```bash
-docker/run.sh scripts/run_set.sh my_run --seqs euroc -j 4 -- --config /light_slam/config/m3_euroc.cfg
+docker/run.sh scripts/run_set.sh my_run --seqs euroc -j 4 -- --config /light_slam/config/m3p_euroc.cfg
 ```
 
 ```bash

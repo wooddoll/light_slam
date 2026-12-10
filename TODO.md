@@ -138,7 +138,8 @@
        - [ ] 게이트 보강: 중력 신뢰가 낮은 check라도 스케일 급락(예: |log| > 0.7)은 리셋 근거로 (15절 `m5e` V1_02 사례). MH_05 저여기 오탐 여부를 `tools/vi_check_gt.py`로 먼저 확인
        - [ ] prior σ(`track.vi_prior_r`, `track.vi_prior_p`) 값 찾기: 하드웨어(IMU 노이즈, 카메라-IMU 동기, 프레임률)에 따라 달라지므로 제품 센서에서 정한다. 근거 후보: `tools/imu_noise_k.py`로 잰 프레임 간격 예측 오차 분포. 시범(대표 6개)에서 0.5°/2 cm는 ATE, 0.2°/1 cm는 리셋 쪽이 나았다
      - [x] 5d **`State::Lost` 0.5 s IMU coast-through + `track_motion_map` IMU 포즈 폴백** (2026-12-10, M6에서 앞당김, `reports/M3.md` 16.3절): `track.vi_coast_s`(기본 `0`, 테스트 `0.5`) + `track.vi_motion_map`(기본 `0`, 테스트 `1`) 구현(`slam/system.{h,cpp}`, `ctest` 3/3, V1_01 바이트 동일). A/B 결과: **붕괴 0**, EuRoC clean 11 리셋 12 → **9 (−25%)**(V1_03/V2_01 리셋 0, cov 0.87→0.92 / 0.92→0.97), V1_03+V2_03 섭동 ×20 리셋 110 → **88 (−20%, V2_03 100→79)**, 로봇 16 리셋 44→44(중립). 기본 off 옵션 유지
-       - [ ] `m5f`(`track.vi_prior_weak=50`, `track.vi_pred=2`) + `track.vi_coast_s=0.5` 결합 시드 1~4 섭동 100회 최종 판정 및 설정 반영 여부 결정 — 실행 중 (2026-12-10): `m5g`(결합), `m5h`(coast만, 전체 100회), 바이너리 g42, `reports/M3.md` 17절 예정
+       - [x] `m5f`(`track.vi_prior_weak=50`, `track.vi_pred=2`) + `track.vi_coast_s=0.5` 결합 시드 1~4 섭동 100회 최종 판정 및 설정 반영 (2026-12-10, `reports/M3.md` 17절): `m5g` 붕괴 0, 섭동 리셋 263 → 189, 깨끗한 EuRoC 리셋 12 → 7, 로봇 ATE 0.169 → 0.144 m. **채택 → `config/m3p_euroc.cfg`, `config/m3p_robot.cfg`(제품 기본)**
+       - [ ] V2_03 섭동 sdrift90 p50 2.1 → 6.7%(`m5g`): 실제 스케일 드리프트인지 구간 길이 효과(리셋 200 → 121)인지 같은 구간 길이로 잘라 분리 (17절)
 - [x] IMU preintegration 연결 (`vio_test` core), 공시 Local BA에 IMU 잔차·속도·공유 bias (2단계·4a)
   - 노이즈: datasheet 백색잡음만 키우지 말고 bias 불확실도(초기 σ, random walk 확대)를 `results/M3/imu_check.md` 일관성 배율로 정한다. 자이로 bias 초기 추정(시각 KF 회전 대비 최소제곱, VINS식)은 2단계 초기화 맨 앞에 둔다
 - [ ] 2단계 초기화: 시각 초기 지도 → 중력/스케일/bias 정렬 (전환 조건: dev_plan 2.5절)

@@ -17,21 +17,20 @@
 | M0 하네스 | 완료 | 결정적 실행기, 평가기(`tools/eval.py`), 기준선(vio_test E8, ORB-SLAM3). `reports/M0.md` |
 | M1 순수 시각 ORB-SLAM | 완화 조건으로 종료 | Ceres covisibility local BA, 스케일 수축 대책. `reports/M1.md` |
 | M2 KLT 브리지 | 종료 (사용자 승인 2026-12-08) | GFTT + upright BRIEF(KF) + KLT(사이 프레임). 최종 구성 `config/m2_gftt.cfg`. `reports/M2.md` |
-| M3 IMU 통합 | **진행 중 (경계 조정 2026-12-10)** | 정렬·건강 게이트·IMU BA·재정렬·정지 시작·약한 프레임 prior(`m5f`) + M6에서 앞당긴 0.5 s IMU coast-through(EuRoC 리셋 −25%, 섭동 −20%, 붕괴 0). `reports/M3.md` 10~16절 |
-| M4 MIH 루프 클로저 | **조기 착수 예정** | M3 완료 대기 없이 다음 최우선으로 진행(`dev_plan.md` 3절, `considerations.md`) |
+| M3 IMU 통합 | **진행 중 (경계 조정 2026-12-10)** | 정렬·건강 게이트·IMU BA·재정렬·정지 시작 + 약한 프레임 prior와 0.5 s IMU coast-through 결합(`m5g`: 붕괴 0, 섭동 리셋 263 → 189, 로봇 ATE 0.169 → 0.144 m) **채택 → `config/m3p_*.cfg`**. `reports/M3.md` 10~17절 |
+| M4 MIH 루프 클로저 | **착수 (시작 게이트 진행 중)** | M3 완료 대기 없이 다음 최우선으로 진행(`dev_plan.md` 3절, `considerations.md`) |
 | M5~M7 | 시작 전 | TODO.md 각 절 |
 
 - **지금 하던 일:** M3 5단계(추적에 IMU 넣기) + 리셋 원인 분해 기반 보강.
   - 5a(`track.vi_bg`): 중립, 설정에 넣지 않음(`reports/M3.md` 11절).
-  - 5b(`track.vi_pred` IMU 포즈 예측 + `track.vi_prior_*` pose-only prior): 처음 형태는 **기각**(prior가 건강 게이트의 독립성을 없애 섭동 붕괴, 12절). 재설계(약한 프레임에서만 prior, 예측은 prior에만: `track.vi_pred=2 track.vi_prior_r=0.5 track.vi_prior_p=0.02 track.vi_prior_weak=50`)는 붕괴 0, 섭동 리셋 −8%, 로봇 ATE −12%로 **채택 후보**, 설정 반영은 사용자 확인 대기(15절).
+  - 5b(`track.vi_pred` IMU 포즈 예측 + `track.vi_prior_*` pose-only prior): 처음 형태는 **기각**(prior가 건강 게이트의 독립성을 없애 섭동 붕괴, 12절). 재설계(약한 프레임에서만 prior, 예측은 prior에만: `track.vi_pred=2 track.vi_prior_r=0.5 track.vi_prior_p=0.02 track.vi_prior_weak=50`)는 붕괴 0, 섭동 리셋 −8%, 로봇 ATE −12%(15절). coast와 결합해 **채택**(17절).
   - 5c(`vi.realign_keep_g` 재정렬 시 중력 유지): 보류(13절). `vi.realign_grav` 2°: 기각, MH_02 재정렬 항목 종결(14절).
   - 어안(KB4) KLT 재왜곡(`klt.pred_distort`, 기본 `0`, `slam/camera.{h,cpp}`, `slam/system.{h,cpp}`, `tests/test_m0.cpp`): OpenLORIS 14 + CID 2 A/B에서 KLT 추적 중립(ATE4 0.177→0.201, 리셋 44→44) → 기본 off 옵션으로 유지(16절).
   - 5d(`track.vi_coast_s` 0.5 s IMU coast-through + `track.vi_motion_map` IMU 포즈 폴백, 기본 `0`, `slam/system.{h,cpp}`): 리셋 원인 분해(~50% `quick_fail_pre_vi` 연쇄, ~45% `State::Lost` 미복구) 기반으로 M6에서 앞당겨 구현 완료. A/B 결과 **붕괴 0**, EuRoC clean 11 리셋 12 → **9 (−25%)**, V1_03+V2_03 섭동 ×20 리셋 110 → **88 (−20%)**, 로봇 16 리셋 44 → 44(16.3절).
-  - **진행 중 (2026-12-10 오후, 이 머신에서 실행):**
-    - `m5g`(= `m5f` + `track.vi_coast_s=0.5 track.vi_motion_map=1`), `m5h`(coast만) 판정 세트 3종(섭동 100 → 깨끗한 EuRoC → 로봇). 바이너리 `build_snap/run_seq_g42`(= `b559ca7`). 끝나면 `reports/M3.md` 17절에 쓰고 설정 반영을 정한다. 다른 머신에서 이어받으면 `reports/M3.md` 부록 A.3 명령으로 같은 인자를 다시 돌린다.
-    - M4 시작 게이트: `diag.map_dump=1`로 `rv_e`(EuRoC 11), `rv_r`(로봇 16)을 만든 뒤 `tools/revisit_recall.py`로 재현율 판정(`reports/M4.md` 2절).
-  - **다음 최우선:** (1) `m5f` + `track.vi_coast_s=0.5` 결합 시드 1~4 섭동 100회 판정 및 설정 반영, (2) **M4(MIH 루프 클로저 + 4-DoF Pose Graph + 재위치)** 조기 착수. 그 외 후속은 관성 정렬 bias MAP, CID `office_3` 고정 KF 스케일 구속 점검.
-- **제품 기본 설정:** `config/m3_robot.cfg`(지상 로봇). 개발·회귀용은 `config/m3_euroc.cfg`(드론). 두 설정은 알고리즘 키가 같고 플랫폼 키(정지 시작, ZUPT)만 다르다. 플랫폼마다 움직임이 달라 파라미터를 공유하지 않는다는 것이 사용자 방침이다.
+  - 5b 재설계 + 5d 결합 판정(`m5g`, 17절, 2026-12-10): 붕괴 0, 섭동 리셋 263 → 189(−28%), 깨끗한 EuRoC 리셋 12 → 7(ATE 0.127 → 0.125 m), 로봇 ATE 0.169 → 0.144 m(리셋 44 → 44). coast 단독(`m5h`)은 섭동 218, 로봇 무변화. **채택: `config/m3p_euroc.cfg`, `config/m3p_robot.cfg`**(= `m3_*.cfg` + 6개 키). 이후 판정 기준선은 `m5g`/`m5g.p`.
+  - **진행 중:** M4 시작 게이트. `diag.map_dump=1`로 `rv_e`(EuRoC 11, `m3_euroc.cfg`), `rv_r`(로봇 16, `m3_robot.cfg`)를 만든 뒤 `tools/revisit_recall.py`로 재현율 판정(`reports/M4.md` 2절). 이 덤프는 `m3p` 이전 설정으로 만든 것이다(특징·지도 구조는 같아 재현율 판정에는 영향이 작다).
+  - **다음:** M4 MIH 색인과 재위치(`reports/M4.md` 1절 순서). 그 외 M3 후속은 prior σ·문턱 하드웨어별 결정, 게이트 보강, 관성 정렬 bias MAP, CID `office_3` 고정 KF 스케일 구속 점검.
+- **제품 기본 설정:** `config/m3p_robot.cfg`(지상 로봇, 2026-12-10부터; `m3_robot.cfg` + 추적 IMU 보조 6개 키). 개발·회귀용은 `config/m3p_euroc.cfg`(드론). `m3_*.cfg`는 `m3e`/`m3r` 재현용으로 남긴다. 두 설정은 알고리즘 키가 같고 플랫폼 키(정지 시작, ZUPT)만 다르다. 플랫폼마다 움직임이 달라 파라미터를 공유하지 않는다는 것이 사용자 방침이다.
 
 ## 3. 규칙 (사용자 합의, 바꾸지 않는다)
 
@@ -104,7 +103,7 @@
 | `tools/cidsims_to_asl.py` | CID-SIMS zip → ASL 변환 |
 | `tools/scale_track.py`, `depth_check.py`, `feat_overlap.py`, `desc_match.py`, `seq_stats.py`, `still_sharpness.py` | 진단·오프라인 분석(M1~M2) |
 | `tests/test_m0`, `test_m1`, `test_m3` | 단위 테스트(`ctest`). `test_m3`는 사전적분, 정렬, `ImuCost`·`PosePriorCost` 야코비안(수치 미분 대조), EuRoC 실데이터 일관성(`LS_DATA` 필요) |
-| `config/` | `m2_gftt.cfg`(M2 최종), `m3_euroc.cfg`, `m3_robot.cfg`, `seg_init.txt` |
+| `config/` | `m2_gftt.cfg`(M2 최종), `m3_euroc.cfg`, `m3_robot.cfg`, `m3p_euroc.cfg`, `m3p_robot.cfg`(현재 기본, M3 17절), `seg_init.txt` |
 | `results/M<n>/` | 커밋되는 평가 표·CSV. `results/runs/`의 원시 실행은 커밋하지 않는다 |
 
 ### 5.3 `System` 처리 흐름 (`slam/system.cpp`)
@@ -170,9 +169,9 @@ python3 tools/eval.py --root results/runs --names '^(m3e|NAME)$' --csv out.csv
 
 | 세트 | 명령 | 기준 실행 |
 |---|---|---|
-| 깨끗한 EuRoC 11 | `run_set.sh NAME --seqs euroc -j 4 -- --config .../m3_euroc.cfg ...` | `m3e` |
-| 로봇 16 | `--seqs openloris`와 `--seqs cid`를 `m3_robot.cfg`로 | `m3r` |
-| 섭동 100 | `LS_PERTURB_SEEDS='1 2 3 4' run_set.sh NAME --perturb --seqs "V1_02_medium V1_03_difficult V2_03_difficult MH_03_medium MH_05_difficult" -j 4 -- --config .../m3_euroc.cfg ...` | `m3e.p` (리셋 263, 리셋 난 실행 73, 붕괴 0) |
+| 깨끗한 EuRoC 11 | `run_set.sh NAME --seqs euroc -j 4 -- --config .../m3p_euroc.cfg ...` | `m5g` (이전 `m3e`) |
+| 로봇 16 | `--seqs openloris`와 `--seqs cid`를 `m3p_robot.cfg`로 | `m5g` (이전 `m3r`) |
+| 섭동 100 | `LS_PERTURB_SEEDS='1 2 3 4' run_set.sh NAME --perturb --seqs "V1_02_medium V1_03_difficult V2_03_difficult MH_03_medium MH_05_difficult" -j 4 -- --config .../m3p_euroc.cfg ...` | `m5g.p` (리셋 189, 리셋 난 실행 70, 붕괴 0; 이전 `m3e.p` 263/73/0) |
 
 섭동 요약:
 
