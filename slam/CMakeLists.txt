@@ -7,6 +7,7 @@ add_library(light_slam
   orb_features.cpp
   map.cpp
   matcher.cpp
+  mih.cpp
   optimizer.cpp
   output.cpp
   system.cpp

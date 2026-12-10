@@ -137,7 +137,7 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
         };
         for (KeyFrame *kj : free_kfs) {
             auto pi = pred.find(kj);
-            if (!kj->has_imu || pi == pred.end()) continue;
+            if (!kj->has_imu || kj->imu_break || pi == pred.end()) continue;
             KeyFrame *ki = pi->second;
             if (!ki->has_imu || kj->t - ki->t > imu->max_dt) continue;
             ImuPreint pre;

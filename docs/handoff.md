@@ -18,7 +18,7 @@
 | M1 순수 시각 ORB-SLAM | 완화 조건으로 종료 | Ceres covisibility local BA, 스케일 수축 대책. `reports/M1.md` |
 | M2 KLT 브리지 | 종료 (사용자 승인 2026-12-08) | GFTT + upright BRIEF(KF) + KLT(사이 프레임). 최종 구성 `config/m2_gftt.cfg`. `reports/M2.md` |
 | M3 IMU 통합 | **진행 중 (경계 조정 2026-12-10)** | 정렬·건강 게이트·IMU BA·재정렬·정지 시작 + 약한 프레임 prior와 0.5 s IMU coast-through 결합(`m5g`: 붕괴 0, 섭동 리셋 263 → 189, 로봇 ATE 0.169 → 0.144 m) **채택 → `config/m3p_*.cfg`**. `reports/M3.md` 10~17절 |
-| M4 MIH 루프 클로저 | **착수 (시작 게이트 통과, 재위치 설계안)** | M3 완료 대기 없이 다음 최우선으로 진행(`dev_plan.md` 3절, `considerations.md`) |
+| M4 MIH 루프 클로저 | **진행 중 (시작 게이트 통과 + 직전 지도 재위치 채택)** | `slam/mih.{h,cpp}`, `reloc.prev=1` (`m4r1`: 붕괴 0, 섭동 리셋 189 → 149, 로봇 ATE 0.144 → 0.142 m) **채택 → `config/m4_*.cfg`**. `reports/M4.md` 2~3절 |
 | M5~M7 | 시작 전 | TODO.md 각 절 |
 
 - **지금 하던 일:** M3 5단계(추적에 IMU 넣기) + 리셋 원인 분해 기반 보강.
@@ -29,7 +29,8 @@
   - 5d(`track.vi_coast_s` 0.5 s IMU coast-through + `track.vi_motion_map` IMU 포즈 폴백, 기본 `0`, `slam/system.{h,cpp}`): 리셋 원인 분해(~50% `quick_fail_pre_vi` 연쇄, ~45% `State::Lost` 미복구) 기반으로 M6에서 앞당겨 구현 완료. A/B 결과 **붕괴 0**, EuRoC clean 11 리셋 12 → **9 (−25%)**, V1_03+V2_03 섭동 ×20 리셋 110 → **88 (−20%)**, 로봇 16 리셋 44 → 44(16.3절).
   - 5b 재설계 + 5d 결합 판정(`m5g`, 17절, 2026-12-10): 붕괴 0, 섭동 리셋 263 → 189(−28%), 깨끗한 EuRoC 리셋 12 → 7(ATE 0.127 → 0.125 m), 로봇 ATE 0.169 → 0.144 m(리셋 44 → 44). coast 단독(`m5h`)은 섭동 218, 로봇 무변화. **채택: `config/m3p_euroc.cfg`, `config/m3p_robot.cfg`**(= `m3_*.cfg` + 6개 키). 이후 판정 기준선은 `m5g`/`m5g.p`.
   - M4 시작 게이트 **통과** (2026-12-10, `reports/M4.md` 2절): 이전 지도 재위치 2 s 창 성공률 EuRoC 86%, 로봇 79%. EPnP 거울 해 → C++ PnP에 깊이 부호 검사 필수.
-  - **다음:** M4 리셋 시 직전 지도로 재위치(`reports/M4.md` 3절 설계안, 미착수). 그다음 MIH 루프 후보·2차 검증·4-DoF pose graph. M3 후속은 prior σ·문턱 하드웨어별 결정, V2_03 섭동 sdrift 분리, 게이트 보강, 관성 정렬 bias MAP, CID `office_3` 고정 KF 스케일 구속 점검.
+  - M4 1단계 직전 지도 재위치 **채택** (2026-12-10, `reports/M4.md` 3절): `slam/mih.{h,cpp}` + `reloc.prev=1` (`m4r1`: 섭동 100 붕괴 0, 리셋 189 → 149(V2_03 121 → 81), 로봇 16 리셋 44 → 41 / ATE 0.144 → 0.142 m). `config/m4_euroc.cfg`, `config/m4_robot.cfg` 추가. 이후 판정 기준선은 `m4r1`/`m4r1.p`.
+  - **다음:** M4 루프 후보 검색(현재 지도 증분 MIH) + 중력 정렬 2-point 4-DoF PnP + 경쟁 가설 검사 + 4-DoF Pose Graph + `map → odom` 분리 출력 + GT 오수락 검사. M3 후속은 prior σ·문턱 하드웨어별 결정, V2_03 섭동 sdrift 분리, 게이트 보강, 관성 정렬 bias MAP, CID `office_3` 고정 KF 스케일 구속 점검.
 - **제품 기본 설정:** `config/m3p_robot.cfg`(지상 로봇, 2026-12-10부터; `m3_robot.cfg` + 추적 IMU 보조 6개 키). 개발·회귀용은 `config/m3p_euroc.cfg`(드론). `m3_*.cfg`는 `m3e`/`m3r` 재현용으로 남긴다. 두 설정은 알고리즘 키가 같고 플랫폼 키(정지 시작, ZUPT)만 다르다. 플랫폼마다 움직임이 달라 파라미터를 공유하지 않는다는 것이 사용자 방침이다.
 
 ## 3. 규칙 (사용자 합의, 바꾸지 않는다)

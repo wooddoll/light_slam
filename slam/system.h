@@ -22,6 +22,7 @@
 #include "frame.h"
 #include "map.h"
 #include "matcher.h"
+#include "mih.h"
 #include "optimizer.h"
 #include "output.h"
 #include "vi_init.h"
@@ -134,6 +135,18 @@ struct SystemParams {
     double vi_gate_jump = 0.3, vi_gate_grav = 10.0;
     bool diag_points = false;  // points.csv: new points and final observations (GT depth check)
     bool diag_map_dump = false;  // map_dump.csv for the M4 revisit recall gate
+    // M4: relocalize into a frozen previous map after a reset (reports/M4.md 3)
+    // 0: off, 1: during NotInit, 2: also on keyframe frames of a young unaligned map (!vi_done_)
+    int reloc_prev = 0;
+    bool reloc_lost = false;  // M4: MIH + PnP relocalization against the current map during State::Lost
+    int reloc_prev_min_kfs = 10;
+    int reloc_prev_min_inl = 20;
+    int reloc_prev_consist = 2;
+    double reloc_prev_pos = 0.15;
+    double reloc_prev_deg = 2.0;
+    double reloc_prev_max_dt = 0.35;
+    int reloc_mih_stop = 128;
+    int reloc_mih_votes = 10;
 
     static void declare(Config *c);
     static SystemParams from(const Config &c);
@@ -172,8 +185,15 @@ private:
     void cull_keyframes(KeyFrame *kf);
     void reset(const std::string &reason);
     void dump_keyframes();
+    void dump_keyframes(const Map &m);
     void dump_points();  // diag_points: final observations of the current map's points
+    void dump_points(const Map &m, int map_id);
     void dump_map();     // diag_map_dump: keyframes, keypoints, points with descriptors
+    void dump_map(const Map &m, int map_id);
+    bool try_reloc_prev(bool from_uninit_map);
+    bool try_reloc_lost();
+    void finish_reloc_prev(const std::vector<cv::Mat> &pyr, const cv::Mat &img, SE3 *T_wb);
+    void discard_prev_map();
     bool map_dump_head_ = false;
 
     SystemParams p_;
@@ -216,6 +236,7 @@ private:
     std::deque<ImuSample> vi_imu_;
     bool vi_done_ = false;
     double vi_next_check_ = 0;
+    double vi_check_after_t_ = 0;  // vi check ignores keyframes before a relocalization discontinuity
     double vi_prev_check_ = 0;     // last trusted check scale of this map (0: none)
     double zupt_since_ = -1;  // start of the current small-flow run (-1: moving)
     bool zupt_still_ = false;
@@ -261,6 +282,28 @@ private:
     std::vector<KeyFrame *> local_kfs_;
     std::vector<MapPoint *> local_mps_;
     std::deque<MapPoint *> recent_mps_;
+    // M4: frozen previous map + MIH index for relocalization after reset
+    Map prev_map_;
+    MihIndex prev_mih_;
+    bool prev_vi_done_ = false;
+    int prev_map_no_ = -1;
+    Vec3 prev_ba_ = Vec3::Zero(), prev_bg_ = Vec3::Zero();
+    bool prev_has_bias_ = false;
+    int prev_reloc_streak_ = 0;
+    double prev_reloc_t_ = -1;
+    SE3 prev_reloc_T_cw_;
+    bool reloc_init_vi_ = false;
+    Vec3 reloc_init_v_ = Vec3::Zero();
+    int n_prev_reloc_ = 0;
+    int n_prev_reloc_tries_ = 0;
+    // M4: in-map MIH relocalization during State::Lost (reloc.lost)
+    MihIndex lost_mih_;
+    int lost_reloc_streak_ = 0;
+    double lost_reloc_t_ = -1;
+    SE3 lost_reloc_T_cw_;
+    bool lost_reloc_hit_ = false;
+    Vec3 lost_reloc_v_ = Vec3::Zero();
+    int n_lost_reloc_ = 0;
 };
 
 }  // namespace ls

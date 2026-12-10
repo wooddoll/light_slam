@@ -187,9 +187,9 @@
 
 - *(2026-12-10 계획 수정: M3 완료 조건 대기 없이 조기 착수. 재방문 드리프트 보정 및 리셋 시 MIH 재위치로 `quick_fail` 연쇄 차단)*
 - [x] **시작 게이트:** 재방문 매칭 재현율을 실제 지도로 확인 (2026-12-10, `reports/M4.md` 2절, **통과**): `diag.map_dump`, `tools/revisit_recall.py`. 0–60° 시도의 2 s 창 성공률 이전 지도 EuRoC 86%, 로봇 79%, 같은 지도 91%, 74%. 60° 이상은 ≈0. EPnP 거울 해 발견(깊이 부호 검사 필수), 근접 오차(0.3~1 m) 다수는 지도 국소 오차
-- [ ] 리셋 시 직전 지도로 재위치 (`reports/M4.md` 3절 설계안): 직전 지도 1개 동결 + MIH 색인 + 2회 연속 일치 수락 → 새 지도 버리고 복귀. 섭동 100 리셋·붕괴로 판정, 기준선 `m5g`
+- [x] 리셋 시 직전 지도로 재위치 (`reports/M4.md` 3절, **채택 → `config/m4_*.cfg`**, 2026-12-10): `slam/mih.{h,cpp}`(16-bit × 16조각, 다중 descriptor, stop-bucket, 깊이 부호 검사 PnP) + `reloc.prev=1` + `KeyFrame::imu_break`/`vi_check_after_t_`. 섭동 100 붕괴 0, 리셋 189 → 149(−21%, V2_03 121 → 81), 로봇 16 리셋 44 → 41 / ATE 0.144 → 0.142 m(`cid_apartment1_3` 0.299 → 0.266 m). `reloc.prev=2`·`reloc.lost=1`(4-DoF PG 전)은 기각
 - [ ] 재방문 약한 곳 원인: V1_03(흐림) 같은 지도 2 s 창 74%, home1-1 38%, home1-4 59% (`results/M4/csv/rv_*_pairs.csv`)
-- [ ] MIH 통합 (16-bit × 16조각, stop-bucket), 다중 descriptor 색인
+- [x] MIH 통합 (16-bit × 16조각, stop-bucket), 다중 descriptor 색인 (`slam/mih.{h,cpp}`, `tests/test_m4.cpp`; 리셋 직전 지도 재위치에 연결 완료, 루프 후보 증분 색인은 다음 단계)
 - [ ] 2차 검증: 2-point 4-DoF PnP + 2회 연속 일치 + yaw 일관성 게이트 2°
   - [ ] 경쟁 가설 검사 (`vio_test` E7, considerations 1-2): 최적 모델의 외곽점에서 2등 모델을 따로 찾아 지지 수 × 2 ≤ 최적 지지 수일 때만 수락. 반복 구조 오수락 5/50 → 0
 - [ ] 루프 접합부 MapPoint fuse + 접합부 KF만의 소규모 BA 1회 (considerations 2.3-1): 4-DoF pose graph 뒤 중복 점과 접합부 단차 제거. 전역 BA 대신
