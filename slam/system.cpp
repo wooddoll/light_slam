@@ -102,8 +102,9 @@ void SystemParams::declare(Config *c)
     c->declare("vi.gate_jump", "0.3", "vi.gate: |log| of the scale ratio between consecutive checks");
     c->declare("vi.gate_grav", "10", "vi.gate: checks whose gravity is off by more than this (deg) are not trusted (low excitation, b_a trade)");
     c->declare("vi.check_ba", "1", "vi.check_s: estimate the accelerometer bias");
-    c->declare("track.vi_pred", "0", "after vi.init: frame pose predicted by IMU preintegration from the last frame's IMU state (KLT start, motion model); 1 = on");
+    c->declare("track.vi_pred", "0", "after vi.init: frame pose predicted by IMU preintegration from the last frame's IMU state; 1 = it replaces the motion model (KLT start), 2 = only for the track.vi_prior_* prior (motion model unchanged)");
     c->declare("track.vi_prior_r", "0", "track.vi_pred: the prediction as a pose-only prior, rotation sigma (deg; 0 = no prior)");
+    c->declare("track.vi_prior_weak", "0", "track.vi_prior_r > 0: 0 = prior on every pose-only solve; N > 0 = only when the solve without it keeps fewer than N inliers (weak frames; the prior-free poses keep the vi.check gate independent)");
     c->declare("track.vi_prior_p", "0.02", "track.vi_pred prior: camera-centre sigma (m)");
     c->declare("track.vi_bg", "0", "gyro prediction uses the IMU BA / alignment gyro bias of the newest keyframe (needs vi.init; 1 = on)");
     c->declare("track.gyro_bias_ema", "0", "online gyro bias from tracked rotations: EMA weight per tracked frame (0 = off, bias 0); kept across resets");
@@ -207,9 +208,11 @@ SystemParams SystemParams::from(const Config &c)
     p.init_multi_keep = c.integer("init.multi_keep") != 0;
     p.gyro_bias_ema = c.num("track.gyro_bias_ema");
     p.track_vi_bg = c.integer("track.vi_bg") != 0;
-    p.track_vi_pred = c.integer("track.vi_pred") != 0;
+    p.track_vi_pred_mode = c.integer("track.vi_pred");
+    p.track_vi_pred = p.track_vi_pred_mode != 0;
     p.track_vi_prior_r = c.num("track.vi_prior_r");
     p.track_vi_prior_p = c.num("track.vi_prior_p");
+    p.track_vi_prior_weak = c.integer("track.vi_prior_weak");
     p.vi_init = c.integer("vi.init") != 0;
     p.vi_init_s = c.num("vi.init_s");
     p.vi_min_kfs = c.integer("vi.min_kfs");
@@ -875,7 +878,7 @@ void System::initialize()
 
 SE3 System::predict() const
 {
-    if (pred_ok_) return pred_prior_.T_cw;  // track.vi_pred
+    if (pred_ok_ && p_.track_vi_pred_mode == 1) return pred_prior_.T_cw;  // track.vi_pred 1: the IMU prediction is the motion model
     SE3 v = vel_;
     if (p_.vel_dt && vel_dt_ > 0) {
         const double k = (cur_.t - last_.t) / vel_dt_;
@@ -890,7 +893,7 @@ SE3 System::predict() const
 int System::klt_track(const std::vector<cv::Mat> &pyr)
 {
     const auto t0 = std::chrono::steady_clock::now();
-    const SE3 Tp = have_vel_ || pred_ok_ ? predict() : last_.T_cw;
+    const SE3 Tp = have_vel_ || (pred_ok_ && p_.track_vi_pred_mode == 1) ? predict() : last_.T_cw;
     std::vector<cv::Point2f> p1 = klt_pts_;
     int flags = 0;
     if (p_.klt_predict && have_vel_) {
@@ -985,7 +988,7 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
     int n_mp = 0;
     for (size_t i = 0; i < mps.size(); i++) cur_.mps[i] = mps[i], n_mp += mps[i] != nullptr;
     cur_.T_cw = Tp;
-    const int inl = n_mp >= 10 ? optimize_pose(cur_, cam_, pyr_, 5.991, vi_prior()) : 0;
+    const int inl = n_mp >= 10 ? opt_pose() : 0;
     n_inliers_ = inl;
     out_->value("klt_ms", ms_since(t0));
     out_->value("n_klt", (double)n_mp);
@@ -1006,7 +1009,7 @@ bool System::track_seeded(const std::vector<MapPoint *> &seeds)
     out_->value("n_seed", (double)seeds.size());
     out_->value("n_seed_m", n);
     if (n < 20) return false;
-    const int inl = optimize_pose(cur_, cam_, pyr_, 5.991, vi_prior());
+    const int inl = opt_pose();
     for (size_t i = 0; i < cur_.mps.size(); i++)
         if (cur_.outlier[i]) cur_.mps[i] = nullptr, cur_.outlier[i] = false;
     return inl >= 10 && track_local_map();
@@ -1057,7 +1060,7 @@ bool System::track_motion()
         n = matcher_.search_by_projection(cur_, last_, 2 * p_.th_motion);
     }
     if (n < 20) return false;
-    const int inl = optimize_pose(cur_, cam_, pyr_, 5.991, vi_prior());
+    const int inl = opt_pose();
     for (size_t i = 0; i < cur_.mps.size(); i++)
         if (cur_.outlier[i]) cur_.mps[i] = nullptr, cur_.outlier[i] = false;
     return inl >= 10;
@@ -1086,7 +1089,7 @@ bool System::track_projection(const SE3 &T, std::vector<MapPoint *> pts, std::in
         if (n >= 20) break;
     }
     if (n < 20) return false;
-    const int inl = optimize_pose(cur_, cam_, pyr_, 5.991, vi_prior());
+    const int inl = opt_pose();
     for (size_t i = 0; i < cur_.mps.size(); i++)
         if (cur_.outlier[i]) cur_.mps[i] = nullptr, cur_.outlier[i] = false;
     return inl >= 10;
@@ -1103,7 +1106,7 @@ bool System::track_reference()
     cur_.reset_matches();
     const int n = matcher_.search_keyframe(cur_, *ref_kf_);
     if (n < 15) return false;
-    const int inl = optimize_pose(cur_, cam_, pyr_, 5.991, vi_prior());
+    const int inl = opt_pose();
     for (size_t i = 0; i < cur_.mps.size(); i++)
         if (cur_.outlier[i]) cur_.mps[i] = nullptr, cur_.outlier[i] = false;
     return inl >= 10;
@@ -1207,7 +1210,7 @@ bool System::track_local_map()
 {
     update_local_map();
     search_local_points();
-    optimize_pose(cur_, cam_, pyr_, 5.991, vi_prior());
+    opt_pose();
     n_inliers_ = 0;
     for (size_t i = 0; i < cur_.mps.size(); i++) {
         MapPoint *p = cur_.mps[i];
@@ -1633,6 +1636,20 @@ std::vector<ImuSample> System::vi_imu_to(double t) const
     return v;
 }
 
+// pose-only solve of the current frame; with track.vi_prior_weak the IMU prior is added only
+// when the visual solve alone is weak (M3 5b redesign, reports/M3.md 15)
+int System::opt_pose()
+{
+    const PosePrior *pr = vi_prior();
+    if (!pr || p_.track_vi_prior_weak <= 0) return optimize_pose(cur_, cam_, pyr_, 5.991, pr);
+    const SE3 T0 = cur_.T_cw;
+    const int inl = optimize_pose(cur_, cam_, pyr_);
+    if (inl >= p_.track_vi_prior_weak) return inl;
+    cur_.T_cw = T0;
+    n_prior_used_++;
+    return optimize_pose(cur_, cam_, pyr_, 5.991, pr);
+}
+
 // track.vi_pred (M3 5b): body pose at the current frame from the last frame's IMU state,
 // R_j = R_i dR, p_j = p_i + v_i dt + G dt^2 / 2 + R_i dp (G = (0, 0, -9.81), aligned metric world)
 void System::vi_frame_predict()
@@ -1720,6 +1737,7 @@ void System::finish()
 {
     dump_keyframes();
     dump_points();
+    if (p_.track_vi_prior_weak > 0) out_->event("vi prior used on %d weak pose solves\n", n_prior_used_);
     out_->event("finish: %zu keyframes, %zu points\n", map_.n_keyframes(), map_.points().size());
 }
 

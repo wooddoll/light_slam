@@ -65,8 +65,10 @@ struct SystemParams {
     double gyro_bias_ema = 0;     // online gyro bias EMA weight (0: bias 0)
     bool track_vi_bg = false;     // gyro prediction bias from the VI keyframe state (M3 5a)
     bool track_vi_pred = false;   // frame pose predicted by IMU preintegration from the VI state (M3 5b)
+    int track_vi_pred_mode = 0;   // 1: prediction is the motion model, 2: prior only
     double track_vi_prior_r = 0;  // ... and kept as a pose-only prior: rotation sigma (deg), 0 = no prior
     double track_vi_prior_p = 0;  // camera-centre sigma (m)
+    int track_vi_prior_weak = 0;  // prior only when the prior-free solve keeps fewer inliers (0: always)
     bool klt_gain = false;        // KLT exposure gain compensation
     double klt_gain_max = 0;      // skip the gain when |g - 1| is above this (0 = no limit)
     int img_eq = 0;               // brightness normalization: 0 none, 1 equalizeHist, 2 lagged LUT
@@ -194,6 +196,8 @@ private:
     // M3 5b: IMU state of the last tracked frame (pose, velocity, biases), set from each new VI
     // keyframe and carried frame to frame by the IMU; the predicted pose of the current frame
     void vi_frame_predict();
+    int opt_pose();
+    int n_prior_used_ = 0;
     void vi_frame_update(bool from_kf, const KeyFrame *kf);
     const PosePrior *vi_prior() const { return pred_ok_ && p_.track_vi_prior_r > 0 ? &pred_prior_ : nullptr; }
     bool fr_ok_ = false, pred_ok_ = false;
