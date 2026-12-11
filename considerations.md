@@ -1,53 +1,53 @@
 # 개발 고려사항 (`considerations.md`)
 
-초기화 및 갱신: 2026-12-10 (기준 커밋: `b50610b` + 로컬 실험 브랜치 작업)
+초기화 및 갱신: 2026-12-11 (기준 커밋: `448df1e`)
 
-> 기존 `09d6d53` 항목(5a `track.vi_bg`, 5b `m5f` 채택 후보, MH_02 재정렬 종결, `m3_euroc.cfg` 종합표 등)은 `b50610b`까지 `TODO.md`·`reports/M3.md`에 반영되었으므로 초기화하고, 2026-12-10 리셋 원인 분해·격차 분석·계획 수정 사항을 정리한다. 개발/구현 측에서는 읽기 전용으로 참조한다(`dev_plan.md` 4절).
-
----
-
-## 1. M3 현황 평가 및 리셋 원인 분해 (`b50610b`)
-
-- **성과:** 침묵 붕괴 **0회** 유지, 5b 재설계(`m5f`: `track.vi_prior_weak=50` + `track.vi_pred=2`)로 섭동 리셋 263 → 242, 로봇 ATE 0.169 → 0.149 m 달성.
-- **리셋 원인 분해 (`diag_m3e`, `diag_m3r`, `diag_m3e.p`, `diag_m5f.p`):**
-  - 깨끗한 EuRoC 11 (`diag_m3e`, 12회): `quick_fail_pre_vi` 연쇄 7회(58.3%), `post_vi:klt_fail` 5회(41.7%, V2_03 10 Hz 프레임 드롭 구간 3회).
-  - CID `apartment1_3` (`diag_m3r`, 37회): `quick_fail_pre_vi` 연쇄 21회(56.8%), `post_vi:klt_fail` 11회(29.7%), `kf_reacq_fail` 2회, `vi_gate` 1회, `pre_vi` 2회.
-  - V1_03 + V2_03 섭동 ×20 (`diag_m3e.p` 110회 → `diag_m5f.p` 90회): `quick_fail_pre_vi` 연쇄 ~48%, `post_vi:klt_fail`(+drop) ~48%, `vi_gate` 0회.
-- **핵심 진단:**
-  1. 전체 리셋의 약 절반은 **1차 추적 실패 → 즉시 리셋 → 얇은 초기 지도(`n_kf <= 5`)에서 재실패하는 `quick_fail` 연쇄**다.
-  2. 나머지 절반은 **KLT 실패 / 프레임 드롭 / 급회전으로 `State::Lost`에 진입한 뒤, IMU 예측을 전혀 쓰지 않고 순수 시각 `track_reference()`만 20프레임 반복하다 리셋**되는 구조 때문이다.
-  3. E8 VIO / ORB-SLAM3 / VINS 대비 격차의 주요 원인은 (1) `State::Lost` IMU 복구 부재, (2) MIH 루프 클로저·재위치 부재(재방문/장기 드리프트 및 리셋 시 지도 폐기), (3) `quick_fail` 연쇄, (4) 관성 정렬·BA의 bias MAP 및 고정 KF 스케일 구속 문제다.
+> 기존 `b559ca7` 항목(`m5g` 결합 채택 `config/m3p_*.cfg`, M4 시작 게이트, MIH 직전 지도 재위치 `reloc.prev=1`, 증분 MIH 루프 클로저 + 2-pt 4-DoF PnP + 경쟁 가설 + 4-DoF Pose Graph `loop.enable=1`)은 `448df1e`까지 `TODO.md`·`reports/M3.md`·`reports/M4.md`에 모두 반영되었으므로 초기화하고, `448df1e` 리뷰 기준 M4 종료 전 확인·보완 사항과 권장 다음 순서만 정리한다. 개발/구현 측에서는 읽기 전용으로 참조한다(`dev_plan.md` 4절).
 
 ---
 
-## 2. 계획 수정 (마일스톤 경계 조정, 2026-12-10)
+## 1. M4 중간 리뷰 (`448df1e`)
 
-`dev_plan.md` 전체를 다시 쓰지 않고 **M3 / M4 / M6 경계만 현실화**한다.
-
-1. **0.5 s IMU coast-through를 M6 → M3로 앞당김:**
-   - 기존 M3 완료 조건("섭동 리셋 E8 VIO 이하")의 핵심 수단인 0.5 s IMU coast-through가 M6로 밀려 있어, M3 단독으로 리셋 목표를 달성할 수 없는 구조였다.
-   - `track.vi_coast_s`(lost 상태 IMU 투영 복구)와 `track.vi_motion_map`(KLT 실패 시 IMU 예측 포즈 폴백)을 M3에서 바로 구현·평가한다.
-2. **M4(MIH 루프 클로저 + 4-DoF Pose Graph + 재위치) 조기 착수:**
-   - M3 리셋이 E8 수준으로 내려올 때까지 기다리지 않고, M4를 우선/병행 착수한다.
-   - MIH 재위치가 들어와야 리셋 시 지도 폐기와 `quick_fail` 연쇄를 구조적으로 끊고, 재방문·장기 ATE를 ORB-SLAM3/VINS 수준으로 끌어올릴 수 있다.
-3. **M3 완료 조건 조정:**
-   - M3는 "침묵 붕괴 0 + 메트릭 스케일/국소 RPE 안정화 + IMU prior/coast-through 적용으로 리셋 유의미 절감"으로 정리하고, E8 VIO 수준 리셋(2/110) 및 재방문·장기 ATE 달성은 M4(MIH 재위치·루프 클로저) + M6(서브맵 유지·병합) 결합 단계에서 최종 판정한다.
+- **성과:**
+  - `m3e/m3r` → `m5g(m3p)` → `m4r1` → `m4l2`로 이어지며 침묵 붕괴 **0**과 바이트 동일성 규율을 유지한 채, 섭동 100 리셋 **263 → 149 (−43%)**, 로봇 ATE **0.169 → 0.142 m**, `cid_apartment1_3` ATE **0.575 → 0.266 m**까지 개선되었다.
+  - `m4l2`(`loop.enable=1`)에서 27개 시퀀스 전체 치명적 오매칭(gross) **0 / 457 (0.0%)**, 인과적 `odom` RPE 악화 **0%** (26/27 바이트 동일)를 지키면서 EuRoC 최종 `kf_traj` `rev_t90` 평균 **0.114 → 0.091 m (−20%, 기하평균 0.073 m)**를 달성해 `e8_pg_final`(0.115 m)을 상회하고 공통 10개 `orbF_st`(0.077 m)와 동등한 수준에 도달했다.
+  - 1차 공시 이웃 제외 조정, 최다 관측 anchor + `loop.max_dp=1.5 m` 레버암 오차 차단, `KeyFrame::imu_break` 및 `vi_check_after_t_` 버그 수정 모두 근거가 명확하다.
 
 ---
 
-## 3. 우선순위 실행 항목 (2026-12-10)
+## 2. M4 종료 전 확인·보완 필요 항목
 
-1. **[완료 · 기본 off 유지] 어안(KB4) KLT 초기 흐름 재왜곡 (`klt.pred_distort`):**
-   - `PinholeCamera::project_distorted()` 추가(`slam/camera.{h,cpp}`), `klt_track()` 재왜곡 옵션(`slam/system.{h,cpp}`), 단위 테스트(`tests/test_m0.cpp`, `ctest` 3/3 통과).
-   - OpenLORIS 14 + CID 2 A/B (`kd0_ol` vs `kd1_ol`): KLT `klt_inl` p50 ±1~4, `kf%` 동일(중립), ATE4 0.177 → 0.201, 리셋 44 → 44. 기본값 `0` 옵션으로 유지.
-2. **[완료 · 유망, 기본 off 유지] `State::Lost` 0.5 s IMU coast-through + `track_motion_map` IMU 포즈 폴백 (`track.vi_coast_s`, `track.vi_motion_map`):**
-   - `slam/system.{h,cpp}` 구현, `ctest` 3/3 통과, 기본값 `0` V1_01 바이트 동일성 확인.
-   - A/B 결과(`coast_m3e`, `coast_m3e.p`, `coast_rob`): 침묵 붕괴 **0**, EuRoC clean 11 리셋 12 → **9 (−25%)**, V1_03+V2_03 섭동 ×20 리셋 110 → **88 (−20%, V2_03 100→79)**, 로봇 16 리셋 44 → 44(중립).
-   - 후속: `m5f`(`track.vi_prior_weak=50`) + `track.vi_coast_s=0.5` 결합 시드 1~4 섭동 100회 판정 후 설정 반영 결정.
-3. **[다음 최우선] M4 MIH 루프 클로저 · 4-DoF Pose Graph · 재위치 착수:**
-   - 시작 게이트(재방문 매칭 재현율) 확인 후 `vio_test` MIH + 2-point 4-DoF PnP + 경쟁 가설 검사 + 4-DoF Pose Graph 순으로 통합.
-4. **[후속] 관성 정렬 bias MAP + CID `office_3` 고정 KF 스케일 구속 점검:**
-   - 저가속 평면 주행의 `b_a`–중력 공선성 완화와 고정 KF 고리의 이전 스케일 고착 해소(`TODO.md` M3·M5).
+### 2.1 `loop_ms` 검색 비용 단축 (가장 큰 미달 항목)
+- 현재 `-j 4` 병렬 기준 `loop_ms` p50 **53.9–59.0 ms** (max 210.8 ms)로, E8 MIH 기준(4–7 ms, max 67 ms) 대비 약 8–10배 무겁다.
+- 단독(idle) 머신에서 실제 비용을 먼저 측정하고, 점당 다중 descriptor 전체 대신 대표 descriptor 1개 색인 또는 검색 주기 조절 등을 통해 **`p50 < 10 ms`** 수준까지 단축한다.
+
+### 2.2 `loop.enable=1` 섭동 100회 회귀 확인
+- `m4l2`는 깨끗한 EuRoC 11 + 로봇 16만 검증되었고, `loop.enable=1`이 켜진 상태의 섭동 100회(`m4l2.p`) 검증이 아직 없다.
+- M4 종료 전 `m4l2.p` 섭동 100회를 실행해 침묵 붕괴 **0** 유지 및 리셋·ATE 회귀 없음을 확인한다.
+
+### 2.3 엄격 기준 GT 오수락 14건(3.1%) 해석 및 마감
+- **로봇 8건(`cid_office_3`):** 회전 오차 ≤ 0.61°인 진짜 루프이며 위치 오차(0.32–0.63 m)는 알려진 지도 스케일 수축(`0.488`) 기인이다. 루프 클로저가 아니라 M5의 `cid_office_3` 고정 KF 스케일 구속 문제에서 해결한다.
+- **EuRoC 6건(`V1_03`/`V2_02`/`V2_03`):** 위치 오차 ≤ 0.155 m인 진짜 루프이나 국소 yaw 오차가 5.1–8.2°로 엄격 기준(5°)을 넘는다. Pose Graph에 yaw 오차가 주입되지 않도록 자세 공분산 또는 `loop.yaw_gate_deg` 보강으로 0건 가까이 줄일 수 있는지 확인한다.
+
+### 2.4 접합부 `loop.fuse=1` + 소규모 BA A/B 판정
+- `loop.fuse` 옵션이 구현되어 있으나 아직 A/B 평가가 남아 있다. 재방문 정확도·비용·안정성을 비교해 채택 여부를 확정하고, 이득이 작으면 기본 off로 마감한다.
+
+### 2.5 문서 정합성 정리 (사소)
+- `docs/handoff.md` 2절 하단의 "제품 기본 설정" 문구가 아직 `config/m3p_robot.cfg`로 남아 있다. M4 마감 시 최신 기준선(`config/m4_robot.cfg` / `config/m4_euroc.cfg`)으로 맞춘다.
+
+---
+
+## 3. 권장 다음 순서
+
+1. **M4 마감 3종 세트 (짧게 마무리):**
+   - (a) `loop_ms` 단독 idle 측정 및 `p50 < 10 ms` 최적화
+   - (b) `m4l2.p` 섭동 100회 회귀 확인 (붕괴 0 검증)
+   - (c) `loop.fuse=1` A/B 판정 및 잔여 국소 yaw 오수락 6건 게이트 검토
+2. **M5 진입 (장기 주행 & 다중 세션):**
+   - 이어 붙인 시퀀스(`MH_01→05`, `V1_01→03`, `V2_01→03`) 평가
+   - 경량 지도 직렬화 및 재세션 MIH 재위치
+   - `cid_office_3` 고정 KF 스케일 수축 해소 + 관성 정렬 bias MAP 및 ZUPT 재설계
+   - OpenLORIS 장기 반복 주행 및 메모리·KF당 시간 $O(1)$ 검증
 
 
 
