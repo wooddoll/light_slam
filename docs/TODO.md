@@ -197,7 +197,7 @@
 - [x] GT 오수락 검사 (`tools/loop_check.py`, 위치 `> 0.3 m` 또는 yaw `> 5°`, 2026-12-11): EuRoC 잔여 국소 yaw 오수락 6건의 원인이 body `+x` 수직 상방(pitch −80°~−86°)에서의 ZYX Euler 짐벌락임을 규명해 world-+z twist yaw(`atan2(R10−R01, R00+R11)`) + 지오데식 `yaw_mo`로 수정(`reports/M4.md` 5.1·5.4절). `m4l3` EuRoC 깨끗한 11 **0/261 (0.00%)**, 섭동 100 **0/2,755 (0.00%)**, 로봇(스케일 0.488인 `cid_office_3` 제외) **0/62 (0.00%)**, 전체 gross·회전 오수락 **0%** 달성
 - [x] 비용 (`reports/M4.md` 5.1·5.2·5.4절, 2026-12-11): 하드웨어 `popcnt` + 스크래치 버퍼 + 연령 게이트 색인 + `loop.mih_rep_desc=1`, `vote_ham=40`, `query_kps=350`, `stop=32`로 단독 idle `loop_ms` p50 `46.2–51.0 ms` → **`1.66–6.72 ms`** (병렬 `-j 4` EuRoC **6.49 ms** / 로봇 **6.71 ms** / 섭동 100 **7.58 ms**, 목표 `< 10 ms` 달성)
 
-## M5. 장기 주행 & 다중 세션
+## M5. 장기 주행 & 다중 세션 ✅ 완료 (`reports/M5.md`, 2026-12-11)
 
 - [x] 이어 붙인 시퀀스 실행기 (`2026-12-11`, `reports/M5.md` 3.1절): `Sequence::open_concat()` + `System::track()` 세션 간격(`> 10 s`) 즉시 리셋 + `tools/eval.py` `CONCAT_SEQS`. `MH_01→05`(ATE6 0.146 m, cov 0.98), `V1_01→03`(ATE6 0.067 m, cov 0.95, 1,280 KF / 127 루프), `V2_01→03`(ATE6 0.101 m, cov 0.96, 112 루프) 모두 붕괴 0
 - [x] 지도 직렬화 (pose, multi-desc MapPoint, 공시 링크; 이미지 제외) 및 재세션 재위치 (`2026-12-11`, `reports/M5.md` 3.2절): `Map::save`/`load` (`LSMAP001`), `map.save`/`map.load`, `tests/test_m5.cpp` (`ctest` 5/5). `MH_01→02`(17 MB, 첫 프레임 재위치, ATE6 0.124→0.052 m −58%), `V1_01→02`(16 MB, 첫 프레임 재위치, ATE6 0.062→0.052 m, 교차 루프 GT 오수락 0/41), `office1-1→1-2`(4.4 MB, 미겹침 시 안전 폴백, 오수락 0)
@@ -212,7 +212,7 @@
   - [x] 휠 스케일 즉시 초기화(`wheel.init=1`, `vi_init_align` `scale_known`): `cid_office_3` `vi_init` 조건수 69.3→6.19
   - [x] 비홀로노믹 소프트 제약 `v_y ≈ 0`, `v_z ≈ 0` + 전진 속도(`WheelVelCost`, Huber `wheel.huber=2.0`, `tests/test_m5.cpp` 수치 미분 `4.40e-09` 검증)
   - [x] 휠 슬립·들림 감지(`wheel.slip_w=0.3`, `wheel.slip_v=0.5`): `cid_apartment1_3` 25건·`cid_office_3` 3건 슬립 차단
-  - [x] 바퀴 반경 저빈도 온라인 보정(`wheel.calib_scale=1`): `m5_w_soft`(`σ=0.15`, `calib_scale=1`)에서 `0.93–0.99` 자동 수렴, `cid_office_3` ATE6 `0.237→0.163 m`(−31%), `office1-5` `0.055→0.039 m`(−29%); 로봇 16개 `m5_w_only`/`m5_w_fk1` 루프 오수락 **0/308 (0.0%)**, 리셋 `41→35`
+  - [x] 바퀴 반경 저빈도 온라인 보정(`wheel.calib_scale=1`): `m5_w_soft`(`config/m5_robot_wheel.cfg`, 로봇 16개 전체)에서 `0.90–1.01` 자동 수렴, **루프 오수락 0/275 (0.0%)**, `sim3 ate6` −6.0%, `rpe1_t50` −2.1%, `cid_office_3` ATE6 `0.237→0.163 m`(−31%) / `sdrift90` `9.1→4.5%` / `rev_t90` `0.714→0.187 m`, `cid_apartment1_3` `kf_ate6` `0.688→0.308 m`
   - [ ] (조건부) 평면 주행 중력 soft prior: roll/pitch 드리프트나 `ba_z`–중력 공선성이 확인될 때만
 - [ ] 바닥 높이 반사점 필터 (considerations 3-3): 카메라 높이 + 중력으로 바닥 아래 삼각측량 점을 버린다. 광택 타일·유리 바닥 대응, 비용 거의 0
 - [ ] 경량 동적 물체 마스킹 (considerations 2.1-11): IMU 예측 대비 재투영 잔차가 군집으로 튀는 격자 셀을 일시 제외. OpenLORIS 사람·문 구간에서 필요할 때만
