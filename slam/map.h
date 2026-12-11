@@ -116,6 +116,10 @@ public:
     size_t n_keyframes() const;
     void clear();
 
+    // rigid transform (X_dst = T_dst_src * X_src) and submap merge (M6)
+    void transform(const SE3 &T_dst_src);
+    void merge_from(Map &src, const SE3 &T_dst_src);
+
     bool save(const std::string &path, const MapMeta &meta, std::string *err) const;
     bool load(const std::string &path, const PinholeCamera &cam, MapMeta *meta, std::string *err);
 

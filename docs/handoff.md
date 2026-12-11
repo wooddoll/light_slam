@@ -20,7 +20,8 @@
 | M3 IMU 통합 | **진행 중 (경계 조정 2026-12-10)** | 정렬·건강 게이트·IMU BA·재정렬·정지 시작 + 약한 프레임 prior와 0.5 s IMU coast-through 결합(`m5g`: 붕괴 0, 섭동 리셋 263 → 189, 로봇 ATE 0.169 → 0.144 m) **채택 → `config/m3p_*.cfg`**. `reports/M3.md` 10~17절 |
 | M4 MIH 루프 클로저 | **완료 (2026-12-11)** | `slam/mih.{h,cpp}`, `slam/pnp4dof.{h,cpp}`, `slam/pose_graph.{h,cpp}`, `reloc.prev=1`, `loop.enable=1` + 하드웨어 `popcnt`·연령 게이트 MIH(`loop_ms` idle p50 `1.66–6.72 ms`) + twist-yaw 짐벌락 수정(`m4l3`/`m4l3.p`: 섭동 100 붕괴 0·리셋 147, EuRoC GT 오수락 **0/3,016**, `kf_traj` ATE6 gmean 0.0753 m / `rev_t90` gmean 0.0731 m, `odom` RPE 악화 0%) **채택 → `config/m4_*.cfg`**. `reports/M4.md` 2~5절 |
 | M5 장기 주행·다중 세션 | **완료 (2026-12-11)** | 이어 붙인 시퀀스(`MH_01_05`, `V1_01_03`, `V2_01_03` 붕괴 0), 지도 직렬화(`LSMAP001`, `map.save`/`load`)·재세션 재위치(GT 오수락 0/41), ZUPT 재설계(**채택 → `config/m5_robot.cfg`**), 휠 오도메트리 약결합(`m5_w_soft` 로봇 16 전체 루프 오수락 **0/275**, `sim3 ate6` −6.0%, `cid_office_3` `0.237→0.163 m`, **채택 → `config/m5_robot_wheel.cfg`**). `reports/M5.md` |
-| M6~M7 | 시작 전 | TODO.md 각 절 |
+| M6 추적 실패 복구 | **완료 (2026-12-12)** | `--blackout` 하네스, 상태 플래그·6-DoF 포즈 공분산(`out.state=1`, `state.csv`)·coast 출력(`track.coast_output=1`), Health Gate 보강(`health.*`, 누적 스케일 드리프트 차단), 원시 IMU `up_c` 2-pt 4-DoF PnP 재위치(`reloc.pnp4=1`), Atlas 서브맵 분할·병합(`submap.max_count=4`, `Map::merge_from`, `PoseGraph` `seq_break`). 암전 0.5 s/3.0 s·kidnapped 8 s/15 s M6 24회 붕괴 **0**, 클린 27개 루프 GT 오수락 **0/473**(**채택 → `config/m6_*.cfg`**). `reports/M6.md` |
+| M7 자체 커널·DSP | 시작 전 | TODO.md M7 절 |
 
 - **지금 하던 일:** M3 5단계(추적에 IMU 넣기) + 리셋 원인 분해 기반 보강.
   - 5a(`track.vi_bg`): 중립, 설정에 넣지 않음(`reports/M3.md` 11절).

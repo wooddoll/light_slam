@@ -341,6 +341,58 @@ int optimize_pose(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double
     return inliers;
 }
 
+bool compute_pose_cov(const Frame &f, const PinholeCamera &cam, const Pyramid &pyr, const PosePrior *prior, Mat6 *cov_wb)
+{
+    if (!cov_wb) return false;
+    const Mat3 &R = f.T_cw.R;
+    const Vec3 &t = f.T_cw.t;
+    Mat6 H = Mat6::Zero();
+    double chi2 = 0.0;
+    int n_inl = 0;
+    for (int i = 0; i < (int)f.mps.size(); i++) {
+        if (!f.mps[i] || f.mps[i]->bad || f.outlier[i]) continue;
+        const Vec3 &Xw = f.mps[i]->X;
+        const Vec3 Xc = R * Xw + t;
+        if (Xc.z() < 1e-6) continue;
+        const int oc = f.f->kps[i].octave;
+        const Proj proj(f.f->kpu[i], 1.0 / pyr.s[oc], cam);
+        double r[2];
+        Eigen::Matrix<double, 2, 3> Jp;
+        proj.eval(Xc, r, &Jp);
+        Eigen::Matrix<double, 2, 6> J;
+        J.leftCols<3>() = Jp;
+        J.rightCols<3>() = -Jp * R * skew(Xw);
+        H.noalias() += J.transpose() * J;
+        chi2 += r[0] * r[0] + r[1] * r[1];
+        n_inl++;
+    }
+    if (prior && prior->sigma_r > 0 && prior->sigma_p > 0) {
+        const double w_r = 1.0 / (prior->sigma_r * prior->sigma_r);
+        const double w_p = 1.0 / (prior->sigma_p * prior->sigma_p);
+        H.bottomRightCorner<3, 3>().diagonal().array() += w_r;
+        const Vec3 p_wc = -R.transpose() * t;
+        Eigen::Matrix<double, 3, 6> Jc;
+        Jc.leftCols<3>() = -R.transpose();
+        Jc.rightCols<3>() = skew(p_wc);
+        H.noalias() += w_p * (Jc.transpose() * Jc);
+    }
+    if (n_inl < 6) return false;
+    Eigen::LDLT<Mat6> ldlt(H);
+    if (ldlt.info() != Eigen::Success) return false;
+    const Vec3 d = ldlt.vectorD().head<3>();
+    if ((ldlt.vectorD().array() <= 1e-12).any() || !d.allFinite()) return false;
+    const Mat6 cov_cw = ldlt.solve(Mat6::Identity());
+    if (!cov_cw.allFinite()) return false;
+    const double s2 = std::max(1.0, chi2 / std::max(1, 2 * n_inl - 6));
+    const SE3 T_wb = f.T_cw.inv() * cam.T_bc.inv();
+    Mat6 A = Mat6::Zero();
+    A.topLeftCorner<3, 3>() = -R.transpose();
+    A.topRightCorner<3, 3>() = skew(T_wb.t);
+    A.bottomRightCorner<3, 3>() = -Mat3::Identity();
+    *cov_wb = s2 * (A * cov_cw * A.transpose());
+    return cov_wb->allFinite() && (cov_wb->diagonal().array() >= 0.0).all();
+}
+
 BaStats local_ba(Map &map, KeyFrame *kf, const PinholeCamera &cam, const Pyramid &pyr, const BaParams &p, const ImuBa *imu)
 {
     std::vector<KeyFrame *> free_kfs = {kf};

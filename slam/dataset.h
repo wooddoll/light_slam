@@ -19,6 +19,7 @@
 //   start_offset  skip images before first_image + offset (s); IMU from 1 s before kept
 //   drop_seed     drop each image with probability drop_prob (IMU kept), seeded
 //   gap_t, gap_d  drop images and IMU in [first + gap_t, first + gap_t + gap_d) (kidnap, M6)
+//   blackouts     blank images (zeros) in [first + t, first + t + d) while keeping IMU/odom (M6)
 #ifndef LIGHT_SLAM_DATASET_H
 #define LIGHT_SLAM_DATASET_H
 
@@ -64,6 +65,7 @@ struct Perturb {
     unsigned drop_seed = 0;
     double drop_prob = 0.0;
     double gap_t = -1.0, gap_d = 0.0;
+    std::vector<std::pair<double, double>> blackouts;  // (t_rel, dur) image-only blackout (M6)
 };
 
 struct InputFrame {
@@ -72,6 +74,7 @@ struct InputFrame {
     std::vector<ImuSample> imu;     // samples in (t_prev, t]
     std::vector<OdomSample> odom;   // wheel odom samples in (t_prev, t]
     bool after_gap = false;         // first frame after a perturbation gap
+    bool blackout = false;          // image-only blackout frame (IMU/odom intact, M6)
 };
 
 class Sequence {
@@ -112,6 +115,7 @@ private:
     double imu_td_ = 0.0;
     size_t ii_ = 0, ki_ = 0, k1_ = 0, oi_ = 0;
     bool gap_pending_ = false;
+    std::vector<std::pair<double, double>> blackouts_;  // absolute [t0, t1) windows
 };
 
 }  // namespace ls

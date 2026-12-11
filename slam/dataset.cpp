@@ -295,10 +295,15 @@ bool Sequence::open_single(const std::string &dir, const Perturb &pt, std::strin
     }
     imu_rate_ = (imu_.size() - 1) / (imu_.back().t - imu_.front().t);
 
-    const double t0 = img_.front().first + pt.start_offset;
+    const double first_t = img_.front().first;
+    const double t0 = first_t + pt.start_offset;
     std::mt19937 rng(pt.drop_seed);
     std::uniform_real_distribution<double> U(0.0, 1.0);
-    const double g0 = img_.front().first + pt.gap_t, g1 = g0 + pt.gap_d;
+    const double g0 = first_t + pt.gap_t, g1 = g0 + pt.gap_d;
+    blackouts_.clear();
+    for (const auto &b : pt.blackouts) {
+        if (b.first >= 0.0 && b.second > 0.0) blackouts_.push_back({first_t + b.first, first_t + b.first + b.second});
+    }
     auto in_gap = [&](double t) { return pt.gap_t >= 0.0 && t >= g0 && t < g1; };
     std::vector<std::pair<double, std::string>> keep;
     for (auto &x : img_) {
@@ -340,6 +345,13 @@ bool Sequence::next(InputFrame *f)
     if (gap_pending_ && ki_ > 0 && f->t - img_[ki_ - 1].first > 0.5) {
         f->after_gap = true;
         gap_pending_ = false;
+    }
+    f->blackout = false;
+    for (const auto &b : blackouts_) {
+        if (f->t >= b.first && f->t < b.second) {
+            f->blackout = true;
+            break;
+        }
     }
     ki_++;
     return true;

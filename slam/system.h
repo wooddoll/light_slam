@@ -192,6 +192,20 @@ struct SystemParams {
     double wheel_slip_v = 0.5;
     bool wheel_init = true;
     bool wheel_calib_scale = false;
+    // M6: tracking failure recovery (state/cov output, health gate, 4-DoF PnP reloc, submap split/merge)
+    bool out_state = false;
+    bool track_coast_output = false;
+    double health_max_vel = 0.0;
+    double health_max_ba = 0.0;
+    double health_max_bg = 0.0;
+    double health_max_dp = 0.0;
+    double health_scale_hard = 0.0;
+    int health_max_ba_reject = 0;
+    bool reloc_pnp4 = false;
+    double reloc_pnp4_tilt_deg = 6.0;
+    int submap_max_count = 0;
+    int submap_max_kfs = 400;
+    bool submap_merge = true;
 
     static void declare(Config *c);
     static SystemParams from(const Config &c);
@@ -214,6 +228,17 @@ public:
 
 private:
     enum class State { NotInit, Ok, Lost };
+    enum class TrackStatus { NotInit = 0, Ok = 1, Coast = 2, Reloc = 3, Lost = 4 };
+    struct Submap {
+        int id = 0;
+        int map_no = 0;
+        Map map;
+        MihIndex mih;
+        bool vi_done = false;
+        bool has_bias = false;
+        Vec3 ba = Vec3::Zero(), bg = Vec3::Zero();
+        double last_t = 0.0;
+    };
 
     void initialize();
     bool track_motion();
@@ -239,9 +264,14 @@ private:
     void dump_map();     // diag_map_dump: keyframes, keypoints, points with descriptors
     void dump_map(const Map &m, int map_id);
     bool try_reloc_prev(bool from_uninit_map);
+    bool try_reloc_submap();
     bool try_reloc_lost();
+    void try_merge_submaps(KeyFrame *kf);
     void finish_reloc_prev(const std::vector<cv::Mat> &pyr, const cv::Mat &img, SE3 *T_wb);
     void discard_prev_map();
+    void discard_submap(Submap *sm);
+    bool raw_imu_up_c(Vec3 *up_c) const;
+    void write_state_row(TrackStatus st, double coast_s, const SE3 *T_wb, const Vec3 *sig_p, const Vec3 *sig_r);
     void loop_init_from_map();
     void loop_step(KeyFrame *kf);
     void loop_fuse_junction(KeyFrame *kf, KeyFrame *kb, const std::vector<std::pair<int, MapPoint *>> &inliers);
@@ -379,6 +409,22 @@ private:
     int n_wheel_used_ = 0;
     int n_wheel_slip_ = 0;
     bool wheel_at(double t, double *vx, double *wz) const;
+    // M6: state/covariance output, health gate, and Atlas submap atlas
+    bool state_head_ = false;
+    Mat6 last_cov_wb_ = Mat6::Identity() * 1e-4;
+    bool have_cov_ = false;
+    int ba_reject_streak_ = 0;
+    int n_health_resets_ = 0;
+    int active_submap_id_ = 0;
+    int next_submap_id_ = 1;
+    std::vector<std::unique_ptr<Submap>> submaps_;
+    int prev_reloc_submap_id_ = -1;
+    int merge_cand_submap_id_ = -1;
+    double merge_cand_t_ = -1.0;
+    SE3 merge_cand_T_no_;
+    int merge_cand_streak_ = 0;
+    int n_submap_merges_ = 0;
+    int n_coast_out_ = 0;
 };
 
 }  // namespace ls

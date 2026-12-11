@@ -45,7 +45,8 @@ int usage(const Config &c)
 {
     std::fprintf(stderr,
                  "usage: run_seq --seq DIR --out DIR [--config FILE] [--set key=value ...]\n"
-                 "               [--start-offset S] [--drop-seed K --drop-prob P] [--gap T,D] [--commit HASH]\n"
+                 "               [--start-offset S] [--drop-seed K --drop-prob P] [--gap T,D]\n"
+                 "               [--blackout T,D ...] [--commit HASH]\n"
                  "options:\n%s",
                  c.usage().c_str());
     return 2;
@@ -76,6 +77,10 @@ int main(int argc, char **argv)
         else if (k == "--drop-prob") pt.drop_prob = std::atof(v);
         else if (k == "--gap") {
             if (std::sscanf(v, "%lf,%lf", &pt.gap_t, &pt.gap_d) != 2) return usage(cfg);
+        } else if (k == "--blackout") {
+            double bt = -1.0, bd = 0.0;
+            if (std::sscanf(v, "%lf,%lf", &bt, &bd) != 2) return usage(cfg);
+            pt.blackouts.push_back({bt, bd});
         } else return usage(cfg);
     }
     if (seq_dir.empty() || out_dir.empty()) return usage(cfg);
@@ -101,7 +106,12 @@ int main(int argc, char **argv)
           << " Hz, cam0 " << c.width << "x" << c.height << " f " << c.fx << " " << c.fy << (c.model == CamModel::KB4 ? " kb4" : " radtan")
           << (seq.has_cam1() ? ", cam1" : "") << ", gt " << seq.gt().size() << ", imu td " << seq.imu_td() * 1e3 << " ms)\n"
           << "perturb = offset " << pt.start_offset << " drop " << pt.drop_seed << "/" << pt.drop_prob << " gap " << pt.gap_t << ","
-          << pt.gap_d << "\n"
+          << pt.gap_d;
+        if (!pt.blackouts.empty()) {
+            o << " blackout";
+            for (const auto &b : pt.blackouts) o << " " << b.first << "," << b.second;
+        }
+        o << "\n"
           << "[config]\n"
           << cfg.dump();
         out.write_run_info(o.str());
@@ -129,8 +139,12 @@ int main(int argc, char **argv)
         cv::Mat img;
         if (load) {  // image I/O is timed apart: total_ms is the algorithm cost only
             PhaseTimer io(&out, "io_ms");
-            img = cv::imread(f.path, cv::IMREAD_GRAYSCALE);
-            if (img.empty()) out.event("cannot read %s\n", f.path.c_str());
+            if (f.blackout) {
+                img = cv::Mat::zeros(seq.cam0().height, seq.cam0().width, CV_8UC1);
+            } else {
+                img = cv::imread(f.path, cv::IMREAD_GRAYSCALE);
+                if (img.empty()) out.event("cannot read %s\n", f.path.c_str());
+            }
         }
         if (sys) {
             PhaseTimer total(&out, "total_ms");

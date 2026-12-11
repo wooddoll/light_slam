@@ -80,6 +80,12 @@ struct PosePrior {
 };
 int optimize_pose(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double huber2 = 5.991, const PosePrior *prior = nullptr);
 
+// 6-DoF body pose covariance (M6): Gauss-Newton (J^T J)^-1 over final inliers, mapped to
+// world-frame body pose [dp_wb (m^2), dtheta_wb (rad^2)] using T_bc. Returns false if singular
+// or fewer than 6 inliers.
+using Mat6 = Eigen::Matrix<double, 6, 6>;
+bool compute_pose_cov(const Frame &f, const PinholeCamera &cam, const Pyramid &pyr, const PosePrior *prior, Mat6 *cov_wb);
+
 // covisibility local BA around kf (free: kf + best covisible up to max_free; fixed: other
 // keyframes observing the local points, up to max_fixed by shared count)
 BaStats local_ba(Map &map, KeyFrame *kf, const PinholeCamera &cam, const Pyramid &pyr, const BaParams &p, const ImuBa *imu = nullptr);

@@ -190,6 +190,20 @@ void SystemParams::declare(Config *c)
     c->declare("loop.pg_seq_sth_deg", "0.1", "loop: 4-DoF pose graph sequential edge yaw sigma (deg/m)");
     c->declare("loop.pg_huber", "3.0", "loop: 4-DoF pose graph Huber threshold on loop edges (sigma)");
     c->declare("loop.fuse", "0", "loop: fuse matched map points across accepted loop junction (1 = on)");
+    // M6: tracking failure recovery (state/cov output, health gate, 4-DoF PnP reloc, submap split/merge)
+    c->declare("out.state", "0", "M6: write per-frame state.csv with status flag, submap_id, coast_s, pose, 6-DoF std");
+    c->declare("track.coast_output", "0", "M6: output IMU-propagated pose during State::Lost within track.vi_coast_s");
+    c->declare("health.max_vel", "0", "M6 health gate: max VI body speed (m/s, 0 = off)");
+    c->declare("health.max_ba", "0", "M6 health gate: max accel bias norm (m/s^2, 0 = off)");
+    c->declare("health.max_bg", "0", "M6 health gate: max gyro bias norm (rad/s, 0 = off)");
+    c->declare("health.max_dp", "0", "M6 health gate: max single-frame position jump when dt < 0.5 s (m, 0 = off)");
+    c->declare("health.scale_hard", "0", "M6 health gate: hard |log(scale/prev)| jump regardless of gravity (0 = off)");
+    c->declare("health.max_ba_reject", "0", "M6 health gate: consecutive local BA rejections before reset (0 = off)");
+    c->declare("reloc.pnp4", "0", "M6: use 2-pt 4-DoF PnP + rival test with raw IMU up_c for relocalization (1 = on)");
+    c->declare("reloc.pnp4_tilt_deg", "6.0", "M6: max tilt error (deg) for raw-IMU 4-DoF PnP relocalization");
+    c->declare("submap.max_count", "0", "M6 Atlas: max inactive submaps kept on reset (0 = off, legacy single prev_map)");
+    c->declare("submap.max_kfs", "400", "M6 Atlas: max total KFs across inactive submaps (evicts oldest when exceeded)");
+    c->declare("submap.merge", "1", "M6 Atlas: detect cross-submap revisits on VI KFs and merge into active map");
 }
 
 SystemParams SystemParams::from(const Config &c)
@@ -292,6 +306,19 @@ SystemParams SystemParams::from(const Config &c)
     p.wheel_slip_v = c.num("wheel.slip_v");
     p.wheel_init = c.integer("wheel.init") != 0;
     p.wheel_calib_scale = c.integer("wheel.calib_scale") != 0;
+    p.out_state = c.integer("out.state") != 0;
+    p.track_coast_output = c.integer("track.coast_output") != 0;
+    p.health_max_vel = c.num("health.max_vel");
+    p.health_max_ba = c.num("health.max_ba");
+    p.health_max_bg = c.num("health.max_bg");
+    p.health_max_dp = c.num("health.max_dp");
+    p.health_scale_hard = c.num("health.scale_hard");
+    p.health_max_ba_reject = c.integer("health.max_ba_reject");
+    p.reloc_pnp4 = c.integer("reloc.pnp4") != 0;
+    p.reloc_pnp4_tilt_deg = c.num("reloc.pnp4_tilt_deg");
+    p.submap_max_count = c.integer("submap.max_count");
+    p.submap_max_kfs = c.integer("submap.max_kfs");
+    p.submap_merge = c.integer("submap.merge") != 0;
     p.klt = c.integer("front.klt") != 0;
     p.klt_fb = c.num("klt.fb_px");
     p.klt_win = c.integer("klt.win");
@@ -411,7 +438,28 @@ System::System(const Camera &cam, const SystemParams &p, Output *out) : p_(p), m
     if (!p_.map_load.empty()) {
         MapMeta meta;
         std::string merr;
-        if (prev_map_.load(p_.map_load, cam_, &meta, &merr)) {
+        if (p_.submap_max_count > 0) {
+            std::unique_ptr<Submap> sm(new Submap());
+            sm->map.params = p.map;
+            if (sm->map.load(p_.map_load, cam_, &meta, &merr)) {
+                sm->id = active_submap_id_;
+                active_submap_id_ = next_submap_id_++;
+                sm->map_no = 0;
+                sm->vi_done = meta.vi_done;
+                sm->has_bias = meta.has_bias;
+                sm->ba = meta.ba;
+                sm->bg = meta.bg;
+                if (meta.has_bias) gyro_bias_ = meta.bg;
+                sm->mih.set_max_desc_per_pt(p_.loop_mih_rep_desc > 0 ? 1 : 0);
+                sm->mih.build(sm->map);
+                if (out_)
+                    out_->event("map loaded into submap %d from %s (%zu kfs, %zu pts, vi=%d)\n", sm->id, p_.map_load.c_str(),
+                                sm->map.n_keyframes(), sm->map.points().size(), (int)meta.vi_done);
+                submaps_.push_back(std::move(sm));
+            } else if (out_) {
+                out_->event("map load failed (%s): %s\n", p_.map_load.c_str(), merr.c_str());
+            }
+        } else if (prev_map_.load(p_.map_load, cam_, &meta, &merr)) {
             prev_vi_done_ = meta.vi_done;
             prev_has_bias_ = meta.has_bias;
             prev_ba_ = meta.ba;
@@ -649,9 +697,36 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     auto t1 = std::chrono::steady_clock::now();
     bool ok = false;
     if (state_ == State::NotInit) {
+        if (p_.submap_max_count > 0 && !submaps_.empty() && try_reloc_submap()) {
+            out_->value("track_ms", ms_since(t1));
+            finish_reloc_prev(pyr, img, T_wb);
+            if (p_.out_state) {
+                Mat6 cov;
+                Vec3 sp(-1, -1, -1), sr(-1, -1, -1);
+                if (compute_pose_cov(cur_, cam_, pyr_, nullptr, &cov)) {
+                    last_cov_wb_ = cov;
+                    have_cov_ = true;
+                    sp = cov.diagonal().head<3>().cwiseSqrt();
+                    sr = cov.diagonal().tail<3>().cwiseSqrt();
+                }
+                write_state_row(TrackStatus::Reloc, 0.0, T_wb, &sp, &sr);
+            }
+            return true;
+        }
         if (p_.reloc_prev > 0 && !prev_mih_.empty() && try_reloc_prev(false)) {
             out_->value("track_ms", ms_since(t1));
             finish_reloc_prev(pyr, img, T_wb);
+            if (p_.out_state) {
+                Mat6 cov;
+                Vec3 sp(-1, -1, -1), sr(-1, -1, -1);
+                if (compute_pose_cov(cur_, cam_, pyr_, nullptr, &cov)) {
+                    last_cov_wb_ = cov;
+                    have_cov_ = true;
+                    sp = cov.diagonal().head<3>().cwiseSqrt();
+                    sr = cov.diagonal().tail<3>().cwiseSqrt();
+                }
+                write_state_row(TrackStatus::Reloc, 0.0, T_wb, &sp, &sr);
+            }
             return true;
         }
         initialize();
@@ -661,6 +736,21 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
             *T_wb = cur_.T_cw.inv() * cam_.T_bc.inv();
             last_ = cur_, have_last_ = true;
             if (p_.klt) klt_pyr_ = pyr, klt_img_ = img, klt_seed(true);
+        }
+        if (p_.out_state) {
+            if (ok) {
+                Mat6 cov;
+                Vec3 sp(-1, -1, -1), sr(-1, -1, -1);
+                if (compute_pose_cov(cur_, cam_, pyr_, nullptr, &cov)) {
+                    last_cov_wb_ = cov;
+                    have_cov_ = true;
+                    sp = cov.diagonal().head<3>().cwiseSqrt();
+                    sr = cov.diagonal().tail<3>().cwiseSqrt();
+                }
+                write_state_row(TrackStatus::Ok, 0.0, T_wb, &sp, &sr);
+            } else {
+                write_state_row(TrackStatus::NotInit, 0.0, nullptr, nullptr, nullptr);
+            }
         }
         return ok;
     }
@@ -783,9 +873,23 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
             if (cur_.outlier[i]) cur_.mps[i] = nullptr;
         *T_wb = cur_.T_cw.inv() * cam_.T_bc.inv();
         out_->value("n_kfs", (double)map_.n_keyframes());
+        if (p_.out_state) {
+            Vec3 sp = have_cov_ ? last_cov_wb_.diagonal().head<3>().cwiseSqrt() : Vec3(-1, -1, -1);
+            Vec3 sr = have_cov_ ? last_cov_wb_.diagonal().tail<3>().cwiseSqrt() : Vec3(-1, -1, -1);
+            write_state_row(TrackStatus::Ok, 0.0, T_wb, &sp, &sr);
+        }
         return true;
     }
+    const bool was_reloc = lost_reloc_hit_;
     if (tracked) {
+        if (p_.health_max_dp > 0 && vi_done_ && vi_reset_.empty() && have_last_ && !coast_rec && !lost_reloc_hit_ && cur_.t - last_.t < 0.5) {
+            const double dp = (cur_.T_cw.center() - last_.T_cw.center()).norm();
+            if (dp > p_.health_max_dp) {
+                char why[96];
+                std::snprintf(why, sizeof why, "health pos jump %.2f m", dp);
+                vi_reset_ = why;
+            }
+        }
         state_ = State::Ok;
         lost_count_ = 0;
         have_vel_ = have_last_ && !coast_rec && !lost_reloc_hit_;
@@ -874,6 +978,23 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                 gb_acc_ = Mat3::Identity(), gb_R_wb_ = R_wb, gb_t_ = cur_.t, gb_valid_ = true;
             }
             if (p_.vi_init) vi_step();
+            if (vi_done_ && vi_reset_.empty() && !kf->bad && kf->has_imu) {
+                if (p_.health_max_vel > 0 && kf->v.norm() > p_.health_max_vel) {
+                    char why[96];
+                    std::snprintf(why, sizeof why, "health vel %.2f m/s", kf->v.norm());
+                    vi_reset_ = why;
+                } else if (p_.health_max_ba > 0 && kf->ba.norm() > p_.health_max_ba) {
+                    char why[96];
+                    std::snprintf(why, sizeof why, "health ba %.2f m/s2", kf->ba.norm());
+                    vi_reset_ = why;
+                } else if (p_.health_max_bg > 0 && kf->bg.norm() > p_.health_max_bg) {
+                    char why[96];
+                    std::snprintf(why, sizeof why, "health bg %.3f rad/s", kf->bg.norm());
+                    vi_reset_ = why;
+                }
+            }
+            if (p_.submap_max_count > 0 && p_.submap_merge && vi_done_ && vi_reset_.empty() && !kf->bad && !submaps_.empty())
+                try_merge_submaps(kf);
             if (p_.loop_enable && vi_done_ && vi_reset_.empty() && !kf->bad) loop_step(kf);
             // track.vi_bg (M3 step 5a): the tracker's gyro prediction (gyro_delta) takes the gyro
             // bias of the newest keyframe after the IMU BA / alignment; kept across resets like
@@ -905,12 +1026,43 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         klt_pts_.clear(), klt_mps_.clear(), klt_kpu_.clear();
         lost_count_++;
         if (map_.n_keyframes() <= 5 || lost_count_ > p_.lost_frames) reset("tracking lost");
+        const double coast_dt = (state_ == State::Lost && vi_done_ && fr_ok_ && pred_ok_) ? (cur_.t - fr_t_) : -1.0;
+        const bool coasting = p_.track_vi_coast_s > 0 && coast_dt > 0.0 && coast_dt <= p_.track_vi_coast_s;
+        if (coasting && (p_.track_coast_output || p_.out_state)) {
+            const SE3 T_wb_c = pred_prior_.T_cw.inv() * cam_.T_bc.inv();
+            const Mat3 cov_p = (have_cov_ ? Mat3(last_cov_wb_.topLeftCorner<3, 3>()) : Mat3(Mat3::Identity() * 1e-4)) +
+                               fr_Rwb_ * pred_pre_.cov.block<3, 3>(6, 6) * fr_Rwb_.transpose();
+            const Mat3 cov_r = (have_cov_ ? Mat3(last_cov_wb_.bottomRightCorner<3, 3>()) : Mat3(Mat3::Identity() * 1e-4)) +
+                               fr_Rwb_ * pred_pre_.cov.block<3, 3>(0, 0) * fr_Rwb_.transpose();
+            const Vec3 sp = cov_p.diagonal().cwiseMax(0.0).cwiseSqrt();
+            const Vec3 sr = cov_r.diagonal().cwiseMax(0.0).cwiseSqrt();
+            if (p_.track_coast_output) {
+                *T_wb = T_wb_c;
+                ok = true;
+                n_coast_out_++;
+            }
+            if (p_.out_state) write_state_row(TrackStatus::Coast, coast_dt, &T_wb_c, &sp, &sr);
+        } else if (p_.out_state) {
+            write_state_row(state_ == State::NotInit ? TrackStatus::NotInit : TrackStatus::Lost, 0.0, nullptr, nullptr, nullptr);
+        }
     }
     if (!vi_reset_.empty()) {
         // the frame's pose comes from the map the gate rejected: not reported
+        n_health_resets_++;
         reset(vi_reset_);
         vi_reset_.clear();
         ok = false;
+        if (p_.out_state) write_state_row(TrackStatus::Lost, 0.0, nullptr, nullptr, nullptr);
+    } else if (tracked && p_.out_state) {
+        Mat6 cov;
+        Vec3 sp(-1, -1, -1), sr(-1, -1, -1);
+        if (compute_pose_cov(cur_, cam_, pyr_, vi_prior(), &cov)) {
+            last_cov_wb_ = cov;
+            have_cov_ = true;
+            sp = cov.diagonal().head<3>().cwiseSqrt();
+            sr = cov.diagonal().tail<3>().cwiseSqrt();
+        }
+        write_state_row(was_reloc ? TrackStatus::Reloc : TrackStatus::Ok, 0.0, T_wb, &sp, &sr);
     }
     out_->value("n_kfs", (double)map_.n_keyframes());
     return ok;
@@ -1597,6 +1749,8 @@ void System::local_mapping(KeyFrame *kf)
             ibuf = vi_imu_to(cur_.t);
             ib.imu = &ibuf;
             ib.chain = map_.keyframes();
+            if (p_.submap_max_count > 0)
+                std::sort(ib.chain.begin(), ib.chain.end(), [](const KeyFrame *a, const KeyFrame *b) { return a->t < b->t; });
             ib.T_bc = cam_.T_bc;
             ib.noise = imu_noise_default();
             ib.noise.acc_n = 2.0e-3 * p_.vi_ba_acc_k, ib.noise.gyr_n = 1.6968e-4 * p_.vi_ba_gyr_k;
@@ -1634,6 +1788,14 @@ void System::local_mapping(KeyFrame *kf)
         if (st.rejected) {
             out_->value("ba_reject", 1);
             out_->event("local BA rejected at %.6f (keyframe %ld): %s\n", cur_.t, kf->id, st.reject_reason.c_str());
+            ba_reject_streak_++;
+            if (p_.health_max_ba_reject > 0 && ba_reject_streak_ >= p_.health_max_ba_reject && vi_reset_.empty()) {
+                char why[96];
+                std::snprintf(why, sizeof why, "health ba reject streak %d", ba_reject_streak_);
+                vi_reset_ = why;
+            }
+        } else {
+            ba_reject_streak_ = 0;
         }
         // the tracked frame pose follows its keyframe
         cur_.T_cw = kf->T_cw;
@@ -1870,6 +2032,60 @@ void System::dump_points(const Map &m, int map_id)
     }
 }
 
+void System::write_state_row(TrackStatus st, double coast_s, const SE3 *T_wb, const Vec3 *sig_p, const Vec3 *sig_r)
+{
+    std::FILE *f = out_->aux("state.csv");
+    if (!f) return;
+    if (!state_head_) {
+        std::fprintf(f, "t,state,submap_id,n_inliers,coast_s,px,py,pz,qx,qy,qz,qw,sig_px,sig_py,sig_pz,sig_rx,sig_ry,sig_rz\n");
+        state_head_ = true;
+    }
+    double px = 0, py = 0, pz = 0, qx = 0, qy = 0, qz = 0, qw = 1;
+    if (T_wb) {
+        px = T_wb->t.x(), py = T_wb->t.y(), pz = T_wb->t.z();
+        const Eigen::Quaterniond q = T_wb->q();
+        qx = q.x(), qy = q.y(), qz = q.z(), qw = q.w();
+    }
+    const double spx = sig_p ? sig_p->x() : -1.0, spy = sig_p ? sig_p->y() : -1.0, spz = sig_p ? sig_p->z() : -1.0;
+    const double srx = sig_r ? sig_r->x() : -1.0, sry = sig_r ? sig_r->y() : -1.0, srz = sig_r ? sig_r->z() : -1.0;
+    std::fprintf(f, "%.9f,%d,%d,%d,%.4f,%.6f,%.6f,%.6f,%.7f,%.7f,%.7f,%.7f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f\n",
+                 cur_.t, (int)st, active_submap_id_, n_inliers_, coast_s, px, py, pz, qx, qy, qz, qw, spx, spy, spz, srx, sry, srz);
+}
+
+bool System::raw_imu_up_c(Vec3 *up_c) const
+{
+    if (imu_buf_.empty()) return false;
+    Vec3 am = Vec3::Zero();
+    int n = 0;
+    const double t_min = cur_.t - 0.15;
+    for (auto it = imu_buf_.rbegin(); it != imu_buf_.rend(); ++it) {
+        if (it->t > cur_.t + 0.02) continue;
+        if (it->t < t_min && n >= 5) break;
+        am += Vec3(it->acc[0], it->acc[1], it->acc[2]);
+        n++;
+        if (n >= 40) break;
+    }
+    if (n < 2) return false;
+    am /= n;
+    const double a = am.norm();
+    if (!std::isfinite(a) || a < 6.0 || a > 14.0) return false;
+    // Specific force in body frame points along world +z (up); T_bc maps cam -> body so R_cb = T_bc.R^T.
+    *up_c = (cam_.T_bc.R.transpose() * (am / a)).normalized();
+    return up_c->allFinite();
+}
+
+void System::discard_submap(Submap *sm)
+{
+    if (!sm) return;
+    if (sm->map.n_keyframes() > 0) {
+        dump_keyframes(sm->map);
+        dump_points(sm->map, sm->map_no);
+        dump_map(sm->map, sm->map_no);
+    }
+    sm->map.clear();
+    sm->mih.clear();
+}
+
 void System::discard_prev_map()
 {
     if (prev_map_.n_keyframes() > 0) {
@@ -1909,7 +2125,25 @@ bool System::try_reloc_prev(bool from_uninit_map)
         SE3 T_pnp;
         std::vector<std::pair<int, MapPoint *>> pnp_inl;
         const uint64_t seed = (uint64_t)cur_.id * 2654435761ULL + (uint64_t)kb->id * 17ULL + 7ULL;
-        if (!MihIndex::solve_pnp(*cur_.f, matches, cam_, mp, p_.reloc_prev_min_inl, seed, &T_pnp, &pnp_inl)) continue;
+        bool pnp_ok = false;
+        Vec3 up_c;
+        if (p_.reloc_pnp4 && prev_vi_done_ && raw_imu_up_c(&up_c)) {
+            Pnp4Options po;
+            po.reproj_px = mp.pnp_reproj_px;
+            po.min_inliers = p_.reloc_prev_min_inl;
+            po.rival_ratio = p_.loop_rival_ratio;
+            po.max_tilt_deg = p_.reloc_pnp4_tilt_deg;
+            po.tilt_sigma_deg = std::max(1.5, p_.reloc_pnp4_tilt_deg * 0.5);
+            const Pnp4Result pr = solve_pnp_4dof(*cur_.f, matches, cam_, pyr_, up_c, po, seed);
+            if (pr.ok) {
+                T_pnp = pr.T_cw;
+                pnp_inl = pr.inliers;
+                pnp_ok = true;
+            }
+        } else {
+            pnp_ok = MihIndex::solve_pnp(*cur_.f, matches, cam_, mp, p_.reloc_prev_min_inl, seed, &T_pnp, &pnp_inl);
+        }
+        if (!pnp_ok) continue;
 
         Frame tmp;
         tmp.id = cur_.id;
@@ -2034,7 +2268,25 @@ bool System::try_reloc_lost()
         SE3 T_pnp;
         std::vector<std::pair<int, MapPoint *>> pnp_inl;
         const uint64_t seed = (uint64_t)cur_.id * 2654435761ULL + (uint64_t)kb->id * 17ULL + 13ULL;
-        if (!MihIndex::solve_pnp(*cur_.f, matches, cam_, mp, p_.reloc_prev_min_inl, seed, &T_pnp, &pnp_inl)) continue;
+        bool pnp_ok = false;
+        Vec3 up_c;
+        if (p_.reloc_pnp4 && vi_done_ && raw_imu_up_c(&up_c)) {
+            Pnp4Options po;
+            po.reproj_px = mp.pnp_reproj_px;
+            po.min_inliers = p_.reloc_prev_min_inl;
+            po.rival_ratio = p_.loop_rival_ratio;
+            po.max_tilt_deg = p_.reloc_pnp4_tilt_deg;
+            po.tilt_sigma_deg = std::max(1.5, p_.reloc_pnp4_tilt_deg * 0.5);
+            const Pnp4Result pr = solve_pnp_4dof(*cur_.f, matches, cam_, pyr_, up_c, po, seed);
+            if (pr.ok) {
+                T_pnp = pr.T_cw;
+                pnp_inl = pr.inliers;
+                pnp_ok = true;
+            }
+        } else {
+            pnp_ok = MihIndex::solve_pnp(*cur_.f, matches, cam_, mp, p_.reloc_prev_min_inl, seed, &T_pnp, &pnp_inl);
+        }
+        if (!pnp_ok) continue;
 
         Frame tmp;
         tmp.id = cur_.id;
@@ -2099,6 +2351,252 @@ bool System::try_reloc_lost()
     return false;
 }
 
+bool System::try_reloc_submap()
+{
+    if (submaps_.empty() || !cur_.f || cur_.f->desc.empty()) return false;
+    if (prev_reloc_streak_ > 0 && cur_.t - prev_reloc_t_ > p_.reloc_prev_max_dt) {
+        prev_reloc_streak_ = 0;
+        prev_reloc_submap_id_ = -1;
+    }
+    n_prev_reloc_tries_++;
+    MihParams mp;
+    mp.stop_bucket = p_.reloc_mih_stop;
+    mp.min_votes = p_.reloc_mih_votes;
+    if (p_.loop_mih_query_kps > 0) mp.max_query_kps = p_.loop_mih_query_kps;
+    Vec3 up_c;
+    const bool have_up = p_.reloc_pnp4 && raw_imu_up_c(&up_c);
+
+    for (int si = (int)submaps_.size() - 1; si >= 0; si--) {
+        Submap *sm = submaps_[si].get();
+        if (sm->mih.empty()) continue;
+        int best_votes = 0;
+        const std::vector<KeyFrame *> cands = sm->mih.query(*cur_.f, mp, &best_votes);
+        for (KeyFrame *kb : cands) {
+            std::vector<std::pair<int, MapPoint *>> matches;
+            MihIndex::match_neighborhood(*cur_.f, kb, mp, &matches);
+            if ((int)matches.size() < p_.reloc_prev_min_inl) continue;
+
+            SE3 T_pnp;
+            std::vector<std::pair<int, MapPoint *>> pnp_inl;
+            const uint64_t seed = (uint64_t)cur_.id * 2654435761ULL + (uint64_t)kb->id * 17ULL + (uint64_t)sm->id * 31ULL + 7ULL;
+            bool pnp_ok = false;
+            if (have_up && sm->vi_done) {
+                Pnp4Options po;
+                po.reproj_px = mp.pnp_reproj_px;
+                po.min_inliers = p_.reloc_prev_min_inl;
+                po.rival_ratio = p_.loop_rival_ratio;
+                po.max_tilt_deg = p_.reloc_pnp4_tilt_deg;
+                po.tilt_sigma_deg = std::max(1.5, p_.reloc_pnp4_tilt_deg * 0.5);
+                const Pnp4Result pr = solve_pnp_4dof(*cur_.f, matches, cam_, pyr_, up_c, po, seed);
+                if (pr.ok) {
+                    T_pnp = pr.T_cw;
+                    pnp_inl = pr.inliers;
+                    pnp_ok = true;
+                }
+            } else {
+                pnp_ok = MihIndex::solve_pnp(*cur_.f, matches, cam_, mp, p_.reloc_prev_min_inl, seed, &T_pnp, &pnp_inl);
+            }
+            if (!pnp_ok) continue;
+
+            Frame tmp;
+            tmp.id = cur_.id;
+            tmp.t = cur_.t;
+            tmp.f = cur_.f;
+            tmp.T_cw = T_pnp;
+            tmp.reset_matches();
+            for (const auto &m : pnp_inl) tmp.mps[m.first] = m.second;
+            const int inl = optimize_pose(tmp, cam_, pyr_);
+            if (inl < p_.reloc_prev_min_inl) continue;
+
+            const SE3 old_T_cw = prev_reloc_T_cw_;
+            const double old_t = prev_reloc_t_;
+            if (p_.reloc_prev_consist <= 1) {
+                prev_reloc_streak_ = 1;
+            } else if (prev_reloc_streak_ > 0 && prev_reloc_submap_id_ == sm->id) {
+                const double dt = std::max(0.0, cur_.t - old_t);
+                const double dp = (tmp.T_cw.center() - old_T_cw.center()).norm();
+                const double pos_lim = std::max(p_.reloc_prev_pos, 3.0 * dt);
+                Mat3 dRb;
+                const bool have_g = gyro_delta(old_t, cur_.t, &dRb);
+                const Mat3 R_ref = have_g ? gyro_cam_delta(dRb) * old_T_cw.R : old_T_cw.R;
+                const Mat3 E = R_ref.transpose() * tmp.T_cw.R;
+                const double rot_deg = std::acos(std::min(1.0, std::max(-1.0, 0.5 * (E.trace() - 1.0)))) * 180.0 / M_PI;
+                const double rot_lim = have_g ? p_.reloc_prev_deg : std::max(p_.reloc_prev_deg, 90.0 * dt);
+                if (dp <= pos_lim && rot_deg <= rot_lim)
+                    prev_reloc_streak_++;
+                else
+                    prev_reloc_streak_ = 1;
+            } else {
+                prev_reloc_streak_ = 1;
+            }
+            prev_reloc_submap_id_ = sm->id;
+            prev_reloc_T_cw_ = tmp.T_cw;
+            prev_reloc_t_ = cur_.t;
+
+            if (prev_reloc_streak_ < p_.reloc_prev_consist) return false;
+
+            // Accepted! Restore submap sm into active map_.
+            map_.clear();
+            std::swap(map_, sm->map);
+            active_submap_id_ = sm->id;
+            vi_done_ = sm->vi_done;
+            map_no_ = sm->map_no;
+            prev_ba_ = sm->ba;
+            prev_bg_ = sm->bg;
+            prev_has_bias_ = sm->has_bias;
+            submaps_.erase(submaps_.begin() + si);
+
+            cur_.T_cw = tmp.T_cw;
+            cur_.mps = tmp.mps;
+            cur_.outlier = tmp.outlier;
+            for (size_t i = 0; i < cur_.mps.size(); i++)
+                if (cur_.outlier[i]) cur_.mps[i] = nullptr, cur_.outlier[i] = false;
+
+            have_last_ = false;
+            have_vel_ = false;
+            have_init_ref_ = false;
+            init_buf_.clear();
+            recent_kff_.clear();
+            recent_mps_.clear();
+            local_kfs_.clear();
+            local_mps_.clear();
+            ref_kf_ = kb;
+            last_kf_ = kb;
+            lost_count_ = 0;
+            n_suspect_ = 0;
+            fr_ok_ = pred_ok_ = false;
+            vi_prev_check_ = 0;
+            vi_last_check_ = 0;
+            vi_check_after_t_ = cur_.t;
+            vi_next_check_ = cur_.t + std::max(p_.vi_check_s, p_.vi_init_s);
+            zupt_since_ = -1;
+            zupt_still_ = false;
+
+            track_local_map();
+            reloc_init_vi_ = vi_done_ && prev_has_bias_;
+            reloc_init_v_.setZero();
+            if (reloc_init_vi_ && p_.reloc_prev_consist >= 2 && cur_.t - old_t > 1e-3 && cur_.t - old_t < 0.5) {
+                const Vec3 p1 = (old_T_cw.inv() * cam_.T_bc.inv()).t;
+                const Vec3 p2 = (cur_.T_cw.inv() * cam_.T_bc.inv()).t;
+                const Vec3 v = (p2 - p1) / (cur_.t - old_t);
+                if (v.allFinite() && v.norm() <= 5.0) reloc_init_v_ = v;
+            }
+            state_ = State::Ok;
+            prev_reloc_streak_ = 0;
+            prev_reloc_submap_id_ = -1;
+            n_prev_reloc_++;
+            out_->value("track_path", 10);
+            out_->event("reloc submap at %.6f: restored submap %d (kf %ld, %d inliers, %zu kfs)\n", cur_.t, active_submap_id_, kb->id,
+                        n_inliers_, map_.n_keyframes());
+            return true;
+        }
+    }
+    prev_reloc_streak_ = 0;
+    prev_reloc_submap_id_ = -1;
+    return false;
+}
+
+void System::try_merge_submaps(KeyFrame *kf)
+{
+    if (!kf || kf->bad || !kf->f || kf->f->desc.empty() || !vi_done_ || submaps_.empty()) return;
+    if ((int)map_.n_keyframes() < 5) return;
+    if ((kf->id % p_.loop_every) != 0) return;
+
+    MihParams mp;
+    mp.stop_bucket = p_.loop_mih_stop;
+    mp.min_votes = p_.loop_mih_votes;
+    mp.vote_ham = p_.loop_mih_vote_ham;
+    mp.max_query_kps = p_.loop_mih_query_kps;
+    mp.top_k = p_.loop_top_k;
+    const Vec3 up_c = (kf->T_cw.R * Vec3::UnitZ()).normalized();
+
+    for (int si = (int)submaps_.size() - 1; si >= 0; si--) {
+        Submap *sm = submaps_[si].get();
+        if (!sm->vi_done || sm->mih.empty()) continue;
+        int best_votes = 0;
+        const std::vector<KeyFrame *> cands = sm->mih.query(*kf->f, mp, &best_votes);
+        for (KeyFrame *kb : cands) {
+            std::vector<std::pair<int, MapPoint *>> matches;
+            MihIndex::match_neighborhood(*kf->f, kb, mp, &matches);
+            if ((int)matches.size() < p_.loop_min_inl) continue;
+
+            Pnp4Options po;
+            po.reproj_px = p_.loop_pnp_px;
+            po.min_inliers = p_.loop_min_inl;
+            po.rival_ratio = p_.loop_rival_ratio;
+            po.max_tilt_deg = p_.loop_max_tilt_deg;
+            po.min_spread_px = p_.loop_min_spread_px;
+            const uint64_t seed = (uint64_t)kf->id * 2654435761ULL + (uint64_t)kb->id * 17ULL + (uint64_t)sm->id * 97ULL + 5ULL;
+            const Pnp4Result pr = solve_pnp_4dof(*kf->f, matches, cam_, pyr_, up_c, po, seed);
+            if (!pr.ok) continue;
+
+            // 4-DoF transform T_new_old mapping inactive submap sm into active map frame (keeps live odom continuous).
+            const SE3 T_wc_new = kf->T_cw.inv();
+            const SE3 T_wc_old = pr.T_cw.inv();
+            const Mat3 R_raw = T_wc_new.R * T_wc_old.R.transpose();
+            const double yaw_no = std::atan2(R_raw(1, 0) - R_raw(0, 1), R_raw(0, 0) + R_raw(1, 1));
+            const Mat3 R_no = Eigen::AngleAxisd(yaw_no, Vec3::UnitZ()).toRotationMatrix();
+            const Vec3 t_no = T_wc_new.t - R_no * T_wc_old.t;
+            const SE3 T_no(R_no, t_no);
+
+            if (p_.loop_consist <= 1) {
+                merge_cand_streak_ = 1;
+            } else if (merge_cand_streak_ > 0 && merge_cand_submap_id_ == sm->id && kf->t - merge_cand_t_ <= p_.loop_consist_s) {
+                const double dp = (T_no.t - merge_cand_T_no_.t).norm();
+                const Mat3 dR = merge_cand_T_no_.R.transpose() * T_no.R;
+                const double dyaw = std::abs(std::atan2(dR(1, 0) - dR(0, 1), dR(0, 0) + dR(1, 1))) * 180.0 / M_PI;
+                if (dp <= 0.25 && dyaw <= 3.0)
+                    merge_cand_streak_++;
+                else
+                    merge_cand_streak_ = 1;
+            } else {
+                merge_cand_streak_ = 1;
+            }
+            merge_cand_submap_id_ = sm->id;
+            merge_cand_t_ = kf->t;
+            merge_cand_T_no_ = T_no;
+
+            if (merge_cand_streak_ < p_.loop_consist) return;
+
+            // Mark earliest KF of active map with imu_break so IMU chain does not bridge the gap.
+            KeyFrame *first_active = nullptr;
+            for (KeyFrame *ak : map_.keyframes()) {
+                if (!first_active || ak->t < first_active->t) first_active = ak;
+            }
+            if (first_active) first_active->imu_break = true;
+
+            const int old_id = sm->id;
+            const size_t old_kfs = sm->map.n_keyframes();
+            map_.merge_from(sm->map, T_no);
+            submaps_.erase(submaps_.begin() + si);
+            merge_cand_streak_ = 0;
+            merge_cand_submap_id_ = -1;
+            vi_prev_check_ = 0;
+            vi_last_check_ = 0;
+            vi_check_after_t_ = kf->t;
+            vi_next_check_ = kf->t + std::max(p_.vi_check_s, p_.vi_init_s);
+            if (p_.loop_enable) {
+                loop_init_from_map();
+                const int idx_b = pg_.find_node(kb->id);
+                const int idx_k = pg_.find_node(kf->id);
+                if (idx_b >= 0 && idx_k >= 0 && idx_b != idx_k) {
+                    const SE3 T_wb_b = kb->T_cw.inv() * cam_.T_bc.inv();
+                    const SE3 T_wb_k = kf->T_cw.inv() * cam_.T_bc.inv();
+                    const double th_b = PoseGraph::yaw_of_R(T_wb_b.R);
+                    const double th_k = PoseGraph::yaw_of_R(T_wb_k.R);
+                    const Vec3 dp = PoseGraph::Rz(-th_b) * (T_wb_k.t - T_wb_b.t);
+                    const double dth = PoseGraph::wrap_angle(th_k - th_b);
+                    pg_.add_loop_edge(idx_b, idx_k, dp, dth, pg_params());
+                }
+            }
+            n_submap_merges_++;
+            out_->event("submap merge at %.6f: merged submap %d (%zu kfs) into %d (%zu total kfs, inl=%zu)\n",
+                        kf->t, old_id, old_kfs, active_submap_id_, map_.n_keyframes(), pr.inliers.size());
+            return;
+        }
+    }
+}
+
 void System::finish_reloc_prev(const std::vector<cv::Mat> &pyr, const cv::Mat &img, SE3 *T_wb)
 {
     const auto t2 = std::chrono::steady_clock::now();
@@ -2139,30 +2637,83 @@ void System::reset(const std::string &reason)
     loop_cand_streak_ = 0;
     out_->reset(cur_.t, reason + ", " + std::to_string(map_.n_keyframes()) + " keyframes");
     const bool gate_reset = !vi_reset_.empty();
-    const bool freeze = p_.reloc_prev > 0 && !gate_reset && (int)map_.n_keyframes() >= p_.reloc_prev_min_kfs && (!p_.vi_init || vi_done_);
-    if (freeze) {
-        discard_prev_map();
-        prev_has_bias_ = false;
-        const std::vector<KeyFrame *> kfs = map_.keyframes();
-        for (int i = (int)kfs.size() - 1; i >= 0; i--) {
-            if (kfs[i]->has_imu && kfs[i]->ba.allFinite() && kfs[i]->bg.allFinite()) {
-                prev_ba_ = kfs[i]->ba;
-                prev_bg_ = kfs[i]->bg;
-                prev_has_bias_ = true;
-                break;
+    ba_reject_streak_ = 0;
+    have_cov_ = false;
+    merge_cand_streak_ = 0;
+    merge_cand_submap_id_ = -1;
+    if (p_.submap_max_count > 0) {
+        const bool freeze = !gate_reset && (int)map_.n_keyframes() >= p_.reloc_prev_min_kfs && (!p_.vi_init || vi_done_);
+        if (freeze) {
+            std::unique_ptr<Submap> sm(new Submap());
+            sm->id = active_submap_id_;
+            sm->map_no = map_no_;
+            sm->vi_done = vi_done_;
+            sm->last_t = cur_.t;
+            sm->map.params = p_.map;
+            const std::vector<KeyFrame *> kfs = map_.keyframes();
+            for (int i = (int)kfs.size() - 1; i >= 0; i--) {
+                if (kfs[i]->has_imu && kfs[i]->ba.allFinite() && kfs[i]->bg.allFinite()) {
+                    sm->ba = kfs[i]->ba;
+                    sm->bg = kfs[i]->bg;
+                    sm->has_bias = true;
+                    break;
+                }
             }
+            std::swap(sm->map, map_);
+            sm->mih.set_max_desc_per_pt(p_.loop_mih_rep_desc > 0 ? 1 : 0);
+            sm->mih.build(sm->map);
+            const size_t sm_kfs = sm->map.n_keyframes(), sm_pts = sm->mih.n_points();
+            const int sm_id = sm->id;
+            submaps_.push_back(std::move(sm));
+            // Enforce Atlas memory budget (count and total inactive KF cap).
+            auto total_inactive_kfs = [&]() {
+                size_t n = 0;
+                for (const auto &s : submaps_) n += s->map.n_keyframes();
+                return n;
+            };
+            while ((int)submaps_.size() > p_.submap_max_count ||
+                   (p_.submap_max_kfs > 0 && (int)total_inactive_kfs() > p_.submap_max_kfs && submaps_.size() > 1)) {
+                out_->event("submap evicted at %.6f: id=%d (%zu kfs)\n", cur_.t, submaps_.front()->id, submaps_.front()->map.n_keyframes());
+                discard_submap(submaps_.front().get());
+                submaps_.erase(submaps_.begin());
+            }
+            prev_reloc_streak_ = 0;
+            prev_reloc_submap_id_ = -1;
+            out_->event("submap frozen at %.6f: id=%d, %zu kfs, %zu pts (atlas %zu submaps, %zu kfs)\n",
+                        cur_.t, sm_id, sm_kfs, sm_pts, submaps_.size(), total_inactive_kfs());
+        } else {
+            dump_keyframes();
+            dump_points();
+            dump_map();
+            map_.clear();
         }
-        std::swap(prev_map_, map_);
-        prev_vi_done_ = vi_done_;
-        prev_map_no_ = map_no_;
-        prev_mih_.build(prev_map_);
-        prev_reloc_streak_ = 0;
-        out_->event("prev map frozen at %.6f: %zu kfs, %zu pts (%zu buckets)\n", cur_.t, prev_map_.n_keyframes(), prev_mih_.n_points(), prev_mih_.n_buckets());
+        active_submap_id_ = next_submap_id_++;
     } else {
-        dump_keyframes();
-        dump_points();
-        dump_map();
-        map_.clear();
+        const bool freeze = p_.reloc_prev > 0 && !gate_reset && (int)map_.n_keyframes() >= p_.reloc_prev_min_kfs && (!p_.vi_init || vi_done_);
+        if (freeze) {
+            discard_prev_map();
+            prev_has_bias_ = false;
+            const std::vector<KeyFrame *> kfs = map_.keyframes();
+            for (int i = (int)kfs.size() - 1; i >= 0; i--) {
+                if (kfs[i]->has_imu && kfs[i]->ba.allFinite() && kfs[i]->bg.allFinite()) {
+                    prev_ba_ = kfs[i]->ba;
+                    prev_bg_ = kfs[i]->bg;
+                    prev_has_bias_ = true;
+                    break;
+                }
+            }
+            std::swap(prev_map_, map_);
+            prev_vi_done_ = vi_done_;
+            prev_map_no_ = map_no_;
+            prev_mih_.build(prev_map_);
+            prev_reloc_streak_ = 0;
+            out_->event("prev map frozen at %.6f: %zu kfs, %zu pts (%zu buckets)\n", cur_.t, prev_map_.n_keyframes(), prev_mih_.n_points(), prev_mih_.n_buckets());
+        } else {
+            dump_keyframes();
+            dump_points();
+            dump_map();
+            map_.clear();
+        }
     }
     map_no_++;
     state_ = State::NotInit;
@@ -2216,6 +2767,8 @@ void System::vi_step()
     const double check_from = check ? std::max(cur_.t - p_.vi_check_window, vi_check_after_t_) : 0.0;
     for (KeyFrame *k : all)
         if ((!check || k->t >= check_from) && k->t >= vi_imu_.front().t) kfs.push_back(k);
+    if (p_.submap_max_count > 0)
+        std::sort(kfs.begin(), kfs.end(), [](const KeyFrame *a, const KeyFrame *b) { return a->t < b->t; });
     if ((int)kfs.size() < p_.vi_min_kfs) return;
     std::vector<ViInitKf> in;
     for (KeyFrame *k : kfs) in.push_back({k->t, k->T_cw});
@@ -2278,7 +2831,12 @@ void System::vi_step()
             else if (r.status == 0 && dg < p_.vi_gate_grav) {
                 if (vi_prev_check_ > 0 && std::abs(std::log(r.scale / vi_prev_check_)) > p_.vi_gate_jump)
                     std::snprintf(why, sizeof why, "vi scale jump %.3f -> %.3f", vi_prev_check_, r.scale);
+                else if (p_.health_scale_hard > 0 && std::abs(std::log(r.scale)) > p_.health_scale_hard)
+                    std::snprintf(why, sizeof why, "health scale drift %.3f", r.scale);
                 vi_prev_check_ = r.scale;
+            } else if (p_.health_scale_hard > 0 && r.status == 0 && vi_prev_check_ > 0 &&
+                       std::abs(std::log(r.scale / vi_prev_check_)) > p_.health_scale_hard) {
+                std::snprintf(why, sizeof why, "health hard scale jump %.3f -> %.3f", vi_prev_check_, r.scale);
             }
             if (why[0]) vi_reset_ = why;
         }
@@ -2339,6 +2897,7 @@ int System::opt_pose()
 // R_j = R_i dR, p_j = p_i + v_i dt + G dt^2 / 2 + R_i dp (G = (0, 0, -9.81), aligned metric world)
 void System::vi_frame_predict()
 {
+    pred_ok_ = false;
     const bool need_pred = p_.track_vi_pred || p_.track_vi_coast_s > 0 || p_.track_vi_motion_map;
     if (!need_pred || !vi_done_ || !fr_ok_) return;
     const double dt = cur_.t - fr_t_;
@@ -2439,13 +2998,16 @@ void System::loop_init_from_map()
     pg_.clear();
     loop_cand_valid_ = false;
     loop_cand_streak_ = 0;
-    const std::vector<KeyFrame *> kfs = map_.keyframes();
+    std::vector<KeyFrame *> kfs = map_.keyframes();
+    if (p_.submap_max_count > 0)
+        std::sort(kfs.begin(), kfs.end(), [](const KeyFrame *a, const KeyFrame *b) { return a->t < b->t; });
     const double t_last = kfs.empty() ? 0.0 : kfs.back()->t;
     const int n_kfs = (int)kfs.size();
     for (int i = 0; i < n_kfs; i++) {
         KeyFrame *k = kfs[i];
         const SE3 T_wb = k->T_cw.inv() * cam_.T_bc.inv();
-        const int idx = pg_.add_node(k->id, k->t, T_wb, pg_p);
+        const bool seq_brk = p_.submap_max_count > 0 && i > 0 && k->imu_break;
+        const int idx = pg_.add_node(k->id, k->t, T_wb, pg_p, seq_brk);
         // Age-gate MIH indexing: only index keyframes already past min_kf_gap & min_time_gap
         // (avoids indexing ephemeral culled points and recent keyframes).
         if (n_kfs - 1 - idx >= p_.loop_min_kf_gap && t_last - k->t >= p_.loop_min_time_gap)
@@ -2696,11 +3258,16 @@ void System::finish()
         else
             out_->event("map save failed (%s): %s\n", p_.map_save.c_str(), merr.c_str());
     }
+    for (auto &sm : submaps_) discard_submap(sm.get());
+    submaps_.clear();
     discard_prev_map();
     dump_keyframes();
     dump_points();
     dump_map();
-    if (p_.reloc_prev > 0) out_->event("reloc prev: %d restored (%d tries)\n", n_prev_reloc_, n_prev_reloc_tries_);
+    if (p_.reloc_prev > 0 || p_.submap_max_count > 0) out_->event("reloc prev: %d restored (%d tries)\n", n_prev_reloc_, n_prev_reloc_tries_);
+    if (p_.submap_max_count > 0) out_->event("submap: %d merged\n", n_submap_merges_);
+    if (p_.track_coast_output) out_->event("coast output: %d frames\n", n_coast_out_);
+    if (n_health_resets_ > 0) out_->event("health gate resets: %d\n", n_health_resets_);
     if (p_.reloc_lost) out_->event("reloc lost: %d recovered\n", n_lost_reloc_);
     if (p_.loop_enable)
         out_->event("loop: %d accepted (%d pnp_ok / %d tries, reject rival=%d yaw=%d spread=%d)\n",

@@ -14,6 +14,7 @@ void PoseGraph::clear()
     edges_.clear();
     kf_to_node_.clear();
     n_loops_ = 0;
+    seq_start_ = 0;
 }
 
 int PoseGraph::find_node(long kf_id) const
@@ -22,12 +23,13 @@ int PoseGraph::find_node(long kf_id) const
     return it == kf_to_node_.end() ? -1 : it->second;
 }
 
-int PoseGraph::add_node(long kf_id, double t, const SE3 &T_wb, const PoseGraphParams &opt)
+int PoseGraph::add_node(long kf_id, double t, const SE3 &T_wb, const PoseGraphParams &opt, bool seq_break)
 {
     auto it = kf_to_node_.find(kf_id);
     if (it != kf_to_node_.end()) return it->second;
 
     const int idx = (int)nodes_.size();
+    if (seq_break) seq_start_ = idx;
     Node n;
     n.kf_id = kf_id;
     n.t = t;
@@ -35,7 +37,7 @@ int PoseGraph::add_node(long kf_id, double t, const SE3 &T_wb, const PoseGraphPa
     n.p0 = T_wb.t;
     n.R_rp0 = Rz(-n.th0) * T_wb.R;
 
-    if (idx == 0) {
+    if (idx == 0 || seq_break) {
         n.th = n.th0;
         n.p = n.p0;
     } else {
@@ -49,7 +51,7 @@ int PoseGraph::add_node(long kf_id, double t, const SE3 &T_wb, const PoseGraphPa
     nodes_.push_back(n);
     kf_to_node_[kf_id] = idx;
 
-    const int q0 = std::max(0, idx - std::max(1, opt.nseq));
+    const int q0 = std::max(seq_start_, idx - std::max(1, opt.nseq));
     for (int q = q0; q < idx; q++) {
         const Node &nq = nodes_[q];
         const Vec3 dp = Rz(-nq.th0) * (n.p0 - nq.p0);

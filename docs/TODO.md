@@ -219,21 +219,16 @@
 - [ ] KB4 왜곡 LUT (considerations 2.1-13): 반복 unproject 비용이 프로파일에 보일 때
 - [ ] 메모리·KF당 시간 O(1) 확인 (활성 서브맵 상한 `MAX_LOCAL_KF`, `MAX_FIXED_KF`, `MAX_ACTIVE_PTS`)
 
-## M6. 추적 실패 복구
+## M6. 추적 실패 복구 ✅ 완료 (`reports/M6.md`, 2026-12-12)
 
-- *(2026-12-10: `State::Lost` 0.5 s IMU 투영 복구 `track.vi_coast_s`는 M3 5d로 앞당겨 착수. M6에서는 출력 상태 플래그·공분산과 장기 암전 시나리오를 마무리)*
-- [ ] Health Gate (BA cost, 속도/위치 점프, bias 상한) — 신호 추가 시 오탐 검사 재실행
-- [ ] IMU-only coast-through 0.5 s 상한, 출력에 상태 플래그·공분산
-- [ ] (조건부) BA·지도와 격리된 단기 KLT 브리지 (considerations `55a37c5` 2.2): coast-through만으로 짧은 블러·급회전 구간 리셋이 충분히 줄지 않을 때만 시험한다. BA와 영구 `MapPoint`에는 KF 새 검출 + BRIEF 매칭점만 넣고, 2D KLT 트랙은 리셋 방지용 단기 안전망으로만 쓴다. 다음 네 조건을 모두 지킬 때만 허용한다.
-  1. M3 이후에만(순수 단안 금지)
-  2. 임시 3D 점은 정상 `MapPoint` + IMU로 잘 잡힌 프레임에서만 삼각측량한다(임시 포즈로 연쇄 삼각측량 금지)
-  3. 수명 상한 0.3~0.5 s. 넘기면 리셋·재위치한다
-  4. 임시 포즈가 IMU 사전적분 예측과 어긋나면 즉시 기각하고 coast-through로 바꾼다
-  - 지금 KLT 브리지와의 차이: 지금은 KLT 트랙의 지도점이 pose-only 추적에 쓰이고 KF에서 descriptor로 다시 찾는다(BA에는 KF 관측만 들어간다). 2.2는 KLT 전용 임시점까지 BA 밖에 두는 규칙이다
-- [ ] 재위치 우선 복구 (MIH + 2-point PnP, 자세 고정 재초기화; `up_c`는 원시 IMU에서)
-- [ ] 게이트된 안전 재초기화
-- [ ] 서브맵 분할·병합 (Atlas식, considerations 2.3-2): 추적 실패 시 지도를 버리지 않고 새 서브맵으로 이어 가다가 MIH 재인식 시 병합. 비활성 서브맵 메모리 상한(IDM)을 함께 정한다. M2 섭동 V2_03 리셋 118회가 매번 지도 폐기라는 점이 근거
-- [ ] 시나리오: kidnapped, 암전 0.5 s / 3 s
+- *(2026-12-10: `State::Lost` 0.5 s IMU 투영 복구 `track.vi_coast_s`는 M3 5d로 앞당겨 착수. 2026-12-12: 나머지 항목 구현·검증 완료 → `config/m6_euroc.cfg`, `config/m6_robot.cfg`, `config/m6_robot_wheel.cfg`)*
+- [x] Health Gate (BA 연속 거부 `health.max_ba_reject`, 속도 `health.max_vel`, 위치 점프 `health.max_dp`, bias 상한 `health.max_ba`/`max_bg`, 누적·무중력 스케일 드리프트 `health.scale_hard`) — `m6_bo05/cid_office_3` 침묵 붕괴(`sdrift90 52.0% → 27.2%`) 해소, 클린 27개 오탐 검사 후 `health.max_ba=10.0` 확정 (`reports/M6.md` 3~4절)
+- [x] IMU-only coast-through 0.5 s 상한(`track.vi_coast_s=0.6`, 20 Hz 1프레임 양자화 포함) + 출력 상태 플래그·6-DoF 포즈 공분산 (`out.state=1` → `state.csv`, `track.coast_output=1`, `compute_pose_cov()` + `ImuPreint::cov` 전파, `tests/test_m6.cpp`)
+- [ ] (조건부, 생략) BA·지도와 격리된 단기 KLT 브리지 (considerations `55a37c5` 2.2): 0.5 s 암전에서 coast-through만으로 리셋 0 및 연속 포즈 출력이 달성되어 불필요
+- [x] 재위치 우선 복구 (MIH + 2-point 4-DoF PnP + 경쟁 가설, `reloc.pnp4=1`; `up_c`는 최근 0.15 s 원시 IMU 가속도에서 추정, `bo30` 5/5 100% 복구)
+- [x] 게이트된 안전 재초기화 (재위치 미일치 시 새 서브맵으로 안전 재초기화 후 `vi_init` 정렬)
+- [x] 서브맵 분할·병합 (Atlas식, `submap.max_count=4`, `submap.max_kfs=400`, `submap.merge=1`, `Map::transform`/`Map::merge_from`, `PoseGraph::add_node` `seq_break` + 병합 루프 엣지): `kid08`/`kid15` 병합 3건, 실주행 `cid_apartment1_3` 동결 14회 · 상한 퇴출 5회 · 재위치 4회 · 병합 4회 검증
+- [x] 시나리오: kidnapped(`--gap 30,8`, `--gap 30,15`), 암전 0.5 s / 3.0 s (`--blackout 30,0.5`, `--blackout 30,3.0`, `scripts/run_m6_scenarios.sh`, `tools/m6_summary.py`): M6 24회 침묵 붕괴 **0**, 클린 27개 루프 GT 오수락 **0/473 (0.0%)**
 
 ## M7. 자체 커널 치환 & DSP 프로파일링
 

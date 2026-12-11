@@ -266,6 +266,45 @@ void Map::clear()
     next_kf_ = next_mp_ = 0;
 }
 
+void Map::transform(const SE3 &T_dst_src)
+{
+    const SE3 T_src_dst = T_dst_src.inv();
+    for (auto &k : kfs_) {
+        if (k->bad) continue;
+        k->T_cw = k->T_cw * T_src_dst;
+        k->v = T_dst_src.R * k->v;
+    }
+    for (auto &p : mps_) {
+        if (p->bad) continue;
+        p->X = T_dst_src * p->X;
+        p->normal = T_dst_src.R * p->normal;
+        for (auto &d : p->descs) d.n = T_dst_src.R * d.n;
+    }
+}
+
+void Map::merge_from(Map &src, const SE3 &T_dst_src)
+{
+    src.transform(T_dst_src);
+    const long kf_off = next_kf_;
+    const long mp_off = next_mp_;
+    kfs_.reserve(kfs_.size() + src.kfs_.size());
+    for (auto &k : src.kfs_) {
+        k->id += kf_off;
+        k->local_ba_for = k->fixed_ba_for = k->local_track_for = k->fuse_for = -1;
+        next_kf_ = std::max(next_kf_, k->id + 1);
+        kfs_.push_back(std::move(k));
+    }
+    mps_.reserve(mps_.size() + src.mps_.size());
+    for (auto &p : src.mps_) {
+        p->id += mp_off;
+        if (p->first_kf >= 0) p->first_kf += kf_off;
+        p->track_frame = p->last_frame_seen = -1;
+        next_mp_ = std::max(next_mp_, p->id + 1);
+        mps_.push_back(std::move(p));
+    }
+    src.clear();
+}
+
 namespace {
 template <class T>
 void wr(std::ostream &os, const T &v)

@@ -70,7 +70,7 @@ public:
     bool empty() const { return nodes_.empty(); }
 
     int find_node(long kf_id) const;
-    int add_node(long kf_id, double t, const SE3 &T_wb, const PoseGraphParams &opt);
+    int add_node(long kf_id, double t, const SE3 &T_wb, const PoseGraphParams &opt, bool seq_break = false);
     bool add_loop_edge(int i, int j, const Vec3 &dp, double dth, const PoseGraphParams &opt);
     bool optimize(const PoseGraphParams &opt);
 
@@ -87,6 +87,7 @@ private:
     std::vector<Edge> edges_;
     std::unordered_map<long, int> kf_to_node_;
     size_t n_loops_ = 0;
+    int seq_start_ = 0;  // do not add sequential edges across a submap/reloc discontinuity
 };
 
 }  // namespace ls
