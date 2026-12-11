@@ -72,9 +72,10 @@ ViInitResult vi_init_align(const std::vector<ViInitKf> &kfs, const SE3 &T_bc, co
     auto solve = [&](bool refine, const Vec3 &gdir, Eigen::VectorXd *x, double *cond, double *dv_rms, double *dp_rms, bool gfix = false) {
         const bool wba = refine && o.estimate_ba;
         const int ng = gfix ? 0 : refine ? 2 : 3, is = nv + ng, iba = is + 1, N = is + 1 + (wba ? 3 : 0);
+        const int n_prior = (wba && o.ba_prior_sigma > 0) ? 3 : 0;
         const Eigen::Matrix<double, 3, 2> B = tangent(gdir);
-        Eigen::MatrixXd M = Eigen::MatrixXd::Zero(6 * (n - 1), N);
-        Eigen::VectorXd y = Eigen::VectorXd::Zero(6 * (n - 1));
+        Eigen::MatrixXd M = Eigen::MatrixXd::Zero(6 * (n - 1) + n_prior, N);
+        Eigen::VectorXd y = Eigen::VectorXd::Zero(6 * (n - 1) + n_prior);
         for (int k = 0; k + 1 < n; k++) {
             const double dt = pre[k].dt;
             const Mat3 Rit = Rb[k].transpose();
@@ -111,6 +112,7 @@ ViInitResult vi_init_align(const std::vector<ViInitKf> &kfs, const SE3 &T_bc, co
         // unweighted, as VINS-Mono: whitening by the preintegration covariance alone let the dp
         // rows of short keyframe gaps (cov ~ dt^3) dominate and ignored the visual pose error
         // (scale error p50 up to 76 % on V2_03, results/M3/vi_init.md)
+        if (n_prior > 0) M.block<3, 3>(6 * (n - 1), iba) = (1.0 / o.ba_prior_sigma) * Mat3::Identity();
         Eigen::JacobiSVD<Eigen::MatrixXd> svd(M, Eigen::ComputeThinU | Eigen::ComputeThinV);
         const auto &sv = svd.singularValues();
         *cond = sv[sv.size() - 1] > 0 ? sv[0] / sv[sv.size() - 1] : 1e30;

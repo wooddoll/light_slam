@@ -30,6 +30,7 @@ struct ViInitOptions {
     int bg_iters = 2;             // gyro bias solve / re-preintegrate rounds
     int g_refine_iters = 4;
     bool estimate_ba = false;     // accelerometer bias in the gravity refinement (long windows only)
+    double ba_prior_sigma = 0.0;  // > 0: MAP prior on ba (1/sigma * ba = 0) when estimate_ba is true
     double max_g_ratio_err = 0.1; // unconstrained |G| / g_norm within 1 +- this
     double max_bg = 0.2;          // rad/s
     ImuNoise noise = imu_noise_default();

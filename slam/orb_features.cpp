@@ -46,9 +46,8 @@ std::vector<int> Features::in_area(double x, double y, double r, int min_level, 
     return out;
 }
 
-static void finish_features(Features *f, const PinholeCamera &cam)
+void build_features_grid(Features *f, const PinholeCamera &cam)
 {
-    f->kpu = cam.undistort(f->kps);
     f->gx0 = cam.min_x, f->gy0 = cam.min_y;
     f->ginv_w = Features::GW / (cam.max_x - cam.min_x), f->ginv_h = Features::GH / (cam.max_y - cam.min_y);
     f->grid.assign(Features::GW * Features::GH, {});
@@ -57,6 +56,12 @@ static void finish_features(Features *f, const PinholeCamera &cam)
         if (gx < 0 || gx >= Features::GW || gy < 0 || gy >= Features::GH) continue;
         f->grid[gy * Features::GW + gx].push_back(i);
     }
+}
+
+static void finish_features(Features *f, const PinholeCamera &cam)
+{
+    f->kpu = cam.undistort(f->kps);
+    build_features_grid(f, cam);
 }
 
 std::shared_ptr<Features> extract_orb(const cv::Mat &img, const PinholeCamera &cam, const OrbParams &p)

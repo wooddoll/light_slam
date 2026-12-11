@@ -65,6 +65,7 @@ std::shared_ptr<Features> extract_gftt(const cv::Mat &img, const PinholeCamera &
                                        const std::vector<cv::Point2f> &tracks, std::vector<int> *track_idx);
 
 int hamming(const uint8_t *a, const uint8_t *b);  // 256-bit descriptors
+void build_features_grid(Features *f, const PinholeCamera &cam);
 
 }  // namespace ls
 #endif

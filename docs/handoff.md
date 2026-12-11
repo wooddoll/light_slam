@@ -19,7 +19,8 @@
 | M2 KLT 브리지 | 종료 (사용자 승인 2026-12-08) | GFTT + upright BRIEF(KF) + KLT(사이 프레임). 최종 구성 `config/m2_gftt.cfg`. `reports/M2.md` |
 | M3 IMU 통합 | **진행 중 (경계 조정 2026-12-10)** | 정렬·건강 게이트·IMU BA·재정렬·정지 시작 + 약한 프레임 prior와 0.5 s IMU coast-through 결합(`m5g`: 붕괴 0, 섭동 리셋 263 → 189, 로봇 ATE 0.169 → 0.144 m) **채택 → `config/m3p_*.cfg`**. `reports/M3.md` 10~17절 |
 | M4 MIH 루프 클로저 | **완료 (2026-12-11)** | `slam/mih.{h,cpp}`, `slam/pnp4dof.{h,cpp}`, `slam/pose_graph.{h,cpp}`, `reloc.prev=1`, `loop.enable=1` + 하드웨어 `popcnt`·연령 게이트 MIH(`loop_ms` idle p50 `1.66–6.72 ms`) + twist-yaw 짐벌락 수정(`m4l3`/`m4l3.p`: 섭동 100 붕괴 0·리셋 147, EuRoC GT 오수락 **0/3,016**, `kf_traj` ATE6 gmean 0.0753 m / `rev_t90` gmean 0.0731 m, `odom` RPE 악화 0%) **채택 → `config/m4_*.cfg`**. `reports/M4.md` 2~5절 |
-| M5~M7 | 시작 전 | TODO.md 각 절 |
+| M5 장기 주행·다중 세션 | **진행 중 (핵심 완료 2026-12-11)** | 이어 붙인 시퀀스(`MH_01_05`, `V1_01_03`, `V2_01_03` 붕괴 0), 지도 직렬화(`LSMAP001`, `map.save`/`load`)·재세션 재위치(GT 오수락 0/41), `cid_office_3` 고정 KF 스케일 구속 검증(`vi.ba_fixed_max=1` 확인 후 기본 off), ZUPT 재설계(`vi.zupt_acc_std`/`gyr_max`/`huber`, 로봇 16 `ate4` −2.6%, `rpe1` −6.2%, 오판 리셋 0) **채택 → `config/m5_robot.cfg`**. `reports/M5.md` |
+| M6~M7 | 시작 전 | TODO.md 각 절 |
 
 - **지금 하던 일:** M3 5단계(추적에 IMU 넣기) + 리셋 원인 분해 기반 보강.
   - 5a(`track.vi_bg`): 중립, 설정에 넣지 않음(`reports/M3.md` 11절).
@@ -33,7 +34,7 @@
   - M4 2단계 증분 MIH 루프 클로저 + 2-pt 4-DoF PnP + 경쟁 가설 + 4-DoF Pose Graph **채택** (2026-12-11, `reports/M4.md` 4절): `slam/pnp4dof.{h,cpp}`, `slam/pose_graph.{h,cpp}`, `tools/loop_check.py`, `loop.enable=1` (`m4l2`: 붕괴 0/27, gross 오수락 0/457, EuRoC `kf_traj` ATE6 gmean 0.082→0.076 m / `rev_t90` 0.114→0.091 m, `odom` 26/27 바이트 동일).
   - M4 마감 및 **완료** (2026-12-11, `reports/M4.md` 5절): 하드웨어 `popcnt` + 연령 게이트 MIH + 대표 descriptor 1개 색인(`loop.mih_rep_desc=1`, `vote_ham=40`, `query_kps=350`, `stop=32`)으로 단독 idle `loop_ms` p50 `1.66–6.72 ms`(7–10× 단축), world-+z twist yaw + 지오데식 `yaw_mo`로 EuRoC 짐벌락 오수락 6건 해소(**EuRoC 0/3,016 오수락**), `loop.fuse=1` A/B **기각**(기본 off), `m4l3.p` 섭동 100회 **붕괴 0 / 리셋 147** 확인. `config/m4_euroc.cfg`, `config/m4_robot.cfg` 반영. 이후 판정 기준선은 `m4l3`/`m4l3.p`.
   - **다음:** M5 진입(이어 붙인 시퀀스 `MH_01→05`·`V1_01→03`·`V2_01→03`, 경량 지도 직렬화 및 재세션 MIH 재위치, `cid_office_3` 고정 KF 스케일 구속 해소, 관성 정렬 bias MAP 및 ZUPT 재설계, OpenLORIS 장기 반복 주행 및 메모리·KF당 시간 O(1) 검증). M3 후속은 prior σ·문턱 하드웨어별 결정, V2_03 섭동 sdrift 분리, 게이트 보강.
-- **제품 기본 설정:** `config/m4_robot.cfg`(지상 로봇, 2026-12-11부터; `m3p_robot.cfg` + `reloc.prev=1` + 최적화된 `loop.enable=1`). 개발·회귀용은 `config/m4_euroc.cfg`(드론). `m3_*.cfg`·`m3p_*.cfg`는 이전 기준선(`m3e`/`m3r`/`m5g`) 재현용으로 남긴다. 두 설정은 알고리즘 키가 같고 플랫폼 키(정지 시작, ZUPT)만 다르다. 플랫폼마다 움직임이 달라 파라미터를 공유하지 않는다는 것이 사용자 방침이다.
+- **제품 기본 설정:** `config/m5_robot.cfg`(지상 로봇, 2026-12-11부터; `m4_robot.cfg` + 재설계 ZUPT `vi.zupt=1`, `vi.zupt_acc_std=0.05`, `vi.zupt_gyr_max=0.03`, `vi.zupt_sigma=0.1`, `vi.zupt_huber=3.0`). 개발·회귀용은 `config/m4_euroc.cfg`(드론). `m3_*.cfg`·`m3p_*.cfg`·`m4_robot.cfg`는 이전 기준선 재현용으로 남긴다. 두 설정은 알고리즘 키가 같고 플랫폼 키(정지 시작, ZUPT)만 다르다. 플랫폼마다 움직임이 달라 파라미터를 공유하지 않는다는 것이 사용자 방침이다.
 
 ## 3. 규칙 (사용자 합의, 바꾸지 않는다)
 

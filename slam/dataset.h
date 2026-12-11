@@ -71,6 +71,7 @@ struct InputFrame {
 class Sequence {
 public:
     bool open(const std::string &dir, const Perturb &pt, std::string *err);
+    bool open_concat(const std::vector<std::string> &dirs, const Perturb &pt, std::string *err);
 
     const std::string &name() const { return name_; }
     const std::string &kind() const { return kind_; }  // "euroc" | "openloris" | "cidsims"
@@ -89,6 +90,7 @@ public:
     bool gt_at(double t, GtPose *out, double max_gap = 0.06) const;
 
 private:
+    bool open_single(const std::string &dir, const Perturb &pt, std::string *err);
     Camera cam_[2];
     bool has_cam1_ = false;
     std::vector<std::pair<double, std::string>> img_, img1_;

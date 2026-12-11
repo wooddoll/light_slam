@@ -100,6 +100,7 @@ struct SystemParams {
     int tri_starve_points = 150;
     int cull_min_obs = 3;
     double cull_found_ratio = 0.25;
+    int cull_max_miss = 0;  // M5: > 0 culls mature points after N consecutive visible misses
     double kf_redundant = 0.9;
     int local_kf_max = 80;
     // visual-inertial alignment (M3 step 3b, slam/vi_init.h): after vi_init_s seconds of map,
@@ -128,11 +129,15 @@ struct SystemParams {
     bool vi_static = false;
     double vi_static_px = 2.0, vi_static_min_s = 0.5;
     double vi_ba_acc_k = 15, vi_ba_gyr_k = 7;  // vi.ba noise inflation (imu_noise_default)
+    int vi_ba_fixed_max = -1;                  // >= 0: cap fixed_kfs in local_ba when vi.ba is active
+    double vi_init_ba_prior = 0.0;             // > 0: MAP prior sigma on ba in vi_init_align (when estimate_ba)
     double vi_zupt_q = 0.5;                    // vi.zupt flow quantile
-    // ZUPT (M3 step 4c): median KLT flow below vi_zupt_px for vi_zupt_s = still; no keyframe for
-    // the frame-count rule while still, and still keyframes get a zero-velocity prior in the BA
+    // ZUPT (M3 step 4c / M5): median KLT flow below vi_zupt_px (and optional IMU std/gyr gates) for
+    // vi_zupt_s = still; no keyframe for the frame-count rule while still, and still keyframes get
+    // a zero-velocity prior in the BA
     bool vi_zupt = false;
     double vi_zupt_px = 0.3, vi_zupt_s = 0.3, vi_zupt_sigma = 0.01;
+    double vi_zupt_acc_std = 0.0, vi_zupt_gyr_max = 0.0, vi_zupt_huber = 0.0;
     bool vi_gate = false;
     double vi_gate_jump = 0.3, vi_gate_grav = 10.0;
     bool diag_points = false;  // points.csv: new points and final observations (GT depth check)
@@ -176,6 +181,8 @@ struct SystemParams {
     double loop_pg_seq_sth_deg = 0.1;
     double loop_pg_huber = 3.0;
     bool loop_fuse = false;
+    std::string map_save;
+    std::string map_load;
 
     static void declare(Config *c);
     static SystemParams from(const Config &c);

@@ -61,6 +61,12 @@ def rot_deg(R):
 
 GT_CACHE = {}
 
+CONCAT_SEQS = {
+    "MH_01_05": ["MH_01_easy", "MH_02_easy", "MH_03_medium", "MH_04_difficult", "MH_05_difficult"],
+    "V1_01_03": ["V1_01_easy", "V1_02_medium", "V1_03_difficult"],
+    "V2_01_03": ["V2_01_easy", "V2_02_medium", "V2_03_difficult"],
+}
+
 
 def gt_path(seq):
     for p, gap in ((os.path.join(DATA, "euroc", seq, "gt_openvins.csv"), 0.06),
@@ -73,6 +79,16 @@ def gt_path(seq):
 
 def read_gt(seq):
     if seq in GT_CACHE:
+        return GT_CACHE[seq]
+    if seq in CONCAT_SEQS:
+        parts = [read_gt(s) for s in CONCAT_SEQS[seq]]
+        if any(p is None for p in parts):
+            GT_CACHE[seq] = None
+            return None
+        t = np.concatenate([p[0] for p in parts])
+        P = np.concatenate([p[1] for p in parts])
+        Q = np.concatenate([p[2] for p in parts])
+        GT_CACHE[seq] = (t, P, Q, parts[0][3])
         return GT_CACHE[seq]
     p, gap = gt_path(seq)
     if p is None:
@@ -299,10 +315,22 @@ def evaluate(run_dir, seq, dists, traj_name, sim3=False):
         if n_al:
             out.update(ate4=math.sqrt(sq4 / n_al), ate6=math.sqrt(sq6 / n_al))
         out["span_s"] = span
-        sp = image_span(seq)
-        if sp:
-            g0, g1 = max(sp[0], gt[0][0]), min(sp[1], gt[0][-1])
-            out["coverage"] = span / (g1 - g0) if g1 > g0 else math.nan
+        if seq in CONCAT_SEQS:
+            tot = 0.0
+            for sub in CONCAT_SEQS[seq]:
+                sp_s = image_span(sub)
+                gt_s = read_gt(sub)
+                if sp_s and gt_s:
+                    g0, g1 = max(sp_s[0], gt_s[0][0]), min(sp_s[1], gt_s[0][-1])
+                    if g1 > g0:
+                        tot += g1 - g0
+            if tot > 0:
+                out["coverage"] = span / tot
+        else:
+            sp = image_span(seq)
+            if sp:
+                g0, g1 = max(sp[0], gt[0][0]), min(sp[1], gt[0][-1])
+                out["coverage"] = span / (g1 - g0) if g1 > g0 else math.nan
     out.update(sdrift50=pct(sdr, 50), sdrift90=pct(sdr, 90))
     out.update(rev_t50=pct(rev[0], 50), rev_t90=pct(rev[0], 90), rev_r50=pct(rev[1], 50), rev_r90=pct(rev[1], 90), rev_n=len(rev[0]))
     for dd in dists:

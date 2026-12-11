@@ -199,14 +199,14 @@
 
 ## M5. 장기 주행 & 다중 세션
 
-- [ ] 이어 붙인 시퀀스 실행기: `MH_01→05`, `V1_01→03`, `V2_01→03`
-- [ ] 지도 직렬화 (pose, multi-desc MapPoint, 공시 링크; 이미지 제외) 및 재세션 재위치
-- [ ] OpenLORIS 평가 (평면, 정지, 제자리 회전, 다중 세션)
-- [ ] ZUPT 재설계: 저속 주행(약 0.03 m/s)이 정지로 판정되어 cid_office_3 스케일 점프 리셋 3회. IMU 가속도 분산을 함께 보고 prior σ를 키운 뒤 로봇 세트로 재판정
+- [x] 이어 붙인 시퀀스 실행기 (`2026-12-11`, `reports/M5.md` 3.1절): `Sequence::open_concat()` + `System::track()` 세션 간격(`> 10 s`) 즉시 리셋 + `tools/eval.py` `CONCAT_SEQS`. `MH_01→05`(ATE6 0.146 m, cov 0.98), `V1_01→03`(ATE6 0.067 m, cov 0.95, 1,280 KF / 127 루프), `V2_01→03`(ATE6 0.101 m, cov 0.96, 112 루프) 모두 붕괴 0
+- [x] 지도 직렬화 (pose, multi-desc MapPoint, 공시 링크; 이미지 제외) 및 재세션 재위치 (`2026-12-11`, `reports/M5.md` 3.2절): `Map::save`/`load` (`LSMAP001`), `map.save`/`map.load`, `tests/test_m5.cpp` (`ctest` 5/5). `MH_01→02`(17 MB, 첫 프레임 재위치, ATE6 0.124→0.052 m −58%), `V1_01→02`(16 MB, 첫 프레임 재위치, ATE6 0.062→0.052 m, 교차 루프 GT 오수락 0/41), `office1-1→1-2`(4.4 MB, 미겹침 시 안전 폴백, 오수락 0)
+- [x] OpenLORIS + CID 로봇 16개 평가 (`2026-12-11`, `reports/M5.md` 3.4절): `results/M5/robot_z_metric.csv`, `robot_z_sim3.csv`
+- [x] ZUPT 재설계 (`2026-12-11`, `reports/M5.md` 3.4절, **채택 → `config/m5_robot.cfg`**): 시각 흐름 + `vi.zupt_acc_std=0.05` + `vi.zupt_gyr_max=0.03` + `vi.zupt_sigma=0.1` + `vi.zupt_huber=3.0`. `cid_office_3` 오판 리셋 3→0회(ATE6 0.237→0.213 m, `rev_t90` 0.714→0.197 m), 로봇 16개 기하평균 `ate4` −2.6%(`office1-7` 0.065→0.024 m), `rpe1_t50` −6.2%, 리셋 41→41
 - [x] 플랫폼별 설정 분리 (2026-12-09, results/M3/imu_k.md 5절): `config/m3_robot.cfg`(제품 기본, 정지 시작 on, ZUPT off)와 `config/m3_euroc.cfg`(회귀·안정성 확인). 플랫폼 키: ZUPT 문턱(드론 정지 흐름 p90 0.06~0.18 px, 로봇 0.05~0.07 px), 정지 시작 초기화. `vi.ba_acc_k`는 실측상 플랫폼 차이가 없어 공통(results/M3/imu_k.md), 제품 IMU로 `tools/imu_noise_k.py` 재측정
-- [ ] CID-SIMS (2026-12-08 추가, docs/datasets.md 4절): office_3 M3 재정렬 9번이 모두 같은 방향(1.08~1.44배, IMU BA가 스케일 감소를 못 막음) — 노이즈 모델·진동·롤링 셔터 여부 확인. 후보 추가(considerations 2.2): Local BA 고정 KF 고리가 시각으로 수축된 이전 스케일을 붙잡아 IMU 인자가 되돌리지 못하는 구조(4a에서 확인한 고정 KF 문제와 같은 기제) — 고정 KF에 IMU 연결만 남기고 자세를 풀어 주는 변형으로 확인. acc_k 5에서 재정렬 9 → 5로 줄어 가중 균형도 관여 apartment1_3 추적 실패 리셋 45번(M2 40번) — 제자리 회전 구간 확인
+- [x] CID-SIMS `office_3` 고정 KF 스케일 구속 검증 (`2026-12-11`, `reports/M5.md` 3.3절): `vi.ba_fixed_max=1`로 고정 KF를 1개(게이지 앵커)로 줄이면 `cid_office_3` `kf_traj` ATE6 1.106→0.329 m(−70%), 루프 오수락 8→0으로 해소되나, 저가속 평면 주행(`office1-*`/`home1-*`)에서 스케일 구속이 사라져 로봇 16개 전체 `ate6` +80.6% 악화 → **기본 off 유지**, 휠 오도메트리 약결합에서 해결. (`vi.init_ba_prior`도 옵션으로 추가). `apartment1_3` 제자리 회전 구간은 후속 유지
   - [x] 어안(KB4) KLT 초기 흐름 예측 → 기본 off 옵션 유지 (2026-12-10, `reports/M3.md` 16.2절): `PinholeCamera::project_distorted()`, `klt.pred_distort`(기본 0), `tests/test_m0.cpp`. OpenLORIS 14 + CID 2 A/B(`kd0_ol` 대 `kd1_ol`)에서 KLT inlier p50 ±1~4, KF 비율 같음(중립), ATE4 0.177 → 0.201 m, 리셋 44 → 44
-- [ ] MapPoint Aging (반복 투영·연속 매칭 실패 점 삭제)
+- [x] MapPoint Aging (`cull.max_miss`) 및 O(1) 상한(`ba.max_pts`) 검증 (`2026-12-11`, `reports/M5.md` 3.5절): `MH_01_05`는 자연 O(1)(12.60→11.74 ms). 좁은 방 반복(`V2_01_03` 1,000+ KF)에서 `ba.max_pts=400`은 `ba_p50` 112→102 ms O(1)을 달성했으나 리셋이 5→13(`cull.max_miss=30` 병행 시 5→12)으로 늘어 **기본 off 유지**, M7 커널 치환에서 비용 해소
 - [ ] 휠 오도메트리 약결합 (옵션, Huber 게이트)
   - 지상 로봇 전용 옵션으로 분리(EuRoC 코어에는 넣지 않음, considerations 3절):
   - [ ] 휠 스케일 즉시 초기화: 저가속 평면 주행에서 스케일은 휠로 고정하고 IMU는 중력·자이로 bias 정렬만

@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <fstream>
+#include <unordered_map>
 
 namespace ls {
 
@@ -262,6 +264,254 @@ void Map::clear()
     kfs_.clear();
     mps_.clear();
     next_kf_ = next_mp_ = 0;
+}
+
+namespace {
+template <class T>
+void wr(std::ostream &os, const T &v)
+{
+    os.write(reinterpret_cast<const char *>(&v), sizeof(T));
+}
+
+template <class T>
+bool rd(std::istream &is, T *v)
+{
+    return (bool)is.read(reinterpret_cast<char *>(v), sizeof(T));
+}
+}  // namespace
+
+bool Map::save(const std::string &path, const MapMeta &meta, std::string *err) const
+{
+    std::ofstream os(path, std::ios::binary);
+    if (!os) {
+        if (err) *err = "cannot open for write: " + path;
+        return false;
+    }
+    const char magic[8] = {'L', 'S', 'M', 'A', 'P', '0', '0', '1'};
+    const int32_t ver = 1;
+    os.write(magic, 8);
+    wr(os, ver);
+    const uint8_t vi_done = meta.vi_done ? 1 : 0, has_bias = meta.has_bias ? 1 : 0;
+    wr(os, vi_done);
+    wr(os, has_bias);
+    os.write(reinterpret_cast<const char *>(meta.ba.data()), 3 * sizeof(double));
+    os.write(reinterpret_cast<const char *>(meta.bg.data()), 3 * sizeof(double));
+
+    const auto kfs = keyframes();
+    const auto pts = points();
+    const uint32_t nk = (uint32_t)kfs.size(), np = (uint32_t)pts.size();
+    wr(os, nk);
+    for (const KeyFrame *kf : kfs) {
+        const int64_t id = kf->id, fid = kf->frame_id;
+        wr(os, id);
+        wr(os, fid);
+        wr(os, kf->t);
+        os.write(reinterpret_cast<const char *>(kf->T_cw.R.data()), 9 * sizeof(double));
+        os.write(reinterpret_cast<const char *>(kf->T_cw.t.data()), 3 * sizeof(double));
+        const uint8_t himu = kf->has_imu ? 1 : 0, ib = kf->imu_break ? 1 : 0, st = kf->still ? 1 : 0;
+        wr(os, himu);
+        wr(os, ib);
+        wr(os, st);
+        os.write(reinterpret_cast<const char *>(kf->v.data()), 3 * sizeof(double));
+        os.write(reinterpret_cast<const char *>(kf->ba.data()), 3 * sizeof(double));
+        os.write(reinterpret_cast<const char *>(kf->bg.data()), 3 * sizeof(double));
+        const uint8_t sl = (kf->f && kf->f->single_level) ? 1 : 0;
+        const uint32_t nkp = kf->f ? (uint32_t)kf->f->size() : 0;
+        wr(os, sl);
+        wr(os, nkp);
+        for (uint32_t i = 0; i < nkp; i++) {
+            const cv::KeyPoint &kp = kf->f->kps[i];
+            const float x = kp.pt.x, y = kp.pt.y, sz = kp.size, ang = kp.angle, resp = kp.response;
+            const int32_t oct = kp.octave;
+            wr(os, x), wr(os, y), wr(os, sz), wr(os, ang), wr(os, resp), wr(os, oct);
+            const double ux = kf->f->kpu[i].x(), uy = kf->f->kpu[i].y();
+            wr(os, ux), wr(os, uy);
+            os.write(reinterpret_cast<const char *>(kf->f->d(i)), 32);
+        }
+    }
+    wr(os, np);
+    for (const MapPoint *mp : pts) {
+        const int64_t id = mp->id, fkf = mp->first_kf, rkf = (mp->ref && !mp->ref->bad) ? mp->ref->id : -1;
+        wr(os, id), wr(os, fkf), wr(os, rkf);
+        os.write(reinterpret_cast<const char *>(mp->X.data()), 3 * sizeof(double));
+        os.write(reinterpret_cast<const char *>(mp->normal.data()), 3 * sizeof(double));
+        wr(os, mp->min_dist), wr(os, mp->max_dist);
+        const int32_t nv = mp->n_visible, nf = mp->n_found;
+        wr(os, nv), wr(os, nf);
+        const uint32_t nd = (uint32_t)mp->descs.size();
+        wr(os, nd);
+        for (const auto &dc : mp->descs) {
+            os.write(reinterpret_cast<const char *>(dc.d), 32);
+            os.write(reinterpret_cast<const char *>(dc.n.data()), 3 * sizeof(double));
+            wr(os, dc.dist);
+            const int32_t oct = dc.octave;
+            wr(os, oct);
+        }
+        const auto obs = mp->sorted_obs();
+        uint32_t no = 0;
+        for (const auto &kv : obs)
+            if (kv.first && !kv.first->bad) no++;
+        wr(os, no);
+        for (const auto &kv : obs) {
+            if (!kv.first || kv.first->bad) continue;
+            const int64_t kid = kv.first->id;
+            const int32_t kpi = kv.second;
+            wr(os, kid), wr(os, kpi);
+        }
+    }
+    if (!os) {
+        if (err) *err = "write error: " + path;
+        return false;
+    }
+    return true;
+}
+
+bool Map::load(const std::string &path, const PinholeCamera &cam, MapMeta *meta, std::string *err)
+{
+    std::ifstream is(path, std::ios::binary);
+    if (!is) {
+        if (err) *err = "cannot open for read: " + path;
+        return false;
+    }
+    char magic[8];
+    if (!is.read(magic, 8) || std::memcmp(magic, "LSMAP001", 8) != 0) {
+        if (err) *err = "invalid map magic: " + path;
+        return false;
+    }
+    int32_t ver = 0;
+    uint8_t vi_done = 0, has_bias = 0;
+    if (!rd(is, &ver) || ver != 1 || !rd(is, &vi_done) || !rd(is, &has_bias)) {
+        if (err) *err = "invalid map header: " + path;
+        return false;
+    }
+    Vec3 ba, bg;
+    if (!is.read(reinterpret_cast<char *>(ba.data()), 3 * sizeof(double)) ||
+        !is.read(reinterpret_cast<char *>(bg.data()), 3 * sizeof(double))) {
+        if (err) *err = "truncated map header: " + path;
+        return false;
+    }
+    if (meta) {
+        meta->vi_done = vi_done != 0;
+        meta->has_bias = has_bias != 0;
+        meta->ba = ba;
+        meta->bg = bg;
+    }
+
+    clear();
+    uint32_t nk = 0;
+    if (!rd(is, &nk)) {
+        if (err) *err = "truncated keyframe count";
+        return false;
+    }
+    std::unordered_map<long, KeyFrame *> kf_by_id;
+    kf_by_id.reserve(nk);
+    for (uint32_t i = 0; i < nk; i++) {
+        int64_t id = 0, fid = 0;
+        double t = 0;
+        if (!rd(is, &id) || !rd(is, &fid) || !rd(is, &t)) {
+            clear();
+            if (err) *err = "truncated keyframe";
+            return false;
+        }
+        auto kf = std::make_unique<KeyFrame>();
+        kf->id = (long)id;
+        kf->frame_id = (long)fid;
+        kf->t = t;
+        next_kf_ = std::max(next_kf_, (long)id + 1);
+        is.read(reinterpret_cast<char *>(kf->T_cw.R.data()), 9 * sizeof(double));
+        is.read(reinterpret_cast<char *>(kf->T_cw.t.data()), 3 * sizeof(double));
+        uint8_t himu = 0, ib = 0, st = 0, sl = 0;
+        uint32_t nkp = 0;
+        rd(is, &himu), rd(is, &ib), rd(is, &st);
+        kf->has_imu = himu != 0, kf->imu_break = ib != 0, kf->still = st != 0;
+        is.read(reinterpret_cast<char *>(kf->v.data()), 3 * sizeof(double));
+        is.read(reinterpret_cast<char *>(kf->ba.data()), 3 * sizeof(double));
+        is.read(reinterpret_cast<char *>(kf->bg.data()), 3 * sizeof(double));
+        if (!rd(is, &sl) || !rd(is, &nkp)) {
+            clear();
+            if (err) *err = "truncated keyframe features";
+            return false;
+        }
+        auto feat = std::make_shared<Features>();
+        feat->single_level = sl != 0;
+        feat->kps.resize(nkp);
+        feat->kpu.resize(nkp);
+        feat->desc = cv::Mat((int)nkp, 32, CV_8UC1);
+        for (uint32_t j = 0; j < nkp; j++) {
+            float x = 0, y = 0, sz = 0, ang = 0, resp = 0;
+            int32_t oct = 0;
+            double ux = 0, uy = 0;
+            rd(is, &x), rd(is, &y), rd(is, &sz), rd(is, &ang), rd(is, &resp), rd(is, &oct);
+            rd(is, &ux), rd(is, &uy);
+            is.read(reinterpret_cast<char *>(feat->desc.ptr<uint8_t>((int)j)), 32);
+            feat->kps[j] = cv::KeyPoint(x, y, sz, ang, resp, oct);
+            feat->kpu[j] = Vec2(ux, uy);
+        }
+        build_features_grid(feat.get(), cam);
+        kf->f = feat;
+        kf->mps.assign(nkp, nullptr);
+        kf_by_id[kf->id] = kf.get();
+        kfs_.push_back(std::move(kf));
+    }
+
+    uint32_t np = 0;
+    if (!rd(is, &np)) {
+        clear();
+        if (err) *err = "truncated point count";
+        return false;
+    }
+    for (uint32_t i = 0; i < np; i++) {
+        int64_t id = 0, fkf = -1, rkf = -1;
+        if (!rd(is, &id) || !rd(is, &fkf) || !rd(is, &rkf)) {
+            clear();
+            if (err) *err = "truncated point header";
+            return false;
+        }
+        auto mp = std::make_unique<MapPoint>();
+        mp->id = (long)id;
+        mp->first_kf = (long)fkf;
+        auto rit = kf_by_id.find((long)rkf);
+        mp->ref = rit != kf_by_id.end() ? rit->second : nullptr;
+        next_mp_ = std::max(next_mp_, (long)id + 1);
+        is.read(reinterpret_cast<char *>(mp->X.data()), 3 * sizeof(double));
+        is.read(reinterpret_cast<char *>(mp->normal.data()), 3 * sizeof(double));
+        int32_t nv = 1, nf = 1;
+        uint32_t nd = 0, no = 0;
+        rd(is, &mp->min_dist), rd(is, &mp->max_dist), rd(is, &nv), rd(is, &nf), rd(is, &nd);
+        mp->n_visible = nv, mp->n_found = nf;
+        mp->descs.resize(nd);
+        for (uint32_t j = 0; j < nd; j++) {
+            is.read(reinterpret_cast<char *>(mp->descs[j].d), 32);
+            is.read(reinterpret_cast<char *>(mp->descs[j].n.data()), 3 * sizeof(double));
+            int32_t oct = 0;
+            rd(is, &mp->descs[j].dist), rd(is, &oct);
+            mp->descs[j].octave = oct;
+        }
+        if (!rd(is, &no)) {
+            clear();
+            if (err) *err = "truncated point obs";
+            return false;
+        }
+        MapPoint *mp_ptr = mp.get();
+        mps_.push_back(std::move(mp));
+        for (uint32_t j = 0; j < no; j++) {
+            int64_t kid = -1;
+            int32_t kpi = -1;
+            rd(is, &kid), rd(is, &kpi);
+            auto kit = kf_by_id.find((long)kid);
+            if (kit != kf_by_id.end() && kpi >= 0 && (size_t)kpi < kit->second->mps.size()) {
+                add_obs(mp_ptr, kit->second, kpi);
+                if (!mp_ptr->ref) mp_ptr->ref = kit->second;
+            }
+        }
+    }
+    if (!is) {
+        clear();
+        if (err) *err = "read error: " + path;
+        return false;
+    }
+    for (auto &kf : kfs_) update_covis(kf.get());
+    return true;
 }
 
 }  // namespace ls

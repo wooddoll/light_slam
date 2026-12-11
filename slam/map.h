@@ -47,7 +47,7 @@ public:
     IdMap<KeyFrame, int> obs;  // keyframe -> keypoint index (id order)
     KeyFrame *ref = nullptr;        // keyframe that created it
     long first_kf = 0;
-    int n_visible = 1, n_found = 1;
+    int n_visible = 1, n_found = 1, n_consec_miss = 0;
     bool bad = false;
     MapPoint *replaced = nullptr;
     // viewing statistics (ORB-SLAM: scale invariance range and mean normal)
@@ -85,6 +85,13 @@ public:
     double median_depth() const;
 };
 
+struct MapMeta {
+    bool vi_done = false;
+    bool has_bias = false;
+    Vec3 ba = Vec3::Zero();
+    Vec3 bg = Vec3::Zero();
+};
+
 class Map {
 public:
     KeyFrame *new_keyframe();
@@ -106,6 +113,9 @@ public:
     std::vector<MapPoint *> points() const;
     size_t n_keyframes() const;
     void clear();
+
+    bool save(const std::string &path, const MapMeta &meta, std::string *err) const;
+    bool load(const std::string &path, const PinholeCamera &cam, MapMeta *meta, std::string *err);
 
     MapParams params;
 

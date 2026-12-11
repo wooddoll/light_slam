@@ -153,7 +153,10 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
         }
         if (imu->zupt_sigma > 0)
             for (KeyFrame *k : free_kfs)
-                if (k->still && vbs.count(k)) prob.AddResidualBlock(new ZeroVelCost(imu->zupt_sigma), nullptr, vbs[k].data());
+                if (k->still && vbs.count(k)) {
+                    ceres::LossFunction *zloss = imu->zupt_huber > 0 ? new ceres::HuberLoss(imu->zupt_huber) : nullptr;
+                    prob.AddResidualBlock(new ZeroVelCost(imu->zupt_sigma), zloss, vbs[k].data());
+                }
     }
     // gauge
     bool any_fixed = false;
@@ -344,6 +347,22 @@ BaStats local_ba(Map &map, KeyFrame *kf, const PinholeCamera &cam, const Pyramid
                 pts.push_back(mp);
             }
     std::sort(pts.begin(), pts.end(), [](MapPoint *a, MapPoint *b) { return a->id < b->id; });
+    if (p.max_pts > 0 && (int)pts.size() > p.max_pts) {
+        std::vector<std::pair<int, MapPoint *>> ranked;
+        ranked.reserve(pts.size());
+        for (MapPoint *mp : pts) {
+            int fobs = 0;
+            for (const auto &o : mp->obs)
+                if (o.first->local_ba_for == kf->id) fobs++;
+            ranked.push_back({fobs * 1000 + (int)mp->obs.size(), mp});
+        }
+        std::partial_sort(ranked.begin(), ranked.begin() + p.max_pts, ranked.end(), [](const auto &a, const auto &b) {
+            return a.first != b.first ? a.first > b.first : a.second->id > b.second->id;
+        });
+        pts.resize(p.max_pts);
+        for (int i = 0; i < p.max_pts; i++) pts[i] = ranked[i].second;
+        std::sort(pts.begin(), pts.end(), [](MapPoint *a, MapPoint *b) { return a->id < b->id; });
+    }
     // fixed ring: other keyframes observing local points, by shared count
     IdMap<KeyFrame, int> shared;
     for (auto *mp : pts)
@@ -353,9 +372,25 @@ BaStats local_ba(Map &map, KeyFrame *kf, const PinholeCamera &cam, const Pyramid
     for (auto &s : shared) ring.push_back({-s.second, s.first});
     std::sort(ring.begin(), ring.end(), [](const auto &a, const auto &b) { return a.first != b.first ? a.first < b.first : a.second->id < b.second->id; });
     std::vector<KeyFrame *> fixed_kfs;
-    for (size_t i = 0; i < ring.size() && (int)i < p.max_fixed; i++) fixed_kfs.push_back(ring[i].second);
-    // monocular gauge: with fewer than two fixed keyframes also fix the oldest free one
-    if (fixed_kfs.size() < 2 && free_kfs.size() > 1) {
+    const int fixed_cap = (imu && imu->max_fixed >= 0) ? imu->max_fixed : p.max_fixed;
+    if (imu && imu->max_fixed == 1 && !imu->chain.empty()) {
+        // Pick the IMU predecessor of the oldest free KF as the single 6-DoF gauge anchor,
+        // so run_ba does not add a second fixed pose and visual scale is not locked.
+        KeyFrame *oldest = *std::min_element(free_kfs.begin(), free_kfs.end(), [](KeyFrame *a, KeyFrame *b) { return a->id < b->id; });
+        KeyFrame *pred = nullptr;
+        for (size_t i = 1; i < imu->chain.size(); i++)
+            if (imu->chain[i] == oldest) {
+                pred = imu->chain[i - 1];
+                break;
+            }
+        if (pred && !pred->bad && pred->local_ba_for != kf->id) fixed_kfs.push_back(pred);
+    }
+    for (size_t i = 0; i < ring.size() && (int)fixed_kfs.size() < fixed_cap; i++)
+        if (std::find(fixed_kfs.begin(), fixed_kfs.end(), ring[i].second) == fixed_kfs.end())
+            fixed_kfs.push_back(ring[i].second);
+    // monocular gauge: with fewer than two fixed keyframes (or 1 when IMU sets scale) also fix the oldest free one
+    const size_t min_fixed = (imu && imu->max_fixed >= 0) ? 1 : 2;
+    if (fixed_kfs.size() < min_fixed && free_kfs.size() > 1) {
         auto it = std::min_element(free_kfs.begin(), free_kfs.end(), [](KeyFrame *a, KeyFrame *b) { return a->id < b->id; });
         if (fixed_kfs.empty() || (*it)->id < kf->id) {
             fixed_kfs.push_back(*it);

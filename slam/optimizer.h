@@ -30,6 +30,7 @@ struct BaParams {
     std::string point = "xyz";   // xyz | invdepth
     int max_free = 15;           // free covisible keyframes besides the current one
     int max_fixed = 20;          // fixed keyframes (all their observations of local points)
+    int max_pts = 0;             // M5: > 0 caps local_ba points for O(1) runtime in repeated visits
     double outlier_px = 3.0;     // level-0 pixels, scaled by the octave
     int iters1 = 5, iters2 = 10;
     double huber2 = 5.991;
@@ -51,7 +52,9 @@ struct ImuBa {
     Vec3 G = Vec3(0, 0, 9.81);
     ImuNoise noise;
     double max_dt = 1.0;
-    double zupt_sigma = 0;  // > 0: zero-velocity prior (m/s) on free keyframes marked still
+    double zupt_sigma = 0;    // > 0: zero-velocity prior (m/s) on free keyframes marked still
+    double zupt_huber = 0.0;  // > 0: Huber loss on ZeroVelCost
+    int max_fixed = -1;       // >= 0: cap fixed_kfs in local_ba (e.g. 1 = gauge anchor only, no scale lock)
 };
 
 struct BaStats {

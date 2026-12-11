@@ -164,6 +164,53 @@ void slerp(const double *a, const double *b, double s, double *q)
 
 bool Sequence::open(const std::string &dir, const Perturb &pt, std::string *err)
 {
+    if (dir.find(',') != std::string::npos) {
+        std::vector<std::string> dirs;
+        for (auto &s : split(dir, ',')) {
+            std::string t = trim(s);
+            if (!t.empty()) dirs.push_back(t);
+        }
+        return open_concat(dirs, pt, err);
+    }
+    return open_single(dir, pt, err);
+}
+
+bool Sequence::open_concat(const std::vector<std::string> &dirs, const Perturb &pt, std::string *err)
+{
+    if (dirs.empty()) {
+        *err = "empty sequence list";
+        return false;
+    }
+    if (!open_single(dirs[0], pt, err)) return false;
+    Perturb sub_pt = pt;
+    sub_pt.start_offset = 0.0;
+    sub_pt.gap_t = -1.0;
+    sub_pt.gap_d = 0.0;
+    for (size_t i = 1; i < dirs.size(); i++) {
+        Sequence sub;
+        if (!sub.open_single(dirs[i], sub_pt, err)) return false;
+        if (sub.kind_ != kind_ || sub.cam_[0].width != cam_[0].width || sub.cam_[0].height != cam_[0].height) {
+            *err = "incompatible sequence in concat: " + dirs[i];
+            return false;
+        }
+        if (sub.img_.front().first <= img_.back().first) {
+            *err = "non-monotonic timestamps in concat: " + dirs[i];
+            return false;
+        }
+        img_.insert(img_.end(), sub.img_.begin(), sub.img_.end());
+        img1_.insert(img1_.end(), sub.img1_.begin(), sub.img1_.end());
+        for (const auto &s : sub.imu_)
+            if (imu_.empty() || s.t > imu_.back().t) imu_.push_back(s);
+        gt_.insert(gt_.end(), sub.gt_.begin(), sub.gt_.end());
+        name_ += "+" + sub.name_;
+    }
+    gap_pending_ = pt.gap_t >= 0.0;
+    ii_ = ki_ = k1_ = 0;
+    return true;
+}
+
+bool Sequence::open_single(const std::string &dir, const Perturb &pt, std::string *err)
+{
     std::string d = dir;
     while (!d.empty() && d.back() == '/') d.pop_back();
     name_ = d.substr(d.find_last_of('/') + 1);

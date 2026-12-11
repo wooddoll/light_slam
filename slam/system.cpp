@@ -30,6 +30,7 @@ void SystemParams::declare(Config *c)
     c->declare("ba.point", "xyz", "local BA point parameterization: xyz | invdepth (free keyframe host)");
     c->declare("ba.max_free", "15", "free covisible keyframes in local BA (besides the new one)");
     c->declare("ba.max_fixed", "20", "fixed keyframes in local BA");
+    c->declare("ba.max_pts", "0", "M5: local BA max points (0 = no cap)");
     c->declare("ba.outlier_px", "3.0", "local BA outlier threshold (level-0 px)");
     c->declare("ba.guard_move", "0.3", "BA guard: max keyframe move / median depth per BA");
     c->declare("ba.guard_rot_deg", "10", "BA guard: max keyframe rotation per BA (deg)");
@@ -93,11 +94,16 @@ void SystemParams::declare(Config *c)
     c->declare("vi.static_min_s", "0.5", "vi.static: shortest still interval used");
     c->declare("vi.ba_acc_k", "15", "vi.ba: accelerometer white noise inflation over the EuRoC datasheet 2.0e-3 (imu_noise_default: 15)");
     c->declare("vi.ba_gyr_k", "7", "vi.ba: gyro white noise inflation over the EuRoC datasheet 1.6968e-4 (imu_noise_default: 7)");
+    c->declare("vi.ba_fixed_max", "-1", "M5: cap fixed_kfs in local_ba when vi.ba is active (-1 = default ba.fixed, 1 = gauge anchor only)");
+    c->declare("vi.init_ba_prior", "0", "M5: MAP prior sigma on ba in vi_init_align when estimate_ba is true (0 = off)");
     c->declare("vi.zupt", "0", "ZUPT: still camera (small KLT flow) blocks frame-count keyframes and puts a zero-velocity prior on still keyframes (needs vi.ba; 1 = on)");
     c->declare("vi.zupt_px", "0.3", "vi.zupt: median KLT flow per frame below this (px)");
     c->declare("vi.zupt_q", "0.5", "vi.zupt: flow quantile compared with vi.zupt_px (0.5 = median)");
     c->declare("vi.zupt_s", "0.3", "vi.zupt: ... for at least this long (s)");
     c->declare("vi.zupt_sigma", "0.01", "vi.zupt: zero-velocity prior sigma (m/s)");
+    c->declare("vi.zupt_acc_std", "0", "M5: vi.zupt max per-axis accel std (m/s^2) over recent window (0 = off)");
+    c->declare("vi.zupt_gyr_max", "0", "M5: vi.zupt max gyro norm (rad/s) over recent window (0 = off)");
+    c->declare("vi.zupt_huber", "0", "M5: vi.zupt Huber loss scale on ZeroVelCost (0 = off)");
     c->declare("vi.gate", "0", "health gate on the vi.check_s alignments: reset the map when the IMU scale jumps or turns non-positive (1 = on)");
     c->declare("vi.gate_jump", "0.3", "vi.gate: |log| of the scale ratio between consecutive checks");
     c->declare("vi.gate_grav", "10", "vi.gate: checks whose gravity is off by more than this (deg) are not trusted (low excitation, b_a trade)");
@@ -134,9 +140,12 @@ void SystemParams::declare(Config *c)
     c->declare("tri.min_parallax_deg", "1.0", "new point minimum parallax");
     c->declare("cull.min_obs", "3", "map point culling: observations needed 2 keyframes after creation");
     c->declare("cull.found_ratio", "0.25", "map point culling: found / visible minimum");
+    c->declare("cull.max_miss", "0", "M5: map point aging: cull after N consecutive visible-but-unmatched frames (0 = off)");
     c->declare("kfcull.redundant", "0.9", "keyframe culling: share of points seen by >= 3 others");
     c->declare("diag.map_dump", "0", "write map_dump.csv at every reset and at the end: keyframe poses, keypoints with descriptors and point ids, points with all descriptors (M4 revisit recall gate, tools/revisit_recall.py)");
     c->declare("diag.points", "0", "write points.csv (new points, final observations) for GT depth checks");
+    c->declare("map.save", "", "M5: save lightweight map binary on finish (empty = off)");
+    c->declare("map.load", "", "M5: load lightweight map binary at start for re-session relocalization (empty = off)");
     c->declare("reloc.prev", "0", "M4: freeze the last good map on reset and relocalize into it with MIH + PnP (0 = off, 1 = during NotInit, 2 = also on keyframe frames before vi.init)");
     c->declare("reloc.lost", "0", "M4: MIH + PnP relocalization against the current map during State::Lost before reset (1 = on)");
     c->declare("reloc.prev_min_kfs", "10", "reloc.prev: minimum keyframes to freeze a map on reset");
@@ -193,6 +202,7 @@ SystemParams SystemParams::from(const Config &c)
     p.ba.point = c.str("ba.point");
     p.ba.max_free = c.integer("ba.max_free");
     p.ba.max_fixed = c.integer("ba.max_fixed");
+    p.ba.max_pts = c.integer("ba.max_pts");
     p.ba.outlier_px = c.num("ba.outlier_px");
     p.ba.guard_move = c.num("ba.guard_move");
     p.ba.guard_rot_deg = c.num("ba.guard_rot_deg");
@@ -224,6 +234,7 @@ SystemParams SystemParams::from(const Config &c)
     p.tri_min_baseline_starved = c.num("tri.min_baseline_starved");
     p.cull_min_obs = c.integer("cull.min_obs");
     p.cull_found_ratio = c.num("cull.found_ratio");
+    p.cull_max_miss = c.integer("cull.max_miss");
     p.kf_redundant = c.num("kfcull.redundant");
     p.diag_points = c.integer("diag.points") != 0;
     p.diag_map_dump = c.integer("diag.map_dump") != 0;
@@ -263,6 +274,8 @@ SystemParams SystemParams::from(const Config &c)
     p.loop_pg_seq_sth_deg = c.num("loop.pg_seq_sth_deg");
     p.loop_pg_huber = c.num("loop.pg_huber");
     p.loop_fuse = c.integer("loop.fuse") != 0;
+    p.map_save = c.str("map.save");
+    p.map_load = c.str("map.load");
     p.klt = c.integer("front.klt") != 0;
     p.klt_fb = c.num("klt.fb_px");
     p.klt_win = c.integer("klt.win");
@@ -307,11 +320,16 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_gate = c.integer("vi.gate") != 0;
     p.vi_ba_acc_k = c.num("vi.ba_acc_k");
     p.vi_ba_gyr_k = c.num("vi.ba_gyr_k");
+    p.vi_ba_fixed_max = c.integer("vi.ba_fixed_max");
+    p.vi_init_ba_prior = c.num("vi.init_ba_prior");
     p.vi_zupt = c.integer("vi.zupt") != 0;
     p.vi_zupt_px = c.num("vi.zupt_px");
     p.vi_zupt_s = c.num("vi.zupt_s");
     p.vi_zupt_q = c.num("vi.zupt_q");
     p.vi_zupt_sigma = c.num("vi.zupt_sigma");
+    p.vi_zupt_acc_std = c.num("vi.zupt_acc_std");
+    p.vi_zupt_gyr_max = c.num("vi.zupt_gyr_max");
+    p.vi_zupt_huber = c.num("vi.zupt_huber");
     if (p.vi_zupt && !p.vi_ba) throw std::runtime_error("vi.zupt needs vi.ba");
     if ((p.track_vi_pred || p.track_vi_bg || p.track_vi_coast_s > 0 || p.track_vi_motion_map) && !p.vi_init)
         throw std::runtime_error("track.vi_* options need vi.init");
@@ -374,6 +392,25 @@ System::System(const Camera &cam, const SystemParams &p, Output *out) : p_(p), m
     pyr_.init(p.orb.scale, p.orb.levels);
     map_.params = p.map;
     prev_map_.params = p.map;
+    if (!p_.map_load.empty()) {
+        MapMeta meta;
+        std::string merr;
+        if (prev_map_.load(p_.map_load, cam_, &meta, &merr)) {
+            prev_vi_done_ = meta.vi_done;
+            prev_has_bias_ = meta.has_bias;
+            prev_ba_ = meta.ba;
+            prev_bg_ = meta.bg;
+            if (meta.has_bias) gyro_bias_ = meta.bg;
+            prev_map_no_ = 0;
+            prev_mih_.build(prev_map_);
+            if (p_.reloc_prev == 0) p_.reloc_prev = 1;
+            if (out_)
+                out_->event("map loaded from %s (%zu kfs, %zu pts, vi=%d)\n", p_.map_load.c_str(), prev_map_.n_keyframes(),
+                            prev_map_.points().size(), (int)meta.vi_done);
+        } else if (out_) {
+            out_->event("map load failed (%s): %s\n", p_.map_load.c_str(), merr.c_str());
+        }
+    }
 }
 
 bool System::track(double t, const cv::Mat &img, const std::vector<ImuSample> &imu, SE3 *T_wb)
@@ -481,6 +518,7 @@ cv::Mat System::normalize_brightness(const cv::Mat &in)
 
 bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
 {
+    if (state_ != State::NotInit && have_last_ && t - last_.t > 10.0) reset("session gap");
     const cv::Mat img = normalize_brightness(img_in);
     cur_ = Frame();
     cur_.id = frame_id_++;
@@ -1120,6 +1158,31 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
             out_->value("flow_med", flow[flow.size() / 2]);
             out_->value("flow_p90", flow[std::min(flow.size() - 1, flow.size() * 9 / 10)]);
         }
+        if (small && (p_.vi_zupt_acc_std > 0 || p_.vi_zupt_gyr_max > 0)) {
+            const double t_win = cur_.t - std::max(0.2, p_.vi_zupt_s);
+            Vec3 am = Vec3::Zero(), a2 = Vec3::Zero(), gm = Vec3::Zero();
+            int n_imu = 0;
+            for (const auto &s : imu_buf_) {
+                if (s.t < t_win || s.t > cur_.t) continue;
+                const Vec3 a(s.acc[0], s.acc[1], s.acc[2]);
+                const Vec3 g = Vec3(s.gyr[0], s.gyr[1], s.gyr[2]) - gyro_bias_;
+                am += a;
+                a2 += a.cwiseProduct(a);
+                gm += g;
+                n_imu++;
+            }
+            if (n_imu < 5) {
+                small = false;
+            } else {
+                am /= n_imu;
+                a2 /= n_imu;
+                const Vec3 var = (a2 - am.cwiseProduct(am)).cwiseMax(0.0);
+                const double acc_std = std::sqrt(var.maxCoeff());
+                const double gyr_norm = (gm / n_imu).norm();
+                if (p_.vi_zupt_acc_std > 0 && acc_std >= p_.vi_zupt_acc_std) small = false;
+                if (p_.vi_zupt_gyr_max > 0 && gyr_norm >= p_.vi_zupt_gyr_max) small = false;
+            }
+        }
         if (!small) zupt_since_ = -1;
         else if (zupt_since_ < 0) zupt_since_ = cur_.t;
         zupt_still_ = small && cur_.t - zupt_since_ >= p_.vi_zupt_s;
@@ -1346,6 +1409,7 @@ void System::search_local_points()
         if (p->normal.dot(v) < 0.5 * d) continue;
         p->track_frame = cur_.id;
         p->n_visible++;
+        p->n_consec_miss++;
         n_vis++;
     }
     if (n_vis > 0) matcher_.search_local(cur_, local_mps_, p_.gftt ? p_.gftt_radius : 1.0);
@@ -1362,6 +1426,7 @@ bool System::track_local_map()
         if (!p) continue;
         if (!cur_.outlier[i]) {
             p->n_found++;
+            p->n_consec_miss = 0;
             n_inliers_++;
         }
     }
@@ -1444,7 +1509,11 @@ void System::local_mapping(KeyFrame *kf)
             ib.noise = imu_noise_default();
             ib.noise.acc_n = 2.0e-3 * p_.vi_ba_acc_k, ib.noise.gyr_n = 1.6968e-4 * p_.vi_ba_gyr_k;
             ib.max_dt = p_.vi_ba_max_dt;
-            if (p_.vi_zupt) ib.zupt_sigma = p_.vi_zupt_sigma;
+            ib.max_fixed = p_.vi_ba_fixed_max;
+            if (p_.vi_zupt) {
+                ib.zupt_sigma = p_.vi_zupt_sigma;
+                ib.zupt_huber = p_.vi_zupt_huber;
+            }
         }
         const BaStats st = local_ba(map_, kf, cam_, pyr_, p_.ba, use_imu ? &ib : nullptr);
         if (use_imu) out_->value("ba_imu", st.n_imu);
@@ -1485,6 +1554,10 @@ void System::cull_points(KeyFrame *kf)
         keep.push_back(p);
     }
     recent_mps_.swap(keep);
+    if (p_.cull_max_miss > 0) {
+        for (auto *p : local_mps_)
+            if (p && !p->bad && p->n_consec_miss >= p_.cull_max_miss) map_.set_bad(p);
+    }
 }
 
 int System::create_points(KeyFrame *kf)
@@ -2041,6 +2114,7 @@ void System::vi_step()
     for (KeyFrame *k : kfs) in.push_back({k->t, k->T_cw});
     ViInitOptions o;
     o.max_g_ratio_err = p_.vi_max_g_ratio_err;
+    o.ba_prior_sigma = p_.vi_init_ba_prior;
     o.estimate_ba = check && p_.vi_check_ba;
     bool used_static = false;
     if (!check && p_.vi_static && vi_static_end_ - vi_static_ref_ >= p_.vi_static_min_s && std::abs(all.front()->t - vi_static_ref_) < 1e-6) {
@@ -2468,6 +2542,33 @@ void System::loop_step(KeyFrame *kf)
 
 void System::finish()
 {
+    if (!p_.map_save.empty()) {
+        const Map *m = &map_;
+        MapMeta meta;
+        meta.vi_done = vi_done_;
+        const auto kfs = map_.keyframes();
+        for (auto it = kfs.rbegin(); it != kfs.rend(); ++it) {
+            if (!(*it)->has_imu) continue;
+            meta.has_bias = true;
+            meta.ba = (*it)->ba;
+            meta.bg = (*it)->bg;
+            break;
+        }
+        if ((int)map_.n_keyframes() < p_.reloc_prev_min_kfs && (int)prev_map_.n_keyframes() >= p_.reloc_prev_min_kfs &&
+            (!p_.vi_init || prev_vi_done_)) {
+            m = &prev_map_;
+            meta.vi_done = prev_vi_done_;
+            meta.has_bias = prev_has_bias_;
+            meta.ba = prev_ba_;
+            meta.bg = prev_bg_;
+        }
+        std::string merr;
+        if (m->save(p_.map_save, meta, &merr))
+            out_->event("map saved to %s (%zu kfs, %zu pts, vi=%d)\n", p_.map_save.c_str(), m->n_keyframes(),
+                        m->points().size(), (int)meta.vi_done);
+        else
+            out_->event("map save failed (%s): %s\n", p_.map_save.c_str(), merr.c_str());
+    }
     discard_prev_map();
     dump_keyframes();
     dump_points();
