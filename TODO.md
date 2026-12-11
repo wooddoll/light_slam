@@ -183,20 +183,19 @@
   - M2 구성 OpenLORIS 첫 결과(`ol_m2`, `ol_td`): office 7개 ATE 3~57 mm. home1-4는 sdrift90 48%(td 적용 후 15%, 1회 실행), cafe1-2는 32%로 붕괴 기준을 넘는다. M3 판정 세트에 OpenLORIS 14개를 넣는다
 - [ ] Local BA 점 표현 `1/d`(자유 KF host) vs XYZ 재판정을 M2 마무리 또는 M3 안정화 직후로 앞당긴다. M1 보류 사유(V1 섭동 붕괴)가 M2에서 0이 되었고, `1/d`는 M7 `1×1` 스칼라 Schur의 전제다
 
-## M4. MIH 루프 클로저 & 4-DoF Pose Graph
+## M4. MIH 루프 클로저 & 4-DoF Pose Graph ✅ 완료 (`reports/M4.md`, 2026-12-11)
 
 - *(2026-12-10 계획 수정: M3 완료 조건 대기 없이 조기 착수. 재방문 드리프트 보정 및 리셋 시 MIH 재위치로 `quick_fail` 연쇄 차단)*
 - [x] **시작 게이트:** 재방문 매칭 재현율을 실제 지도로 확인 (2026-12-10, `reports/M4.md` 2절, **통과**): `diag.map_dump`, `tools/revisit_recall.py`. 0–60° 시도의 2 s 창 성공률 이전 지도 EuRoC 86%, 로봇 79%, 같은 지도 91%, 74%. 60° 이상은 ≈0. EPnP 거울 해 발견(깊이 부호 검사 필수), 근접 오차(0.3~1 m) 다수는 지도 국소 오차
 - [x] 리셋 시 직전 지도로 재위치 (`reports/M4.md` 3절, **채택 → `config/m4_*.cfg`**, 2026-12-10): `slam/mih.{h,cpp}`(16-bit × 16조각, 다중 descriptor, stop-bucket, 깊이 부호 검사 PnP) + `reloc.prev=1` + `KeyFrame::imu_break`/`vi_check_after_t_`. 섭동 100 붕괴 0, 리셋 189 → 149(−21%, V2_03 121 → 81), 로봇 16 리셋 44 → 41 / ATE 0.144 → 0.142 m(`cid_apartment1_3` 0.299 → 0.266 m). `reloc.prev=2`·`reloc.lost=1`(4-DoF PG 전)은 기각
-- [ ] 재방문 약한 곳 원인: V1_03(흐림) 같은 지도 2 s 창 74%, home1-1 38%, home1-4 59% (`results/M4/csv/rv_*_pairs.csv`)
-- [x] MIH 통합 (16-bit × 16조각, stop-bucket), 다중 descriptor 색인 (`slam/mih.{h,cpp}`, `tests/test_m4.cpp`; 직전 지도 재위치 + 현재 지도 증분 색인·flat direct-indexed 버킷 완료, 2026-12-11)
-- [x] 2차 검증: 2-point 4-DoF PnP + 2회 연속 일치 + yaw 일관성 게이트 2° (`slam/pnp4dof.{h,cpp}`, `reports/M4.md` 4절, 2026-12-11)
-  - [x] 경쟁 가설 검사 (`vio_test` E7, considerations 1-2): 최적 모델의 외곽점에서 2등 모델을 따로 찾아 지지 수 × 2 ≤ 최적 지지 수일 때만 수락(`m4l2` 27개 시퀀스에서 `reject rival=42`, gross 오수락 0/457)
-- [ ] 루프 접합부 MapPoint fuse + 접합부 KF만의 소규모 BA 1회 (considerations 2.3-1): `loop.fuse` 옵션 구현 완료(기본 off), 4-DoF pose graph 뒤 A/B 평가 및 소규모 접합부 BA 추가 남음
-- [x] 4-DoF Pose Graph (yaw σ 3°, 순차 yaw σ 0.1°/m, Huber 3σ), `map → odom` 분리 출력 (`slam/pose_graph.{h,cpp}`, `loop.enable=1` 채택 → `config/m4_*.cfg`, `reports/M4.md` 4절, 2026-12-11): EuRoC 11 `kf_traj` ATE6 gmean 0.082→0.076 m, `rev_t90` 평균 0.114→0.091 m(−20%, gmean 0.073 m), `odom` RPE 악화 0%
-- [x] GT 오수락 검사 (`tools/loop_check.py`, 위치 `> 0.3 m` 또는 yaw `> 5°`, 출처별 분리 집계, 2026-12-11): `m4l2` 27개 시퀀스 457건 중 치명적 오매칭(gross) 0건(0.0%). 엄격 기준 14건(3.1%: EuRoC 국소 yaw 5.1–8.2° 6건 / `cid_office_3` 지도 스케일 0.488 기인 위치 8건)
-  - [x] 0% 목표용 추가 게이트 구현 (`loop.min_inl=30`, `loop.max_dp=1.5 m`, `loop.min_spread_px=30`): EuRoC 위치 오수락 0건, 로봇 회전 오수락 0건 달성. 남은 6건(국소 yaw)은 자세 공분산 게이트 등으로 추가 검증
-- [ ] 비용: 시도당 검색 시간 p50/max (`m4l2` `-j 4` 병렬 기준 `loop_ms` p50 53.9–59.0 ms, `pg_ms` p50 6.5 ms; 단독 idle 측정 및 대표 descriptor 색인/검색 주기 최적화로 E8 기준 4–7 ms 수준까지 단축 필요)
+- [ ] (후속/백로그) 재방문 약한 곳 원인: V1_03(흐림) 같은 지도 2 s 창 74%, home1-1 38%, home1-4 59% (`results/M4/csv/rv_*_pairs.csv`)
+- [x] MIH 통합 (16-bit × 16조각, stop-bucket), 다중 descriptor 색인 (`slam/mih.{h,cpp}`, `tests/test_m4.cpp`; 직전 지도 재위치 + 현재 지도 연령 게이트 증분 색인·하드웨어 `popcnt`·대표 descriptor 1개 색인 + 다중 descriptor 이웃 매칭 완료, 2026-12-11)
+- [x] 2차 검증: 2-point 4-DoF PnP + 2회 연속 일치 + yaw 일관성 게이트 2° (`slam/pnp4dof.{h,cpp}`, `reports/M4.md` 4~5절, 2026-12-11)
+  - [x] 경쟁 가설 검사 (`vio_test` E7, considerations 1-2): 최적 모델의 외곽점에서 2등 모델을 따로 찾아 지지 수 × 2 ≤ 최적 지지 수일 때만 수락(`m4l3` 27개 시퀀스 gross 오수락 0/458, 섭동 100회 0/2,755)
+- [x] 루프 접합부 MapPoint fuse A/B 판정 (`reports/M4.md` 5.3절, 2026-12-11): `loop.fuse=1`은 `map→odom` 분리를 깨뜨려 `cid_apartment1_3` 리셋 36→40, odom RPE +27~82%, `V2_03` `kf_traj` ATE +21% 악화 → **기각(기본 off 유지)**
+- [x] 4-DoF Pose Graph (yaw σ 3°, 순차 yaw σ 0.1°/m, Huber 3σ), `map → odom` 분리 출력 (`slam/pose_graph.{h,cpp}`, `loop.enable=1` 채택 → `config/m4_*.cfg`, `reports/M4.md` 4~5절, 2026-12-11): EuRoC 11 `kf_traj` ATE6 gmean 0.0817→0.0753 m (−7.8%), `rev_t90` 평균 0.114→0.095 m (gmean 0.0731 m), `odom` RPE 악화 0% (26/27 바이트 동일), 섭동 100회 붕괴 0 / 리셋 149→147
+- [x] GT 오수락 검사 (`tools/loop_check.py`, 위치 `> 0.3 m` 또는 yaw `> 5°`, 2026-12-11): EuRoC 잔여 국소 yaw 오수락 6건의 원인이 body `+x` 수직 상방(pitch −80°~−86°)에서의 ZYX Euler 짐벌락임을 규명해 world-+z twist yaw(`atan2(R10−R01, R00+R11)`) + 지오데식 `yaw_mo`로 수정(`reports/M4.md` 5.1·5.4절). `m4l3` EuRoC 깨끗한 11 **0/261 (0.00%)**, 섭동 100 **0/2,755 (0.00%)**, 로봇(스케일 0.488인 `cid_office_3` 제외) **0/62 (0.00%)**, 전체 gross·회전 오수락 **0%** 달성
+- [x] 비용 (`reports/M4.md` 5.1·5.2·5.4절, 2026-12-11): 하드웨어 `popcnt` + 스크래치 버퍼 + 연령 게이트 색인 + `loop.mih_rep_desc=1`, `vote_ham=40`, `query_kps=350`, `stop=32`로 단독 idle `loop_ms` p50 `46.2–51.0 ms` → **`1.66–6.72 ms`** (병렬 `-j 4` EuRoC **6.49 ms** / 로봇 **6.71 ms** / 섭동 100 **7.58 ms**, 목표 `< 10 ms` 달성)
 
 ## M5. 장기 주행 & 다중 세션
 

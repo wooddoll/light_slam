@@ -29,12 +29,15 @@ struct MihParams {
     int stop_bucket = 128;  // skip hash buckets larger than this (0 = unlimited)
     int top_k = 3;          // number of distinct candidate keyframes returned
     int covis_nbr = 10;     // covisible neighbors pooled for neighborhood matching
+    int max_query_kps = 0;  // cap query keypoints by corner response (0 = all)
+    bool match_rep_only = false;  // match only representative descriptor descs[0] per MapPoint
     double pnp_reproj_px = 4.0;
     int pnp_iters = 200;
 };
 
 class MihIndex {
 public:
+    void set_max_desc_per_pt(int n) { max_desc_per_pt_ = n; }
     void build(const Map &map);
     // Incremental indexing for live loop-closure queries: register a keyframe and any new
     // points / descriptors observed by it.
@@ -69,6 +72,7 @@ private:
     };
     static constexpr size_t kNumBuckets = 16u * 65536u;
 
+    int max_desc_per_pt_ = 0;    // 0 = all descriptors per point; N > 0 = cap at first N descriptors
     std::vector<KeyFrame *> kfs_;
     std::unordered_map<long, int> kf_idx_;
     std::vector<MapPoint *> pts_;
@@ -81,6 +85,11 @@ private:
     std::vector<int> bucket_sz_;
     std::vector<int> next_;
     std::vector<int> entry_desc_;
+    // Reusable scratch buffers for zero-allocation queries.
+    mutable std::vector<int> seen_;
+    mutable int seen_epoch_ = 0;
+    mutable std::vector<int> votes_;
+    mutable std::vector<uint8_t> kf_excl_;
 };
 
 }  // namespace ls

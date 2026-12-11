@@ -546,12 +546,243 @@ static void test_pose_graph()
     }
 }
 
+static void test_twist_yaw()
+{
+    const double deg = M_PI / 180.0;
+    auto Rx = [](double a) -> Mat3 { return Eigen::AngleAxisd(a, Vec3::UnitX()).toRotationMatrix(); };
+    auto Ry = [](double a) -> Mat3 { return Eigen::AngleAxisd(a, Vec3::UnitY()).toRotationMatrix(); };
+
+    // 1. Planar poses: yaw_of_R(Rz(th)) == th across (-pi, pi).
+    const double planar_angles[] = {-3.0, -2.1, -M_PI * 0.5, -0.3, 0.0, 0.4, M_PI * 0.5, 2.2, 3.0};
+    for (double th : planar_angles) {
+        const double err = std::abs(PoseGraph::yaw_of_R(PoseGraph::Rz(th)) - th);
+        CHECK(err < 1e-12, "yaw_of_R(Rz(th)) matches th within 1e-12");
+    }
+
+    // 2. Left equivariance at steep EuRoC-like pitch (-86 deg) + roll + arbitrary yaw.
+    const double pitch = -86.0 * deg;
+    const double rolls[] = {-0.75, 0.0, 0.35, 1.1};
+    const double yaws[] = {-2.5, -0.8, 0.0, 1.2, 2.9};
+    const double shifts[] = {-2.7, -0.45, 0.7, 2.1};
+    for (double roll : rolls) {
+        for (double yaw : yaws) {
+            const Mat3 R = PoseGraph::Rz(yaw) * Ry(pitch) * Rx(roll);
+            const double y0 = PoseGraph::yaw_of_R(R);
+            for (double a : shifts) {
+                const double ya = PoseGraph::yaw_of_R(PoseGraph::Rz(a) * R);
+                const double eq_err = std::abs(PoseGraph::wrap_angle(ya - (y0 + a)));
+                CHECK(eq_err < 1e-12, "yaw_of_R left-equivariant under Rz(a) at -86 deg pitch");
+            }
+        }
+    }
+
+    // 3. Tilt stability at -86 deg pitch and geodesic yaw-shift recovery under 1.0 deg tilt error.
+    const Mat3 R_raw = PoseGraph::Rz(0.7) * Ry(pitch) * Rx(0.3);
+    const double y_raw = PoseGraph::yaw_of_R(R_raw);
+    const double dtilt = 0.5 * deg;
+    const Mat3 pert_poses[] = {Rx(dtilt) * R_raw, Ry(dtilt) * R_raw, R_raw * Rx(dtilt), R_raw * Ry(dtilt)};
+    for (const Mat3 &Rp : pert_poses) {
+        const double dy_deg = std::abs(PoseGraph::wrap_angle(PoseGraph::yaw_of_R(Rp) - y_raw)) / deg;
+        CHECK(dy_deg < 1.0, "0.5 deg tilt perturbation changes yaw_of_R by < 1.0 deg at -86 deg pitch");
+    }
+
+    const double true_shift = 1.25;
+    const Mat3 R_tilt_err = Rx(0.8 * deg) * Ry(0.6 * deg);  // ~1.0 deg combined tilt error
+    const Mat3 R_pnp = PoseGraph::Rz(true_shift) * R_tilt_err * R_raw;
+    const double rec_shift = PoseGraph::yaw_of_R(R_pnp * R_raw.transpose());
+    const double shift_err_deg = std::abs(PoseGraph::wrap_angle(rec_shift - true_shift)) / deg;
+    CHECK(shift_err_deg < 0.1, "geodesic yaw_of_R(R_pnp * R_raw^T) recovers yaw shift within 0.1 deg");
+}
+
+static void test_mih_opts()
+{
+    std::mt19937 rng(707);
+
+    auto make_single_query = [](const uint8_t *d) {
+        Features f;
+        f.desc = cv::Mat(1, 32, CV_8U);
+        f.kps.emplace_back(100.0f, 100.0f, 1.0f);
+        f.kpu.emplace_back(100.0, 100.0);
+        std::memcpy(f.desc.ptr<uint8_t>(0), d, 32);
+        return f;
+    };
+
+    // 1. set_max_desc_per_pt(1) vs 0 on a MapPoint with 3 distinct descriptors.
+    {
+        Map map;
+        KeyFrame *kf = map.new_keyframe();
+        kf->T_cw = SE3(Mat3::Identity(), Vec3::Zero());
+        kf->f = std::make_shared<Features>();
+        kf->mps.assign(1, nullptr);
+
+        MapPoint *pt = map.new_point(Vec3(0.0, 0.0, 4.0), kf);
+        for (int k = 0; k < 3; k++) {
+            MapPoint::Desc d;
+            fill_desc(d.d, rng);
+            pt->descs.push_back(d);
+        }
+        map.add_obs(pt, kf, 0);
+
+        MihParams mp;
+        mp.min_votes = 1;
+        mp.vote_ham = 10;
+        mp.stop_bucket = 128;
+
+        const Features q0 = make_single_query(pt->descs[0].d);
+        const Features q1 = make_single_query(pt->descs[1].d);
+        const Features q2 = make_single_query(pt->descs[2].d);
+
+        MihIndex mih1;
+        mih1.set_max_desc_per_pt(1);
+        mih1.build(map);
+        int v = 0;
+        std::vector<KeyFrame *> c0 = mih1.query(q0, mp, &v);
+        CHECK(c0.size() == 1 && c0[0] == kf && v == 1, "max_desc_per_pt(1) matches descs[0]");
+        CHECK(mih1.query(q1, mp, &v).empty() && v == 0, "max_desc_per_pt(1) does not index descs[1]");
+        CHECK(mih1.query(q2, mp, &v).empty() && v == 0, "max_desc_per_pt(1) does not index descs[2]");
+
+        MihIndex mih0;
+        mih0.set_max_desc_per_pt(0);
+        mih0.build(map);
+        CHECK(mih0.query(q0, mp, &v).size() == 1 && v == 1, "max_desc_per_pt(0) matches descs[0]");
+        CHECK(mih0.query(q1, mp, &v).size() == 1 && v == 1, "max_desc_per_pt(0) matches descs[1]");
+        CHECK(mih0.query(q2, mp, &v).size() == 1 && v == 1, "max_desc_per_pt(0) matches descs[2]");
+    }
+
+    // 2. max_query_kps, match_rep_only, and scratch-buffer reuse in query_excluding.
+    {
+        Map map;
+        auto make_kf = [&](const SE3 &T) {
+            KeyFrame *k = map.new_keyframe();
+            k->T_cw = T;
+            k->f = std::make_shared<Features>();
+            return k;
+        };
+        KeyFrame *kf0 = make_kf(SE3(Mat3::Identity(), Vec3::Zero()));
+        KeyFrame *kf1 = make_kf(SE3(Mat3::Identity(), Vec3(-5.0, 0.0, 0.0)));
+        constexpr int N = 20;
+        kf0->mps.assign(N, nullptr);
+        kf1->mps.assign(N, nullptr);
+
+        std::vector<MapPoint *> pts0, pts1;
+        for (int i = 0; i < N; i++) {
+            MapPoint *p0 = map.new_point(Vec3(0.1 * i, 0.0, 4.0), kf0);
+            MapPoint::Desc d0, d1;
+            fill_desc(d0.d, rng);
+            fill_desc(d1.d, rng);
+            p0->descs.push_back(d0);
+            p0->descs.push_back(d1);
+            map.add_obs(p0, kf0, i);
+            pts0.push_back(p0);
+
+            MapPoint *p1 = map.new_point(Vec3(5.0 + 0.1 * i, 0.0, 4.0), kf1);
+            MapPoint::Desc qd;
+            fill_desc(qd.d, rng);
+            p1->descs.push_back(qd);
+            map.add_obs(p1, kf1, i);
+            pts1.push_back(p1);
+        }
+
+        MihIndex mih;
+        mih.build(map);
+
+        // Place low-response keypoints matching kf1 first (0..19) and high-response keypoints
+        // matching kf0 second (20..39), so max_query_kps must rank by kp.response, not index.
+        Features qf;
+        qf.desc = cv::Mat(2 * N, 32, CV_8U);
+        for (int i = 0; i < N; i++) {
+            cv::KeyPoint kp_lo((float)(50 + i), 50.0f, 1.0f);
+            kp_lo.response = 10.0f + (float)i;
+            qf.kps.push_back(kp_lo);
+            qf.kpu.emplace_back(50.0 + i, 50.0);
+            uint8_t *dst = qf.desc.ptr<uint8_t>(i);
+            std::memcpy(dst, pts1[i]->descs[0].d, 32);
+            flip_bits(dst, 4, rng);
+        }
+        for (int i = 0; i < N; i++) {
+            cv::KeyPoint kp_hi((float)(200 + i), 150.0f, 1.0f);
+            kp_hi.response = 100.0f + (float)i;
+            qf.kps.push_back(kp_hi);
+            qf.kpu.emplace_back(200.0 + i, 150.0);
+            uint8_t *dst = qf.desc.ptr<uint8_t>(N + i);
+            std::memcpy(dst, pts0[i]->descs[0].d, 32);
+            flip_bits(dst, 4, rng);
+        }
+
+        MihParams mp;
+        mp.min_votes = 10;
+        mp.vote_ham = 30;
+        mp.match_ham = 30;
+        mp.stop_bucket = 128;
+        mp.top_k = 3;
+
+        int v_all = 0;
+        const std::vector<KeyFrame *> cands_all = mih.query(qf, mp, &v_all);
+        CHECK(cands_all.size() == 2 && v_all == N, "unrestricted query finds both kf0 and kf1");
+
+        mp.max_query_kps = N;  // half of the 2*N keypoints
+        int v_sub1 = 0, v_sub2 = 0;
+        const std::vector<KeyFrame *> cands_sub1 = mih.query(qf, mp, &v_sub1);
+        const std::vector<KeyFrame *> cands_sub2 = mih.query(qf, mp, &v_sub2);
+        CHECK(cands_sub1.size() == 1 && cands_sub1[0] == kf0 && v_sub1 == N,
+              "max_query_kps selects highest-response keypoints and returns kf0");
+        CHECK(cands_sub1 == cands_sub2 && v_sub1 == v_sub2,
+              "max_query_kps selection is deterministic");
+
+        // match_rep_only = true matches using descs[0] only.
+        Features q_d0, q_d1;
+        q_d0.desc = cv::Mat(N, 32, CV_8U);
+        q_d1.desc = cv::Mat(N, 32, CV_8U);
+        for (int i = 0; i < N; i++) {
+            q_d0.kps.emplace_back(100.0f + (float)i, 100.0f, 1.0f);
+            q_d0.kpu.emplace_back(100.0 + i, 100.0);
+            std::memcpy(q_d0.desc.ptr<uint8_t>(i), pts0[i]->descs[0].d, 32);
+            flip_bits(q_d0.desc.ptr<uint8_t>(i), 4, rng);
+
+            q_d1.kps.emplace_back(100.0f + (float)i, 100.0f, 1.0f);
+            q_d1.kpu.emplace_back(100.0 + i, 100.0);
+            std::memcpy(q_d1.desc.ptr<uint8_t>(i), pts0[i]->descs[1].d, 32);
+            flip_bits(q_d1.desc.ptr<uint8_t>(i), 4, rng);
+        }
+        std::vector<std::pair<int, MapPoint *>> matches;
+        mp.match_rep_only = false;
+        MihIndex::match_neighborhood(q_d1, kf0, mp, &matches);
+        CHECK((int)matches.size() == N, "match_rep_only=false matches descs[1]");
+        mp.match_rep_only = true;
+        MihIndex::match_neighborhood(q_d1, kf0, mp, &matches);
+        CHECK(matches.empty(), "match_rep_only=true skips descs[1]");
+        MihIndex::match_neighborhood(q_d0, kf0, mp, &matches);
+        CHECK((int)matches.size() == N, "match_rep_only=true still matches descs[0]");
+
+        // Scratch-buffer reuse across consecutive query_excluding calls.
+        mp.max_query_kps = 0;
+        const std::unordered_set<long> excl_none;
+        const std::unordered_set<long> excl_kf0{kf0->id};
+        int ref_votes = 0, ref_excl_votes = 0;
+        const std::vector<KeyFrame *> ref_cands = mih.query_excluding(qf, mp, excl_none, &ref_votes);
+        const std::vector<KeyFrame *> ref_excl_cands = mih.query_excluding(qf, mp, excl_kf0, &ref_excl_votes);
+        CHECK(ref_excl_cands.size() == 1 && ref_excl_cands[0] == kf1 && ref_excl_votes == N,
+              "query_excluding returns kf1 when kf0 is excluded");
+        for (int rep = 0; rep < 4; rep++) {
+            int v1 = 0, v2 = 0;
+            const std::vector<KeyFrame *> c1 = mih.query_excluding(qf, mp, excl_none, &v1);
+            const std::vector<KeyFrame *> c2 = mih.query_excluding(qf, mp, excl_kf0, &v2);
+            CHECK(c1 == ref_cands && v1 == ref_votes,
+                  "consecutive query_excluding calls return identical candidates and votes (no excl)");
+            CHECK(c2 == ref_excl_cands && v2 == ref_excl_votes,
+                  "consecutive query_excluding calls return identical candidates and votes (with excl)");
+        }
+    }
+}
+
 int main()
 {
     test_mih_and_pnp();
     test_mih_incremental();
     test_pnp4dof();
     test_pose_graph();
+    test_twist_yaw();
+    test_mih_opts();
     if (fails == 0) std::printf("test_m4: all checks passed\n");
     return fails ? 1 : 0;
 }

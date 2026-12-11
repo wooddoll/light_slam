@@ -11,10 +11,55 @@ namespace ls {
 
 namespace {
 
-inline int hamming_u64(const uint64_t a[4], const uint64_t b[4])
+#if defined(__GNUC__) && (defined(__x86_64__) || defined(__i386__))
+#define LS_POPCNT_ATTR __attribute__((target("popcnt")))
+#else
+#define LS_POPCNT_ATTR
+#endif
+
+LS_POPCNT_ATTR inline int hamming_u64(const uint64_t a[4], const uint64_t b[4])
 {
     return __builtin_popcountll(a[0] ^ b[0]) + __builtin_popcountll(a[1] ^ b[1]) +
            __builtin_popcountll(a[2] ^ b[2]) + __builtin_popcountll(a[3] ^ b[3]);
+}
+
+LS_POPCNT_ATTR void match_nb_popcnt(const Features &f, int n_nb,
+                                    const std::vector<std::array<uint64_t, 4>> &nb_desc,
+                                    const std::vector<int> &nb_pt_start,
+                                    int match_ham, double match_ratio,
+                                    std::vector<int> *best_kp)
+{
+    best_kp->assign(n_nb, -1);
+    std::vector<int> best_dist(n_nb, 256);
+    const int n_kp = (int)f.size();
+    const auto *nb_ptr = nb_desc.data();
+    const int *st_ptr = nb_pt_start.data();
+    for (int j = 0; j < n_kp; j++) {
+        uint64_t qw[4];
+        std::memcpy(qw, f.d(j), 32);
+        int b1 = 256, b2 = 256, bp = -1;
+        for (int pi = 0; pi < n_nb; pi++) {
+            int d = 256;
+            const int s0 = st_ptr[pi], s1 = st_ptr[pi + 1];
+            for (int di = s0; di < s1; di++) {
+                const int hd = hamming_u64(qw, nb_ptr[di].data());
+                if (hd < d) d = hd;
+            }
+            if (d < b1) {
+                b2 = b1;
+                b1 = d;
+                bp = pi;
+            } else if (d < b2) {
+                b2 = d;
+            }
+        }
+        if (bp < 0 || b1 > match_ham) continue;
+        if (b2 < 256 && b1 >= match_ratio * b2) continue;
+        if (b1 < best_dist[bp]) {
+            best_dist[bp] = b1;
+            (*best_kp)[bp] = j;
+        }
+    }
 }
 
 }  // namespace
@@ -39,6 +84,10 @@ void MihIndex::clear()
     bucket_sz_.clear();
     next_.clear();
     entry_desc_.clear();
+    seen_.clear();
+    seen_epoch_ = 0;
+    votes_.clear();
+    kf_excl_.clear();
 }
 
 void MihIndex::add_point(MapPoint *p)
@@ -58,7 +107,8 @@ void MihIndex::add_point(MapPoint *p)
     } else {
         pi = it->second;
     }
-    const int n_descs = (int)p->descs.size();
+    int n_descs = (int)p->descs.size();
+    if (max_desc_per_pt_ > 0 && n_descs > max_desc_per_pt_) n_descs = max_desc_per_pt_;
     for (int di_local = pt_ndesc_[pi]; di_local < n_descs; di_local++) {
         const uint8_t *d = p->descs[di_local].d;
         const int flat_i = (int)descs_.size();
@@ -109,60 +159,93 @@ std::vector<KeyFrame *> MihIndex::query(const Features &f, const MihParams &p, i
     return query_excluding(f, p, kEmpty, best_votes);
 }
 
-std::vector<KeyFrame *> MihIndex::query_excluding(const Features &f, const MihParams &p,
-                                                  const std::unordered_set<long> &exclude_kfs,
-                                                  int *best_votes) const
+LS_POPCNT_ATTR std::vector<KeyFrame *> MihIndex::query_excluding(const Features &f, const MihParams &p,
+                                                                 const std::unordered_set<long> &exclude_kfs,
+                                                                 int *best_votes) const
 {
     if (best_votes) *best_votes = 0;
     if (pts_.empty() || kfs_.empty() || head_.empty() || f.size() == 0 || f.desc.empty()) return {};
 
-    std::vector<int> votes(kfs_.size(), 0);
-    std::vector<int> seen(descs_.size(), -1);
-    std::vector<uint8_t> pt_bad(pts_.size(), 0);
-    for (size_t i = 0; i < pts_.size(); i++) pt_bad[i] = pts_[i]->bad ? 1 : 0;
-    const int n_kp = (int)f.size();
-    const int stop = p.stop_bucket;
+    const int n_kfs = (int)kfs_.size();
+    const int n_kp_all = (int)f.size();
+    std::vector<int> q_idx;
+    const bool sub = (p.max_query_kps > 0 && n_kp_all > p.max_query_kps);
+    if (sub) {
+        q_idx.resize(n_kp_all);
+        for (int j = 0; j < n_kp_all; j++) q_idx[j] = j;
+        std::nth_element(q_idx.begin(), q_idx.begin() + p.max_query_kps, q_idx.end(), [&](int a, int b) {
+            const float ra = f.kps[a].response, rb = f.kps[b].response;
+            if (ra != rb) return ra > rb;
+            return a < b;
+        });
+        q_idx.resize(p.max_query_kps);
+        std::sort(q_idx.begin(), q_idx.end());  // deterministic order
+    }
+    const int n_kp = sub ? (int)q_idx.size() : n_kp_all;
+    votes_.assign(n_kfs, 0);
+    kf_excl_.assign(n_kfs, 0);
+    for (long id : exclude_kfs) {
+        auto kit = kf_idx_.find(id);
+        if (kit != kf_idx_.end()) kf_excl_[kit->second] = 1;
+    }
+    if (seen_.size() < descs_.size()) seen_.resize(descs_.size(), 0);
+    if (seen_epoch_ > 1000000000 - n_kp) {
+        std::fill(seen_.begin(), seen_.end(), 0);
+        seen_epoch_ = 0;
+    }
+    const int base_stamp = seen_epoch_ + 1;
+    seen_epoch_ += n_kp;
 
-    for (int j = 0; j < n_kp; j++) {
+    const int stop = p.stop_bucket;
+    const int *head_ptr = head_.data();
+    const int *bsz_ptr = bucket_sz_.data();
+    const int *next_ptr = next_.data();
+    const int *edesc_ptr = entry_desc_.data();
+    const FlatDesc *desc_ptr = descs_.data();
+    MapPoint *const *pts_ptr = pts_.data();
+    int *seen_ptr = seen_.data();
+
+    for (int qi = 0; qi < n_kp; qi++) {
+        const int j = sub ? q_idx[qi] : qi;
         const uint8_t *qd = f.d(j);
         uint64_t qw[4];
         std::memcpy(qw, qd, 32);
+        const int stamp = base_stamp + qi;
         int b1 = 256, bp = -1;
         for (uint32_t c = 0; c < 16; c++) {
             const uint32_t key = (c << 16) | ((uint32_t)qd[2 * c] << 8) | (uint32_t)qd[2 * c + 1];
-            const int sz = bucket_sz_[key];
+            const int sz = bsz_ptr[key];
             if (sz == 0 || (stop > 0 && sz > stop)) continue;
-            for (int e = head_[key]; e >= 0; e = next_[e]) {
-                const int di = entry_desc_[e];
-                if (seen[di] == j) continue;
-                seen[di] = j;
-                const int pi = descs_[di].pt_idx;
-                if (pt_bad[pi]) continue;
-                const int d = hamming_u64(qw, descs_[di].w);
+            for (int e = head_ptr[key]; e >= 0; e = next_ptr[e]) {
+                const int di = edesc_ptr[e];
+                if (seen_ptr[di] == stamp) continue;
+                seen_ptr[di] = stamp;
+                const int pi = desc_ptr[di].pt_idx;
+                if (pts_ptr[pi]->bad) continue;
+                const int d = hamming_u64(qw, desc_ptr[di].w);
                 if (d < b1 || (d == b1 && pi < bp)) b1 = d, bp = pi;
             }
         }
         if (bp >= 0 && b1 <= p.vote_ham) {
-            for (const auto &o : pts_[bp]->obs) {
+            for (const auto &o : pts_ptr[bp]->obs) {
                 if (!o.first || o.first->bad) continue;
-                if (!exclude_kfs.empty() && exclude_kfs.count(o.first->id)) continue;
                 auto kit = kf_idx_.find(o.first->id);
-                if (kit != kf_idx_.end()) votes[kit->second]++;
+                if (kit != kf_idx_.end() && !kf_excl_[kit->second]) votes_[kit->second]++;
             }
         }
     }
 
     // Rank keyframes by vote count (desc), tie-break by id (asc) for determinism.
     std::vector<int> order;
-    order.reserve(kfs_.size());
-    for (int i = 0; i < (int)kfs_.size(); i++)
-        if (!kfs_[i]->bad && votes[i] >= p.min_votes) order.push_back(i);
+    order.reserve(n_kfs);
+    for (int i = 0; i < n_kfs; i++)
+        if (!kfs_[i]->bad && !kf_excl_[i] && votes_[i] >= p.min_votes) order.push_back(i);
     std::sort(order.begin(), order.end(), [&](int a, int b) {
-        if (votes[a] != votes[b]) return votes[a] > votes[b];
+        if (votes_[a] != votes_[b]) return votes_[a] > votes_[b];
         return kfs_[a]->id < kfs_[b]->id;
     });
     if (order.empty()) return {};
-    if (best_votes) *best_votes = votes[order.front()];
+    if (best_votes) *best_votes = votes_[order.front()];
 
     // Pick up to top_k candidates; skip keyframes covisible with an already-selected one so
     // multiple candidates cover distinct views/places.
@@ -205,16 +288,17 @@ void MihIndex::match_neighborhood(const Features &f, const KeyFrame *kb, const M
     if (nb.empty()) return;
     std::sort(nb.begin(), nb.end(), [](MapPoint *a, MapPoint *b) { return a->id < b->id; });
 
-    // Flatten neighborhood descriptors for cache-friendly inline popcnt matching.
+    // Flatten neighborhood descriptors for cache-friendly inline hardware popcnt matching.
     const int n_nb = (int)nb.size();
     std::vector<std::array<uint64_t, 4>> nb_desc;
     std::vector<int> nb_pt_start(n_nb + 1, 0);
-    nb_desc.reserve(n_nb * 2);
+    nb_desc.reserve(p.match_rep_only ? n_nb : n_nb * 2);
     for (int pi = 0; pi < n_nb; pi++) {
         nb_pt_start[pi] = (int)nb_desc.size();
-        for (const auto &desc : nb[pi]->descs) {
+        const size_t nd = p.match_rep_only ? std::min<size_t>(1, nb[pi]->descs.size()) : nb[pi]->descs.size();
+        for (size_t di = 0; di < nd; di++) {
             std::array<uint64_t, 4> w;
-            std::memcpy(w.data(), desc.d, 32);
+            std::memcpy(w.data(), nb[pi]->descs[di].d, 32);
             nb_desc.push_back(w);
         }
     }
@@ -222,35 +306,8 @@ void MihIndex::match_neighborhood(const Features &f, const KeyFrame *kb, const M
 
     // For each query keypoint, find best and 2nd-best MapPoint (Lowe ratio across distinct points).
     // Enforce 1-to-1 per MapPoint keeping the smallest Hamming distance.
-    std::vector<int> best_kp(n_nb, -1);
-    std::vector<int> best_dist(n_nb, 256);
-    const int n_kp = (int)f.size();
-    for (int j = 0; j < n_kp; j++) {
-        uint64_t qw[4];
-        std::memcpy(qw, f.d(j), 32);
-        int b1 = 256, b2 = 256, bp = -1;
-        for (int pi = 0; pi < n_nb; pi++) {
-            int d = 256;
-            const int s0 = nb_pt_start[pi], s1 = nb_pt_start[pi + 1];
-            for (int di = s0; di < s1; di++) {
-                const int hd = hamming_u64(qw, nb_desc[di].data());
-                if (hd < d) d = hd;
-            }
-            if (d < b1) {
-                b2 = b1;
-                b1 = d;
-                bp = pi;
-            } else if (d < b2) {
-                b2 = d;
-            }
-        }
-        if (bp < 0 || b1 > p.match_ham) continue;
-        if (b2 < 256 && b1 >= p.match_ratio * b2) continue;
-        if (b1 < best_dist[bp]) {
-            best_dist[bp] = b1;
-            best_kp[bp] = j;
-        }
-    }
+    std::vector<int> best_kp;
+    match_nb_popcnt(f, n_nb, nb_desc, nb_pt_start, p.match_ham, p.match_ratio, &best_kp);
 
     matches->reserve(n_nb);
     for (int pi = 0; pi < n_nb; pi++) {

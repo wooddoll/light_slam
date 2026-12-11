@@ -45,7 +45,8 @@ def quat_to_R(w, x, y, z):
 
 
 def yaw_of_R(R):
-    return math.atan2(R[1, 0], R[0, 0])
+    """Singularity-free world-+z twist yaw (= 2 * atan2(q_z, q_w)), matching PoseGraph::yaw_of_R."""
+    return math.atan2(R[1, 0] - R[0, 1], R[0, 0] + R[1, 1])
 
 
 def slerp(a, b, s):

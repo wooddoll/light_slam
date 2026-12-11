@@ -50,7 +50,10 @@ public:
     };
 
     static double wrap_angle(double a) { return std::remainder(a, 2.0 * M_PI); }
-    static double yaw_of_R(const Mat3 &R) { return std::atan2(R(1, 0), R(0, 0)); }
+    // Singularity-free world-+z twist yaw (= 2 * atan2(q_z, q_w)): equivariant under left Rz(a),
+    // identical to atan2(R(1,0), R(0,0)) for planar poses, and free of the pitch=+-90 deg gimbal
+    // lock that affects EuRoC (where the IMU body +x axis points nearly vertical).
+    static double yaw_of_R(const Mat3 &R) { return std::atan2(R(1, 0) - R(0, 1), R(0, 0) + R(1, 1)); }
     static Mat3 Rz(double th)
     {
         const double c = std::cos(th), s = std::sin(th);

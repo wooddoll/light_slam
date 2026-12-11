@@ -152,6 +152,10 @@ void SystemParams::declare(Config *c)
     c->declare("loop.min_time_gap", "10.0", "loop: minimum time gap between loop candidates (s)");
     c->declare("loop.mih_stop", "64", "loop: incremental MIH stop-bucket cap (0 = unlimited)");
     c->declare("loop.mih_votes", "15", "loop: minimum MIH votes for a candidate keyframe");
+    c->declare("loop.mih_vote_ham", "50", "loop: max Hamming distance for a query descriptor to vote in MIH");
+    c->declare("loop.mih_rep_desc", "0", "loop: representative descriptor mode (0 = all K<=4, 1 = 1 desc in MIH index, 2 = 1 desc in MIH and neighborhood match)");
+    c->declare("loop.mih_query_kps", "0", "loop: cap MIH query keypoints by corner response (0 = all)");
+    c->declare("loop.every", "1", "loop: run MIH loop search every N-th eligible keyframe (always runs while confirming a candidate)");
     c->declare("loop.top_k", "1", "loop: max MIH candidate keyframes verified per keyframe");
     c->declare("loop.min_inl", "30", "loop: minimum 4-DoF PnP inliers");
     c->declare("loop.max_dp", "1.5", "loop: max relative translation norm ||dp|| to anchor keyframe (m; 0 = unlimited)");
@@ -238,6 +242,10 @@ SystemParams SystemParams::from(const Config &c)
     p.loop_min_time_gap = c.num("loop.min_time_gap");
     p.loop_mih_stop = c.integer("loop.mih_stop");
     p.loop_mih_votes = c.integer("loop.mih_votes");
+    p.loop_mih_vote_ham = c.integer("loop.mih_vote_ham");
+    p.loop_mih_rep_desc = c.integer("loop.mih_rep_desc");
+    p.loop_mih_query_kps = c.integer("loop.mih_query_kps");
+    p.loop_every = std::max(1, c.integer("loop.every"));
     p.loop_top_k = c.integer("loop.top_k");
     p.loop_min_inl = c.integer("loop.min_inl");
     p.loop_max_dp = c.num("loop.max_dp");
@@ -1945,6 +1953,7 @@ void System::reset(const std::string &reason)
     lost_reloc_streak_ = 0;
     lost_reloc_hit_ = false;
     loop_mih_.clear();
+    loop_pending_kfs_.clear();
     pg_.clear();
     loop_cand_valid_ = false;
     loop_cand_streak_ = 0;
@@ -2223,13 +2232,25 @@ PoseGraphParams System::pg_params() const
 void System::loop_init_from_map()
 {
     const PoseGraphParams pg_p = pg_params();
-    loop_mih_.build(map_);
+    loop_mih_.clear();
+    loop_mih_.set_max_desc_per_pt(p_.loop_mih_rep_desc > 0 ? 1 : 0);
+    loop_pending_kfs_.clear();
     pg_.clear();
     loop_cand_valid_ = false;
     loop_cand_streak_ = 0;
-    for (KeyFrame *k : map_.keyframes()) {
+    const std::vector<KeyFrame *> kfs = map_.keyframes();
+    const double t_last = kfs.empty() ? 0.0 : kfs.back()->t;
+    const int n_kfs = (int)kfs.size();
+    for (int i = 0; i < n_kfs; i++) {
+        KeyFrame *k = kfs[i];
         const SE3 T_wb = k->T_cw.inv() * cam_.T_bc.inv();
-        pg_.add_node(k->id, k->t, T_wb, pg_p);
+        const int idx = pg_.add_node(k->id, k->t, T_wb, pg_p);
+        // Age-gate MIH indexing: only index keyframes already past min_kf_gap & min_time_gap
+        // (avoids indexing ephemeral culled points and recent keyframes).
+        if (n_kfs - 1 - idx >= p_.loop_min_kf_gap && t_last - k->t >= p_.loop_min_time_gap)
+            loop_mih_.add_keyframe(k);
+        else
+            loop_pending_kfs_.push_back({idx, k});
     }
 }
 
@@ -2261,17 +2282,30 @@ void System::loop_fuse_junction(KeyFrame *kf, KeyFrame *kb, const std::vector<st
 void System::loop_step(KeyFrame *kf)
 {
     if (!kf || kf->bad || !kf->f || kf->f->desc.empty()) return;
-    if (loop_mih_.empty() || pg_.empty()) loop_init_from_map();
+    if (pg_.empty()) loop_init_from_map();
 
     const PoseGraphParams pg_p = pg_params();
     const SE3 T_wb_raw = kf->T_cw.inv() * cam_.T_bc.inv();
     const int cur_idx = pg_.add_node(kf->id, kf->t, T_wb_raw, pg_p);
 
-    // Search for loop candidates only if the map has enough history beyond min_kf_gap.
-    if (cur_idx >= p_.loop_min_kf_gap) {
+    // Flush mature keyframes into the live MIH index once they pass min_kf_gap & min_time_gap
+    // (after point culling and keyframe culling have removed ephemeral features).
+    while (!loop_pending_kfs_.empty()) {
+        const auto &front = loop_pending_kfs_.front();
+        if (cur_idx - front.first < p_.loop_min_kf_gap) break;
+        if (kf->t - front.second->t < p_.loop_min_time_gap) break;
+        if (front.second && !front.second->bad) loop_mih_.add_keyframe(front.second);
+        loop_pending_kfs_.pop_front();
+    }
+
+    // Search for loop candidates only if the MIH index has eligible old keyframes.
+    const bool do_search = !loop_mih_.empty() && cur_idx >= p_.loop_min_kf_gap &&
+                           (p_.loop_every <= 1 || loop_cand_streak_ > 0 ||
+                            ((cur_idx - p_.loop_min_kf_gap) % p_.loop_every == 0));
+    if (do_search) {
         const auto t_loop = std::chrono::steady_clock::now();
 
-        // Build exclusion set: recent pose-graph nodes, time-close keyframes, and 1st/2nd-order covisible neighbors.
+        // Build exclusion set: recent pose-graph nodes, time-close keyframes, and 1st-order covisible neighbors.
         std::unordered_set<long> exclude;
         exclude.insert(kf->id);
         const int recent_start = std::max(0, cur_idx - p_.loop_min_kf_gap + 1);
@@ -2288,10 +2322,13 @@ void System::loop_step(KeyFrame *kf)
         }
 
         MihParams mp;
+        mp.vote_ham = p_.loop_mih_vote_ham;
         mp.stop_bucket = p_.loop_mih_stop;
         mp.min_votes = p_.loop_mih_votes;
         mp.top_k = std::max(1, p_.loop_top_k);
         mp.covis_nbr = 6;
+        mp.max_query_kps = p_.loop_mih_query_kps;
+        mp.match_rep_only = p_.loop_mih_rep_desc >= 2;
         int best_votes = 0;
         n_loop_tries_++;
         const std::vector<KeyFrame *> cands = loop_mih_.query_excluding(*kf->f, mp, exclude, &best_votes);
@@ -2358,9 +2395,13 @@ void System::loop_step(KeyFrame *kf)
             }
 
             // Relative 4-DoF measurement (anchor -> cur) in anchor node's body yaw frame.
+            // Use the geodesic SO(2)_z yaw correction from T_wb_pnp * T_wb_raw^T so small PnP
+            // tilt errors do not couple into yaw on steeply pitched poses (e.g. EuRoC body +x up).
             const SE3 T_wb_old = anchor->T_cw.inv() * cam_.T_bc.inv();
             const double th_old = PoseGraph::yaw_of_R(T_wb_old.R);
-            const double th_pnp = PoseGraph::yaw_of_R(T_wb_pnp.R);
+            const double th_raw = PoseGraph::yaw_of_R(T_wb_raw.R);
+            const double yaw_mo = PoseGraph::yaw_of_R(T_wb_pnp.R * T_wb_raw.R.transpose());
+            const double th_pnp = PoseGraph::wrap_angle(th_raw + yaw_mo);
             const Vec3 dp = PoseGraph::Rz(-th_old) * (T_wb_pnp.t - T_wb_old.t);
             const double dth = PoseGraph::wrap_angle(th_pnp - th_old);
             if (p_.loop_max_dp > 0.0 && dp.norm() > p_.loop_max_dp) continue;
@@ -2376,8 +2417,6 @@ void System::loop_step(KeyFrame *kf)
             }
 
             // Implied map -> odom correction for 2-consecutive agreement check.
-            const double th_raw = PoseGraph::yaw_of_R(T_wb_raw.R);
-            const double yaw_mo = PoseGraph::wrap_angle(th_pnp - th_raw);
             const Vec3 t_mo = T_wb_pnp.t - PoseGraph::Rz(yaw_mo) * T_wb_raw.t;
 
             if (p_.loop_consist <= 1) {
@@ -2422,8 +2461,9 @@ void System::loop_step(KeyFrame *kf)
         out_->value("loop_ms", ms_since(t_loop));
     }
 
-    // Incrementally register this keyframe and its map points into the live MIH index.
-    loop_mih_.add_keyframe(kf);
+    // Queue this keyframe for age-gated MIH indexing once it passes min_kf_gap & min_time_gap.
+    if (loop_pending_kfs_.empty() || loop_pending_kfs_.back().second != kf)
+        loop_pending_kfs_.push_back({cur_idx, kf});
 }
 
 void System::finish()

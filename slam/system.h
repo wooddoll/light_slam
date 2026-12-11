@@ -155,6 +155,10 @@ struct SystemParams {
     double loop_min_time_gap = 10.0;
     int loop_mih_stop = 64;
     int loop_mih_votes = 15;
+    int loop_mih_vote_ham = 50;
+    int loop_mih_rep_desc = 0;  // 0: all K<=4 descs, 1: 1 rep desc in MIH index, 2: also in neighborhood match
+    int loop_mih_query_kps = 0; // cap query keypoints by response in MIH voting (0 = all)
+    int loop_every = 1;         // search every N-th eligible KF (always searches when streak > 0)
     int loop_top_k = 1;
     int loop_min_inl = 30;
     double loop_max_dp = 1.5;
@@ -335,6 +339,7 @@ private:
     int n_lost_reloc_ = 0;
     // M4: live incremental MIH loop closure + 4-DoF Pose Graph
     MihIndex loop_mih_;
+    std::deque<std::pair<int, KeyFrame *>> loop_pending_kfs_;  // (pg_idx, kf) awaiting age-gated MIH indexing
     PoseGraph pg_;
     bool loop_cand_valid_ = false;
     double loop_cand_t_ = -1.0;
