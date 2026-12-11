@@ -8,6 +8,8 @@ add_library(light_slam
   map.cpp
   matcher.cpp
   mih.cpp
+  pnp4dof.cpp
+  pose_graph.cpp
   optimizer.cpp
   output.cpp
   system.cpp

@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <random>
+#include <unordered_set>
 #include <vector>
 
 #include <opencv2/core.hpp>
@@ -11,6 +12,8 @@
 #include "camera.h"
 #include "map.h"
 #include "mih.h"
+#include "pnp4dof.h"
+#include "pose_graph.h"
 
 using namespace ls;
 
@@ -145,9 +148,410 @@ static void test_mih_and_pnp()
     CHECK(!bad_ok, "solve_pnp rejects random outlier correspondences");
 }
 
+static void test_mih_incremental()
+{
+    std::mt19937 rng(101);
+    Map map;
+    auto make_kf = [&](const SE3 &T) {
+        KeyFrame *k = map.new_keyframe();
+        k->T_cw = T;
+        k->f = std::make_shared<Features>();
+        return k;
+    };
+
+    KeyFrame *kf0 = make_kf(SE3(Mat3::Identity(), Vec3(0, 0, 0)));
+    KeyFrame *kf1 = make_kf(SE3(Mat3::Identity(), Vec3(-5.0, 0, 0)));
+    KeyFrame *kf_bad = make_kf(SE3(Mat3::Identity(), Vec3(-10.0, 0, 0)));
+    kf0->mps.assign(40, nullptr);
+    kf1->mps.assign(40, nullptr);
+    kf_bad->mps.assign(20, nullptr);
+    kf_bad->bad = true;
+
+    std::vector<MapPoint *> pts0;
+    std::vector<MapPoint::Desc> second_descs;
+    std::uniform_real_distribution<double> ux(-1.5, 1.5), uy(-1.0, 1.0), uz(2.5, 6.0);
+    for (int i = 0; i < 40; i++) {
+        MapPoint *p = map.new_point(Vec3(ux(rng), uy(rng), uz(rng)), kf0);
+        MapPoint::Desc d0;
+        fill_desc(d0.d, rng);
+        p->descs.push_back(d0);
+        map.add_obs(p, kf0, i);
+        pts0.push_back(p);
+
+        MapPoint::Desc d1;
+        fill_desc(d1.d, rng);
+        second_descs.push_back(d1);
+    }
+    for (int i = 0; i < 40; i++) {
+        MapPoint *p = map.new_point(Vec3(5.0 + ux(rng), uy(rng), uz(rng)), kf1);
+        MapPoint::Desc d0;
+        fill_desc(d0.d, rng);
+        p->descs.push_back(d0);
+        map.add_obs(p, kf1, i);
+    }
+    for (int i = 0; i < 20; i++) {
+        MapPoint *p = map.new_point(Vec3(10.0 + ux(rng), uy(rng), uz(rng)), kf_bad);
+        MapPoint::Desc d0;
+        fill_desc(d0.d, rng);
+        p->descs.push_back(d0);
+        map.add_obs(p, kf_bad, i);
+    }
+
+    MihIndex mih;
+    mih.add_keyframe(kf0);
+    CHECK(mih.n_points() == 40, "add_keyframe indexes kf0 points");
+    mih.add_keyframe(kf_bad);
+    CHECK(mih.n_points() == 40, "add_keyframe skips bad keyframe");
+
+    // Append a 2nd descriptor to existing points in kf0 and call add_point incrementally.
+    Features q_second;
+    q_second.desc = cv::Mat(40, 32, CV_8U);
+    for (int i = 0; i < 40; i++) {
+        q_second.kps.emplace_back(100.0f + i, 100.0f, 1.0f);
+        q_second.kpu.emplace_back(100.0 + i, 100.0);
+        uint8_t *dst = q_second.desc.ptr<uint8_t>(i);
+        std::memcpy(dst, second_descs[i].d, 32);
+        flip_bits(dst, 6, rng);
+    }
+
+    MihParams mp;
+    mp.min_votes = 10;
+    mp.stop_bucket = 128;
+    int votes_before = 0;
+    const std::vector<KeyFrame *> before_cands = mih.query(q_second, mp, &votes_before);
+    CHECK(before_cands.empty(), "2nd descriptor not matched before incremental add_point");
+
+    for (int i = 0; i < 40; i++) {
+        pts0[i]->descs.push_back(second_descs[i]);
+        mih.add_point(pts0[i]);
+    }
+    CHECK(mih.n_points() == 40, "incremental add_point does not duplicate existing points");
+
+    int votes_after = 0;
+    const std::vector<KeyFrame *> after_cands = mih.query(q_second, mp, &votes_after);
+    CHECK(!after_cands.empty() && after_cands[0] == kf0 && votes_after >= 30,
+          "incremental add_point indexes newly appended descriptor");
+
+    // Register kf1 and verify query_excluding skips excluded and bad keyframes.
+    mih.add_keyframe(kf1);
+    CHECK(mih.n_points() == 80, "add_keyframe adds kf1 points");
+
+    // Share 25 of pts0 with kf1 so querying q_second votes for both kf0 and kf1.
+    for (int i = 0; i < 25; i++) map.add_obs(pts0[i], kf1, i);
+    std::unordered_set<long> excl{kf0->id};
+    int votes_excl = 0;
+    const std::vector<KeyFrame *> excl_cands = mih.query_excluding(q_second, mp, excl, &votes_excl);
+    CHECK(!excl_cands.empty() && excl_cands[0] == kf1, "query_excluding skips excluded kf0 and returns kf1");
+
+    // Mark kf1 bad and check query_excluding returns empty when kf0 is also excluded.
+    kf1->bad = true;
+    const std::vector<KeyFrame *> bad_cands = mih.query_excluding(q_second, mp, excl, &votes_excl);
+    CHECK(bad_cands.empty(), "query_excluding skips bad keyframe");
+}
+
+static void test_pnp4dof()
+{
+    Camera c;
+    c.width = 752;
+    c.height = 480;
+    c.fx = 458.65;
+    c.fy = 457.29;
+    c.cx = 367.21;
+    c.cy = 248.37;
+    c.T_bc[0] = c.T_bc[5] = c.T_bc[10] = c.T_bc[15] = 1.0;
+    PinholeCamera cam;
+    cam.init(c);
+    Pyramid pyr;
+    pyr.init(1.2, 8);
+
+    // 1. Minimal solve_p2p_up on a general tilted camera (non-zero roll, pitch, yaw, and translation).
+    {
+        const Vec3 w_tilt(0.32, -0.41, 0.57);
+        const Mat3 R_cw = Eigen::AngleAxisd(w_tilt.norm(), w_tilt.normalized()).toRotationMatrix();
+        const Vec3 t_cw(0.45, -0.30, 1.10);
+        const SE3 T_true(R_cw, t_cw);
+        const Vec3 up_c = R_cw * Vec3(0.0, 0.0, 1.0);
+
+        const Vec3 X0(-1.2, 0.8, 3.5);
+        const Vec3 X1(1.4, -0.9, 5.4);
+        const Vec3 f0 = (T_true * X0).normalized();
+        const Vec3 f1 = (T_true * X1).normalized();
+
+        SE3 sols[2];
+        const int ns = solve_p2p_up(f0, X0, f1, X1, up_c, sols);
+        CHECK(ns >= 1, "solve_p2p_up returns at least 1 solution");
+        double best_pos = 1e9, best_rot = 1e9;
+        for (int s = 0; s < ns; s++) {
+            const double pe = (sols[s].center() - T_true.center()).norm();
+            const double re = Eigen::AngleAxisd(sols[s].R * T_true.R.transpose()).angle() * 180.0 / M_PI;
+            best_pos = std::min(best_pos, pe);
+            best_rot = std::min(best_rot, re);
+        }
+        CHECK(best_pos < 1e-4, "solve_p2p_up position error < 1e-4 m");
+        CHECK(best_rot < 1e-3, "solve_p2p_up rotation error < 1e-3 deg");
+    }
+
+    // 2. solve_pnp_4dof on 40 valid matches + 15 outliers, plus determinism check.
+    {
+        std::mt19937 rng(202);
+        Map map;
+        KeyFrame *kf = map.new_keyframe();
+        const Vec3 w_true(0.24, -0.19, 0.48);
+        const SE3 T_true(Eigen::AngleAxisd(w_true.norm(), w_true.normalized()).toRotationMatrix(),
+                           Vec3(0.35, -0.25, 0.65));
+        const Vec3 up_c = T_true.R * Vec3(0.0, 0.0, 1.0);
+
+        Features f;
+        std::vector<std::pair<int, MapPoint *>> matches;
+        std::uniform_real_distribution<double> ux(-1.5, 1.5), uy(-1.0, 1.0), uz(2.5, 7.0);
+        for (int i = 0; i < 40; i++) {
+            const Vec3 Xc(ux(rng), uy(rng), uz(rng));
+            const Vec3 Xw = T_true.inv() * Xc;
+            MapPoint *mp = map.new_point(Xw, kf);
+            const Vec2 uv = cam.project(Xc);
+            cv::KeyPoint kp((float)uv.x(), (float)uv.y(), 1.0f);
+            kp.octave = 0;
+            f.kps.push_back(kp);
+            f.kpu.push_back(uv);
+            matches.emplace_back(i, mp);
+        }
+        std::uniform_real_distribution<double> u_px(20.0, 730.0), v_px(20.0, 460.0);
+        for (int i = 0; i < 15; i++) {
+            const Vec3 Xw = T_true.inv() * Vec3(ux(rng), uy(rng), uz(rng));
+            MapPoint *mp = map.new_point(Xw, kf);
+            const Vec2 uv(u_px(rng), v_px(rng));
+            cv::KeyPoint kp((float)uv.x(), (float)uv.y(), 1.0f);
+            kp.octave = 0;
+            f.kps.push_back(kp);
+            f.kpu.push_back(uv);
+            matches.emplace_back(40 + i, mp);
+        }
+
+        Pnp4Options opt;
+        const Pnp4Result r1 = solve_pnp_4dof(f, matches, cam, pyr, up_c, opt, 777ULL);
+        const Pnp4Result r2 = solve_pnp_4dof(f, matches, cam, pyr, up_c, opt, 777ULL);
+        CHECK(r1.ok && r1.reject_reason == 0, "solve_pnp_4dof succeeds on 40 inliers + 15 outliers");
+        CHECK((int)r1.inliers.size() >= 38, "solve_pnp_4dof recovers inliers");
+        const double pos_err = (r1.T_cw.center() - T_true.center()).norm();
+        const double rot_err = Eigen::AngleAxisd(r1.T_cw.R * T_true.R.transpose()).angle() * 180.0 / M_PI;
+        CHECK(pos_err < 2e-3, "solve_pnp_4dof position error < 2 mm");
+        CHECK(rot_err < 0.1, "solve_pnp_4dof rotation error < 0.1 deg");
+        CHECK(r1.ok == r2.ok && r1.inliers.size() == r2.inliers.size() &&
+                  (r1.T_cw.t - r2.T_cw.t).norm() == 0.0 && (r1.T_cw.R - r2.T_cw.R).norm() == 0.0,
+              "solve_pnp_4dof is deterministic with the same seed");
+    }
+
+    // 3. Competitive hypothesis rejection (reject_reason == 3): 25 inliers for Pose A, 22 for Pose B.
+    {
+        std::mt19937 rng(303);
+        Map map;
+        KeyFrame *kf = map.new_keyframe();
+        const SE3 T_a(Mat3::Identity(), Vec3(0.0, 0.0, 0.0));
+        const SE3 T_b(Mat3::Identity(), Vec3(-2.0, 0.0, 0.0));  // 2.0 m camera-center separation
+        const Vec3 up_c(0.0, 0.0, 1.0);
+
+        Features f;
+        std::vector<std::pair<int, MapPoint *>> matches;
+        std::uniform_real_distribution<double> ux(-1.4, 1.4), uy(-0.9, 0.9), uz(3.0, 6.0);
+        for (int i = 0; i < 25; i++) {
+            const Vec3 Xc(ux(rng), uy(rng), uz(rng));
+            MapPoint *mp = map.new_point(T_a.inv() * Xc, kf);
+            const Vec2 uv = cam.project(Xc);
+            cv::KeyPoint kp((float)uv.x(), (float)uv.y(), 1.0f);
+            kp.octave = 0;
+            f.kps.push_back(kp);
+            f.kpu.push_back(uv);
+            matches.emplace_back(i, mp);
+        }
+        for (int i = 0; i < 22; i++) {
+            const Vec3 Xc(ux(rng), uy(rng), uz(rng));
+            MapPoint *mp = map.new_point(T_b.inv() * Xc, kf);
+            const Vec2 uv = cam.project(Xc);
+            cv::KeyPoint kp((float)uv.x(), (float)uv.y(), 1.0f);
+            kp.octave = 0;
+            f.kps.push_back(kp);
+            f.kpu.push_back(uv);
+            matches.emplace_back(25 + i, mp);
+        }
+
+        Pnp4Options opt;
+        opt.min_inliers = 20;
+        opt.rival_dist = 0.5;
+        opt.rival_ratio = 2.0;
+        const Pnp4Result res = solve_pnp_4dof(f, matches, cam, pyr, up_c, opt, 555ULL);
+        CHECK(!res.ok && res.reject_reason == 3, "competitive hypothesis triggers reject_reason == 3");
+    }
+
+    // 4. Tilt gate rejection (reject_reason == 5) when up_c is rotated by 10 deg from true gravity.
+    {
+        std::mt19937 rng(404);
+        Map map;
+        KeyFrame *kf = map.new_keyframe();
+        const SE3 T_true(Mat3::Identity(), Vec3(0.0, 0.0, 0.0));
+        const Vec3 up_c_bad = Eigen::AngleAxisd(10.0 * M_PI / 180.0, Vec3::UnitX()).toRotationMatrix() * Vec3(0, 0, 1);
+
+        Features f;
+        std::vector<std::pair<int, MapPoint *>> matches;
+        std::uniform_real_distribution<double> ux(-0.25, 0.25), uy(-0.25, 0.25), uz(3.9, 4.1);
+        for (int i = 0; i < 40; i++) {
+            const Vec3 Xc(ux(rng), uy(rng), uz(rng));
+            MapPoint *mp = map.new_point(T_true.inv() * Xc, kf);
+            const Vec2 uv = cam.project(Xc);
+            cv::KeyPoint kp((float)uv.x(), (float)uv.y(), 1.0f);
+            kp.octave = 0;
+            f.kps.push_back(kp);
+            f.kpu.push_back(uv);
+            matches.emplace_back(i, mp);
+        }
+
+        Pnp4Options opt;
+        const Pnp4Result res = solve_pnp_4dof(f, matches, cam, pyr, up_c_bad, opt, 888ULL);
+        CHECK(!res.ok && res.reject_reason == 5, "10-deg tilt mismatch triggers reject_reason == 5");
+    }
+
+    // 5. 2D spread gate rejection (reject_reason == 6) when all inliers are within 5 px.
+    {
+        std::mt19937 rng(505);
+        Map map;
+        KeyFrame *kf = map.new_keyframe();
+        const SE3 T_true(Mat3::Identity(), Vec3(0.0, 0.0, 0.0));
+        const Vec3 up_c(0.0, 0.0, 1.0);
+
+        Features f;
+        std::vector<std::pair<int, MapPoint *>> matches;
+        std::uniform_real_distribution<double> du(-2.4, 2.4), dv(-2.4, 2.4), uz(2.0, 8.0);
+        for (int i = 0; i < 30; i++) {
+            const Vec2 uv(cam.cx + du(rng), cam.cy + dv(rng));
+            const Vec2 xn = cam.normalize(uv);
+            const double z = uz(rng);
+            const Vec3 Xc(xn.x() * z, xn.y() * z, z);
+            MapPoint *mp = map.new_point(T_true.inv() * Xc, kf);
+            cv::KeyPoint kp((float)uv.x(), (float)uv.y(), 1.0f);
+            kp.octave = 0;
+            f.kps.push_back(kp);
+            f.kpu.push_back(uv);
+            matches.emplace_back(i, mp);
+        }
+
+        Pnp4Options opt;
+        opt.reproj_px = 0.5;       // 5 * reproj_px = 2.5 px so pairs inside the 5 px patch pass angular check
+        opt.min_spread_px = 30.0;
+        const Pnp4Result res = solve_pnp_4dof(f, matches, cam, pyr, up_c, opt, 999ULL);
+        CHECK(!res.ok && res.reject_reason == 6, "clustered inliers trigger reject_reason == 6");
+    }
+}
+
+static void test_pose_graph()
+{
+    // 1. 40-node circular loop with accumulated yaw/position drift, true loop edge (0 -> 39),
+    //    cost reduction, closure accuracy, and map_to_odom() consistency.
+    {
+        PoseGraph pg;
+        PoseGraphParams opt;
+        opt.sp_per_m = 0.05;
+        opt.sth_per_m_deg = 1.0;
+        opt.loop_sp = 1e-3;
+        opt.loop_sth_deg = 0.02;
+        opt.gn_iters = 20;
+
+        constexpr int N = 40;
+        constexpr double R = 5.0;
+        const double dth_step_true = 2.0 * M_PI / (double)(N - 1);
+
+        // True circular poses (node 39 coincides with node 0).
+        auto true_pose = [&](int i) -> SE3 {
+            const double th = dth_step_true * i;
+            const Vec3 p(R * (std::cos(th) - 1.0), R * std::sin(th), 0.0);
+            return SE3(PoseGraph::Rz(th), p);
+        };
+
+        // Accumulate drifted odometry poses starting from node 0.
+        double th_odom = 0.0;
+        Vec3 p_odom = Vec3::Zero();
+        const double yaw_drift_per_step = 0.25 * M_PI / 180.0;  // ~9.75 deg total
+        const double scale_drift = 1.02;
+        for (int i = 0; i < N; i++) {
+            if (i > 0) {
+                const SE3 T_prev = true_pose(i - 1);
+                const SE3 T_cur = true_pose(i);
+                const Vec3 dp_step = PoseGraph::Rz(-dth_step_true * (i - 1)) * (T_cur.t - T_prev.t) * scale_drift;
+                p_odom += PoseGraph::Rz(th_odom) * dp_step;
+                th_odom = PoseGraph::wrap_angle(th_odom + dth_step_true + yaw_drift_per_step);
+            }
+            const Mat3 R_rp = Eigen::AngleAxisd(0.05, Vec3::UnitX()).toRotationMatrix();
+            const SE3 T_wb(PoseGraph::Rz(th_odom) * R_rp, p_odom);
+            const int idx = pg.add_node(100 + i, (double)i, T_wb, opt);
+            CHECK(idx == i, "add_node returns sequential index");
+        }
+
+        const double drift_pos = (pg.node(N - 1).p - pg.node(0).p).norm();
+        CHECK(drift_pos > 0.5, "drifted open loop has significant closure gap before optimization");
+
+        // True loop edge between node 0 and node 39 (identical true 4-DoF pose).
+        CHECK(pg.add_loop_edge(0, N - 1, Vec3::Zero(), 0.0, opt), "add_loop_edge succeeds");
+        const double cost_before = pg.total_cost(opt.huber);
+        CHECK(pg.optimize(opt), "pose graph optimize succeeds");
+        const double cost_after = pg.total_cost(opt.huber);
+        CHECK(cost_after < 0.05 * cost_before, "pose graph cost drops dramatically after optimization");
+
+        const double close_pos = (pg.node(N - 1).p - pg.node(0).p).norm();
+        const double close_yaw_deg =
+            std::abs(PoseGraph::wrap_angle(pg.node(N - 1).th - pg.node(0).th)) * 180.0 / M_PI;
+        CHECK(close_pos < 1e-2, "node 39 closes to node 0 within 1e-2 m");
+        CHECK(close_yaw_deg < 0.1, "node 39 closes to node 0 within 0.1 deg");
+
+        for (int i = 0; i < N; i++) {
+            Vec3 t_mo;
+            double yaw_mo = 0.0;
+            pg.map_to_odom(i, &t_mo, &yaw_mo);
+            const Vec3 p_reconstructed = PoseGraph::Rz(yaw_mo) * pg.node(i).p0 + t_mo;
+            CHECK((pg.node(i).p - p_reconstructed).norm() < 1e-10,
+                  "map_to_odom satisfies p_map == Rz(yaw_mo) * p_raw + t_mo");
+        }
+    }
+
+    // 2. Huber robustness: gross +5 m outlier loop edge alongside true loop edge.
+    {
+        auto run_with_huber = [](double huber_val) -> double {
+            PoseGraph pg;
+            PoseGraphParams opt;
+            opt.sp_per_m = 0.02;
+            opt.loop_sp = 0.05;
+            opt.loop_sth_deg = 3.0;
+            opt.huber = huber_val;
+            opt.gn_iters = 20;
+
+            constexpr int N = 20;
+            std::vector<Vec3> p_true(N);
+            for (int i = 0; i < N; i++) {
+                const double ang = 2.0 * M_PI * i / (double)(N - 1);
+                p_true[i] = Vec3(2.0 * (std::cos(ang) - 1.0), 2.0 * std::sin(ang), 0.0);
+                pg.add_node(i, (double)i, SE3(PoseGraph::Rz(ang), p_true[i]), opt);
+            }
+            // True loop edge (0 -> 19) and gross +5 m outlier loop edge (2 -> 15).
+            pg.add_loop_edge(0, N - 1, Vec3::Zero(), 0.0, opt);
+            const Vec3 dp_15_true = PoseGraph::Rz(-pg.node(2).th0) * (p_true[15] - p_true[2]);
+            const double dth_15_true = PoseGraph::wrap_angle(pg.node(15).th0 - pg.node(2).th0);
+            pg.add_loop_edge(2, 15, dp_15_true + Vec3(5.0, 0.0, 0.0), dth_15_true, opt);
+            pg.optimize(opt);
+
+            double max_err = 0.0;
+            for (int i = 0; i < N; i++) max_err = std::max(max_err, (pg.node(i).p - p_true[i]).norm());
+            return max_err;
+        };
+
+        const double err_huber = run_with_huber(3.0);
+        const double err_l2 = run_with_huber(0.0);
+        CHECK(err_huber < 0.25 * err_l2, "Huber (3.0) keeps error much smaller than L2 (0.0) under +5 m outlier");
+    }
+}
+
 int main()
 {
     test_mih_and_pnp();
+    test_mih_incremental();
+    test_pnp4dof();
+    test_pose_graph();
     if (fails == 0) std::printf("test_m4: all checks passed\n");
     return fails ? 1 : 0;
 }

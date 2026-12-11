@@ -2,18 +2,90 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <unordered_set>
 
 #include <opencv2/calib3d.hpp>
 
 namespace ls {
 
+namespace {
+
+inline int hamming_u64(const uint64_t a[4], const uint64_t b[4])
+{
+    return __builtin_popcountll(a[0] ^ b[0]) + __builtin_popcountll(a[1] ^ b[1]) +
+           __builtin_popcountll(a[2] ^ b[2]) + __builtin_popcountll(a[3] ^ b[3]);
+}
+
+}  // namespace
+
+size_t MihIndex::n_buckets() const
+{
+    size_t n = 0;
+    for (int sz : bucket_sz_)
+        if (sz > 0) n++;
+    return n;
+}
+
 void MihIndex::clear()
 {
     kfs_.clear();
     kf_idx_.clear();
     pts_.clear();
-    buckets_.clear();
+    pt_idx_.clear();
+    pt_ndesc_.clear();
+    descs_.clear();
+    head_.clear();
+    bucket_sz_.clear();
+    next_.clear();
+    entry_desc_.clear();
+}
+
+void MihIndex::add_point(MapPoint *p)
+{
+    if (!p || p->bad || p->descs.empty()) return;
+    if (head_.empty()) {
+        head_.assign(kNumBuckets, -1);
+        bucket_sz_.assign(kNumBuckets, 0);
+    }
+    int pi = -1;
+    auto it = pt_idx_.find(p->id);
+    if (it == pt_idx_.end()) {
+        pi = (int)pts_.size();
+        pts_.push_back(p);
+        pt_idx_[p->id] = pi;
+        pt_ndesc_.push_back(0);
+    } else {
+        pi = it->second;
+    }
+    const int n_descs = (int)p->descs.size();
+    for (int di_local = pt_ndesc_[pi]; di_local < n_descs; di_local++) {
+        const uint8_t *d = p->descs[di_local].d;
+        const int flat_i = (int)descs_.size();
+        FlatDesc fd;
+        std::memcpy(fd.w, d, 32);
+        fd.pt_idx = pi;
+        descs_.push_back(fd);
+        for (uint32_t c = 0; c < 16; c++) {
+            const uint32_t key = (c << 16) | ((uint32_t)d[2 * c] << 8) | (uint32_t)d[2 * c + 1];
+            const int e = (int)entry_desc_.size();
+            entry_desc_.push_back(flat_i);
+            next_.push_back(head_[key]);
+            head_[key] = e;
+            bucket_sz_[key]++;
+        }
+    }
+    pt_ndesc_[pi] = n_descs;
+}
+
+void MihIndex::add_keyframe(KeyFrame *kf)
+{
+    if (!kf || kf->bad) return;
+    if (kf_idx_.find(kf->id) == kf_idx_.end()) {
+        kf_idx_[kf->id] = (int)kfs_.size();
+        kfs_.push_back(kf);
+    }
+    for (MapPoint *mp : kf->mps) add_point(mp);
 }
 
 void MihIndex::build(const Map &map)
@@ -24,48 +96,56 @@ void MihIndex::build(const Map &map)
 
     const std::vector<MapPoint *> all_pts = map.points();
     pts_.reserve(all_pts.size());
-    for (MapPoint *p : all_pts) {
-        if (!p || p->bad || p->descs.empty()) continue;
-        const int pi = (int)pts_.size();
-        pts_.push_back(p);
-        for (const auto &desc : p->descs) {
-            const uint8_t *d = desc.d;
-            for (uint32_t c = 0; c < 16; c++) {
-                const uint32_t key = (c << 16) | ((uint32_t)d[2 * c] << 8) | (uint32_t)d[2 * c + 1];
-                auto &b = buckets_[key];
-                if (b.empty() || b.back() != pi) b.push_back(pi);
-            }
-        }
-    }
+    pt_ndesc_.reserve(all_pts.size());
+    descs_.reserve(all_pts.size() * 2);
+    entry_desc_.reserve(all_pts.size() * 32);
+    next_.reserve(all_pts.size() * 32);
+    for (MapPoint *p : all_pts) add_point(p);
 }
 
 std::vector<KeyFrame *> MihIndex::query(const Features &f, const MihParams &p, int *best_votes) const
 {
+    static const std::unordered_set<long> kEmpty;
+    return query_excluding(f, p, kEmpty, best_votes);
+}
+
+std::vector<KeyFrame *> MihIndex::query_excluding(const Features &f, const MihParams &p,
+                                                  const std::unordered_set<long> &exclude_kfs,
+                                                  int *best_votes) const
+{
     if (best_votes) *best_votes = 0;
-    if (pts_.empty() || kfs_.empty() || f.size() == 0 || f.desc.empty()) return {};
+    if (pts_.empty() || kfs_.empty() || head_.empty() || f.size() == 0 || f.desc.empty()) return {};
 
     std::vector<int> votes(kfs_.size(), 0);
-    std::vector<int> seen(pts_.size(), -1);
+    std::vector<int> seen(descs_.size(), -1);
+    std::vector<uint8_t> pt_bad(pts_.size(), 0);
+    for (size_t i = 0; i < pts_.size(); i++) pt_bad[i] = pts_[i]->bad ? 1 : 0;
     const int n_kp = (int)f.size();
+    const int stop = p.stop_bucket;
 
     for (int j = 0; j < n_kp; j++) {
         const uint8_t *qd = f.d(j);
+        uint64_t qw[4];
+        std::memcpy(qw, qd, 32);
         int b1 = 256, bp = -1;
         for (uint32_t c = 0; c < 16; c++) {
             const uint32_t key = (c << 16) | ((uint32_t)qd[2 * c] << 8) | (uint32_t)qd[2 * c + 1];
-            auto it = buckets_.find(key);
-            if (it == buckets_.end()) continue;
-            const auto &b = it->second;
-            if (p.stop_bucket > 0 && (int)b.size() > p.stop_bucket) continue;
-            for (int pi : b) {
-                if (seen[pi] == j) continue;
-                seen[pi] = j;
-                const int d = pts_[pi]->distance(qd, Vec3::Zero());
-                if (d < b1) b1 = d, bp = pi;
+            const int sz = bucket_sz_[key];
+            if (sz == 0 || (stop > 0 && sz > stop)) continue;
+            for (int e = head_[key]; e >= 0; e = next_[e]) {
+                const int di = entry_desc_[e];
+                if (seen[di] == j) continue;
+                seen[di] = j;
+                const int pi = descs_[di].pt_idx;
+                if (pt_bad[pi]) continue;
+                const int d = hamming_u64(qw, descs_[di].w);
+                if (d < b1 || (d == b1 && pi < bp)) b1 = d, bp = pi;
             }
         }
         if (bp >= 0 && b1 <= p.vote_ham) {
             for (const auto &o : pts_[bp]->obs) {
+                if (!o.first || o.first->bad) continue;
+                if (!exclude_kfs.empty() && exclude_kfs.count(o.first->id)) continue;
                 auto kit = kf_idx_.find(o.first->id);
                 if (kit != kf_idx_.end()) votes[kit->second]++;
             }
@@ -76,7 +156,7 @@ std::vector<KeyFrame *> MihIndex::query(const Features &f, const MihParams &p, i
     std::vector<int> order;
     order.reserve(kfs_.size());
     for (int i = 0; i < (int)kfs_.size(); i++)
-        if (votes[i] >= p.min_votes) order.push_back(i);
+        if (!kfs_[i]->bad && votes[i] >= p.min_votes) order.push_back(i);
     std::sort(order.begin(), order.end(), [&](int a, int b) {
         if (votes[a] != votes[b]) return votes[a] > votes[b];
         return kfs_[a]->id < kfs_[b]->id;
@@ -125,34 +205,56 @@ void MihIndex::match_neighborhood(const Features &f, const KeyFrame *kb, const M
     if (nb.empty()) return;
     std::sort(nb.begin(), nb.end(), [](MapPoint *a, MapPoint *b) { return a->id < b->id; });
 
+    // Flatten neighborhood descriptors for cache-friendly inline popcnt matching.
+    const int n_nb = (int)nb.size();
+    std::vector<std::array<uint64_t, 4>> nb_desc;
+    std::vector<int> nb_pt_start(n_nb + 1, 0);
+    nb_desc.reserve(n_nb * 2);
+    for (int pi = 0; pi < n_nb; pi++) {
+        nb_pt_start[pi] = (int)nb_desc.size();
+        for (const auto &desc : nb[pi]->descs) {
+            std::array<uint64_t, 4> w;
+            std::memcpy(w.data(), desc.d, 32);
+            nb_desc.push_back(w);
+        }
+    }
+    nb_pt_start[n_nb] = (int)nb_desc.size();
+
     // For each query keypoint, find best and 2nd-best MapPoint (Lowe ratio across distinct points).
     // Enforce 1-to-1 per MapPoint keeping the smallest Hamming distance.
-    std::unordered_map<long, std::pair<int, int>> best_for_mp;  // mp->id -> (kp_idx, dist)
+    std::vector<int> best_kp(n_nb, -1);
+    std::vector<int> best_dist(n_nb, 256);
     const int n_kp = (int)f.size();
     for (int j = 0; j < n_kp; j++) {
-        const uint8_t *qd = f.d(j);
-        int b1 = 256, b2 = 256;
-        MapPoint *bp = nullptr;
-        for (MapPoint *mp : nb) {
-            const int d = mp->distance(qd, Vec3::Zero());
+        uint64_t qw[4];
+        std::memcpy(qw, f.d(j), 32);
+        int b1 = 256, b2 = 256, bp = -1;
+        for (int pi = 0; pi < n_nb; pi++) {
+            int d = 256;
+            const int s0 = nb_pt_start[pi], s1 = nb_pt_start[pi + 1];
+            for (int di = s0; di < s1; di++) {
+                const int hd = hamming_u64(qw, nb_desc[di].data());
+                if (hd < d) d = hd;
+            }
             if (d < b1) {
                 b2 = b1;
                 b1 = d;
-                bp = mp;
+                bp = pi;
             } else if (d < b2) {
                 b2 = d;
             }
         }
-        if (!bp || b1 > p.match_ham) continue;
+        if (bp < 0 || b1 > p.match_ham) continue;
         if (b2 < 256 && b1 >= p.match_ratio * b2) continue;
-        auto it = best_for_mp.find(bp->id);
-        if (it == best_for_mp.end() || b1 < it->second.second) best_for_mp[bp->id] = {j, b1};
+        if (b1 < best_dist[bp]) {
+            best_dist[bp] = b1;
+            best_kp[bp] = j;
+        }
     }
 
-    matches->reserve(best_for_mp.size());
-    for (MapPoint *mp : nb) {
-        auto it = best_for_mp.find(mp->id);
-        if (it != best_for_mp.end()) matches->push_back({it->second.first, mp});
+    matches->reserve(n_nb);
+    for (int pi = 0; pi < n_nb; pi++) {
+        if (best_kp[pi] >= 0) matches->push_back({best_kp[pi], nb[pi]});
     }
 }
 

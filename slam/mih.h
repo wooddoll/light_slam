@@ -7,8 +7,10 @@
 #ifndef LIGHT_SLAM_MIH_H
 #define LIGHT_SLAM_MIH_H
 
+#include <array>
 #include <cstdint>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -34,13 +36,21 @@ struct MihParams {
 class MihIndex {
 public:
     void build(const Map &map);
+    // Incremental indexing for live loop-closure queries: register a keyframe and any new
+    // points / descriptors observed by it.
+    void add_keyframe(KeyFrame *kf);
+    void add_point(MapPoint *p);
     void clear();
     bool empty() const { return pts_.empty(); }
     size_t n_points() const { return pts_.size(); }
-    size_t n_buckets() const { return buckets_.size(); }
+    size_t n_buckets() const;
 
     // Return up to p.top_k candidate keyframes (deterministic id-ordered tie-breaks).
     std::vector<KeyFrame *> query(const Features &f, const MihParams &p, int *best_votes = nullptr) const;
+    // Same as query(), skipping keyframes whose id is in exclude_kfs (e.g. recent & covisible).
+    std::vector<KeyFrame *> query_excluding(const Features &f, const MihParams &p,
+                                            const std::unordered_set<long> &exclude_kfs,
+                                            int *best_votes = nullptr) const;
 
     // Ratio-tested 1-to-1 matching of f against kb and its top covisible neighbors.
     static void match_neighborhood(const Features &f, const KeyFrame *kb, const MihParams &p,
@@ -53,11 +63,24 @@ public:
                           SE3 *T_cw, std::vector<std::pair<int, MapPoint *>> *inliers);
 
 private:
+    struct FlatDesc {
+        uint64_t w[4];
+        int pt_idx = -1;
+    };
+    static constexpr size_t kNumBuckets = 16u * 65536u;
+
     std::vector<KeyFrame *> kfs_;
     std::unordered_map<long, int> kf_idx_;
     std::vector<MapPoint *> pts_;
-    // chunk key = (chunk << 16) | (b0 << 8) | b1 -> list of indices into pts_
-    std::unordered_map<uint32_t, std::vector<int>> buckets_;
+    std::unordered_map<long, int> pt_idx_;
+    std::vector<int> pt_ndesc_;  // number of descriptors already indexed per point
+    std::vector<FlatDesc> descs_;
+    // Flat direct-indexed hash table (allocated lazily on first add_point):
+    // key = (chunk << 16) | (b0 << 8) | b1 -> singly-linked list of descriptor indices.
+    std::vector<int> head_;
+    std::vector<int> bucket_sz_;
+    std::vector<int> next_;
+    std::vector<int> entry_desc_;
 };
 
 }  // namespace ls

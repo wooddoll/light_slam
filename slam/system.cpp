@@ -147,6 +147,28 @@ void SystemParams::declare(Config *c)
     c->declare("reloc.prev_max_dt", "0.35", "reloc.prev: maximum time gap between consecutive hits (s)");
     c->declare("reloc.mih_stop", "128", "reloc.prev: MIH stop-bucket cap (0 = unlimited)");
     c->declare("reloc.mih_votes", "10", "reloc.prev: minimum MIH votes for a candidate keyframe");
+    c->declare("loop.enable", "0", "M4: incremental MIH loop closure + 2-pt 4-DoF PnP + competitive hypothesis + 4-DoF Pose Graph (needs vi.init; 1 = on)");
+    c->declare("loop.min_kf_gap", "20", "loop: minimum pose-graph keyframe gap between loop candidates");
+    c->declare("loop.min_time_gap", "10.0", "loop: minimum time gap between loop candidates (s)");
+    c->declare("loop.mih_stop", "64", "loop: incremental MIH stop-bucket cap (0 = unlimited)");
+    c->declare("loop.mih_votes", "15", "loop: minimum MIH votes for a candidate keyframe");
+    c->declare("loop.top_k", "1", "loop: max MIH candidate keyframes verified per keyframe");
+    c->declare("loop.min_inl", "30", "loop: minimum 4-DoF PnP inliers");
+    c->declare("loop.max_dp", "1.5", "loop: max relative translation norm ||dp|| to anchor keyframe (m; 0 = unlimited)");
+    c->declare("loop.pnp_px", "4.0", "loop: 4-DoF PnP inlier threshold (px)");
+    c->declare("loop.rival_ratio", "2.0", "loop: reject if rival_inliers * rival_ratio > best_inliers (0 = off)");
+    c->declare("loop.max_tilt_deg", "2.0", "loop: maximum gravity tilt error after 6-DoF refinement (deg)");
+    c->declare("loop.min_spread_px", "30.0", "loop: minimum 2D inlier spatial spread sqrt(var_u+var_v) (px; 0 = off)");
+    c->declare("loop.consist", "2", "loop: consecutive consistent detections required to accept");
+    c->declare("loop.consist_s", "5.0", "loop: max time span between consecutive consistent detections (s)");
+    c->declare("loop.consist_pos", "0.15", "loop: position agreement tolerance between consecutive detections (m)");
+    c->declare("loop.consist_yaw_deg", "2.0", "loop: yaw agreement tolerance between consecutive detections (deg)");
+    c->declare("loop.yaw_gate_deg", "2.0", "loop: max yaw innovation against current pose graph (deg; 0 = off)");
+    c->declare("loop.pg_loop_sp", "0.05", "loop: 4-DoF pose graph loop edge position sigma (m)");
+    c->declare("loop.pg_loop_sth_deg", "3.0", "loop: 4-DoF pose graph loop edge yaw sigma (deg)");
+    c->declare("loop.pg_seq_sth_deg", "0.1", "loop: 4-DoF pose graph sequential edge yaw sigma (deg/m)");
+    c->declare("loop.pg_huber", "3.0", "loop: 4-DoF pose graph Huber threshold on loop edges (sigma)");
+    c->declare("loop.fuse", "0", "loop: fuse matched map points across accepted loop junction (1 = on)");
 }
 
 SystemParams SystemParams::from(const Config &c)
@@ -211,6 +233,28 @@ SystemParams SystemParams::from(const Config &c)
     p.reloc_prev_max_dt = c.num("reloc.prev_max_dt");
     p.reloc_mih_stop = c.integer("reloc.mih_stop");
     p.reloc_mih_votes = c.integer("reloc.mih_votes");
+    p.loop_enable = c.integer("loop.enable") != 0;
+    p.loop_min_kf_gap = c.integer("loop.min_kf_gap");
+    p.loop_min_time_gap = c.num("loop.min_time_gap");
+    p.loop_mih_stop = c.integer("loop.mih_stop");
+    p.loop_mih_votes = c.integer("loop.mih_votes");
+    p.loop_top_k = c.integer("loop.top_k");
+    p.loop_min_inl = c.integer("loop.min_inl");
+    p.loop_max_dp = c.num("loop.max_dp");
+    p.loop_pnp_px = c.num("loop.pnp_px");
+    p.loop_rival_ratio = c.num("loop.rival_ratio");
+    p.loop_max_tilt_deg = c.num("loop.max_tilt_deg");
+    p.loop_min_spread_px = c.num("loop.min_spread_px");
+    p.loop_consist = c.integer("loop.consist");
+    p.loop_consist_s = c.num("loop.consist_s");
+    p.loop_consist_pos = c.num("loop.consist_pos");
+    p.loop_consist_yaw_deg = c.num("loop.consist_yaw_deg");
+    p.loop_yaw_gate_deg = c.num("loop.yaw_gate_deg");
+    p.loop_pg_loop_sp = c.num("loop.pg_loop_sp");
+    p.loop_pg_loop_sth_deg = c.num("loop.pg_loop_sth_deg");
+    p.loop_pg_seq_sth_deg = c.num("loop.pg_seq_sth_deg");
+    p.loop_pg_huber = c.num("loop.pg_huber");
+    p.loop_fuse = c.integer("loop.fuse") != 0;
     p.klt = c.integer("front.klt") != 0;
     p.klt_fb = c.num("klt.fb_px");
     p.klt_win = c.integer("klt.win");
@@ -263,6 +307,7 @@ SystemParams SystemParams::from(const Config &c)
     if (p.vi_zupt && !p.vi_ba) throw std::runtime_error("vi.zupt needs vi.ba");
     if ((p.track_vi_pred || p.track_vi_bg || p.track_vi_coast_s > 0 || p.track_vi_motion_map) && !p.vi_init)
         throw std::runtime_error("track.vi_* options need vi.init");
+    if (p.loop_enable && !p.vi_init) throw std::runtime_error("loop.enable needs vi.init");
     p.vi_static = c.integer("vi.static") != 0;
     p.vi_static_px = c.num("vi.static_px");
     p.vi_static_min_s = c.num("vi.static_min_s");
@@ -305,7 +350,7 @@ SystemParams SystemParams::from(const Config &c)
 std::vector<std::string> System::timing_columns()
 {
     return {"orb_ms", "track_ms", "lm_ms", "tri_ms", "fuse_ms", "ba_ms", "kfcull_ms", "n_kp", "n_inliers", "n_local_kf", "n_local_mp", "n_new_mp", "ba_free", "ba_fixed",
-            "ba_pts", "ba_obs", "ba_outliers", "ba_reject", "ba_scale", "new_depth_ratio", "new_near_frac", "n_kfs", "track_path", "lkf_age_med", "lkf_age_max", "ref_age", "tri_starved", "suspect", "gyro_err_deg", "gyro_bias_dps", "klt_gain", "klt", "klt_ms", "n_klt", "n_klt_inl", "n_seed", "n_seed_m", "lk_ms", "pyr_ms", "n_carry", "n_klt_all", "vi_ms", "ba_imu", "flow_med", "flow_p90", "still"};
+            "ba_pts", "ba_obs", "ba_outliers", "ba_reject", "ba_scale", "new_depth_ratio", "new_near_frac", "n_kfs", "track_path", "lkf_age_med", "lkf_age_max", "ref_age", "tri_starved", "suspect", "gyro_err_deg", "gyro_bias_dps", "klt_gain", "klt", "klt_ms", "n_klt", "n_klt_inl", "n_seed", "n_seed_m", "lk_ms", "pyr_ms", "n_carry", "n_klt_all", "vi_ms", "ba_imu", "flow_med", "flow_p90", "still", "loop_ms", "pg_ms"};
 }
 
 namespace {
@@ -691,6 +736,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                 gb_acc_ = Mat3::Identity(), gb_R_wb_ = R_wb, gb_t_ = cur_.t, gb_valid_ = true;
             }
             if (p_.vi_init) vi_step();
+            if (p_.loop_enable && vi_done_ && vi_reset_.empty() && !kf->bad) loop_step(kf);
             // track.vi_bg (M3 step 5a): the tracker's gyro prediction (gyro_delta) takes the gyro
             // bias of the newest keyframe after the IMU BA / alignment; kept across resets like
             // the EMA estimate (the bias drifts slowly)
@@ -1564,8 +1610,13 @@ void System::dump_keyframes() { dump_keyframes(map_); }
 
 void System::dump_keyframes(const Map &m)
 {
+    const bool use_pg = (&m == &map_) && p_.loop_enable && pg_.n_loops() > 0;
     for (KeyFrame *k : m.keyframes()) {
-        const SE3 Twb = k->T_cw.inv() * cam_.T_bc.inv();
+        SE3 Twb = k->T_cw.inv() * cam_.T_bc.inv();
+        if (use_pg) {
+            const int idx = pg_.find_node(k->id);
+            if (idx >= 0) Twb = pg_.pose_wb(idx);
+        }
         double q[4];
         const Eigen::Quaterniond qq = Twb.q();
         q[0] = qq.w(), q[1] = qq.x(), q[2] = qq.y(), q[3] = qq.z();
@@ -1873,6 +1924,10 @@ void System::finish_reloc_prev(const std::vector<cv::Mat> &pyr, const cv::Mat &i
     }
     reloc_init_vi_ = false;
     local_mapping(kf);
+    if (p_.loop_enable && vi_done_ && !kf->bad) {
+        loop_init_from_map();
+        loop_step(kf);
+    }
     vi_frame_update(true, kf);
     out_->value("lm_ms", ms_since(t2));
     for (size_t i = 0; i < cur_.mps.size(); i++)
@@ -1889,6 +1944,10 @@ void System::reset(const std::string &reason)
     lost_mih_.clear();
     lost_reloc_streak_ = 0;
     lost_reloc_hit_ = false;
+    loop_mih_.clear();
+    pg_.clear();
+    loop_cand_valid_ = false;
+    loop_cand_streak_ = 0;
     out_->reset(cur_.t, reason + ", " + std::to_string(map_.n_keyframes()) + " keyframes");
     const bool gate_reset = !vi_reset_.empty();
     const bool freeze = p_.reloc_prev > 0 && !gate_reset && (int)map_.n_keyframes() >= p_.reloc_prev_min_kfs && (!p_.vi_init || vi_done_);
@@ -2147,7 +2206,224 @@ void System::vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs,
     vi_done_ = true;
     vi_next_check_ = cur_.t + p_.vi_check_s;
     if (std::string(what) == "vi init" && prev_map_.n_keyframes() > 0) discard_prev_map();
+    if (p_.loop_enable) loop_init_from_map();
     out_->event("frame change at %.6f: %s, scale %.4f, %zu keyframes\n", cur_.t, what, s, kfs.size());
+}
+
+PoseGraphParams System::pg_params() const
+{
+    PoseGraphParams o;
+    o.loop_sp = p_.loop_pg_loop_sp;
+    o.loop_sth_deg = p_.loop_pg_loop_sth_deg;
+    o.sth_per_m_deg = p_.loop_pg_seq_sth_deg;
+    o.huber = p_.loop_pg_huber;
+    return o;
+}
+
+void System::loop_init_from_map()
+{
+    const PoseGraphParams pg_p = pg_params();
+    loop_mih_.build(map_);
+    pg_.clear();
+    loop_cand_valid_ = false;
+    loop_cand_streak_ = 0;
+    for (KeyFrame *k : map_.keyframes()) {
+        const SE3 T_wb = k->T_cw.inv() * cam_.T_bc.inv();
+        pg_.add_node(k->id, k->t, T_wb, pg_p);
+    }
+}
+
+void System::loop_fuse_junction(KeyFrame *kf, KeyFrame *kb, const std::vector<std::pair<int, MapPoint *>> &inliers)
+{
+    if (!kf || kf->bad || !kb || kb->bad) return;
+    int n_fused = 0;
+    for (const auto &m : inliers) {
+        const int kp_idx = m.first;
+        MapPoint *old_mp = m.second;
+        if (kp_idx < 0 || kp_idx >= (int)kf->mps.size() || !old_mp || old_mp->bad) continue;
+        MapPoint *cur_mp = kf->mps[kp_idx];
+        if (cur_mp == old_mp) continue;
+        if (cur_mp && !cur_mp->bad) {
+            map_.replace(cur_mp, old_mp);
+            n_fused++;
+        } else if (!old_mp->obs.count(kf)) {
+            map_.add_obs(old_mp, kf, kp_idx);
+            map_.add_descriptor(old_mp, kf, kp_idx, pyr_);
+            n_fused++;
+        }
+    }
+    if (n_fused > 0) {
+        map_.update_covis(kf);
+        map_.update_covis(kb);
+    }
+}
+
+void System::loop_step(KeyFrame *kf)
+{
+    if (!kf || kf->bad || !kf->f || kf->f->desc.empty()) return;
+    if (loop_mih_.empty() || pg_.empty()) loop_init_from_map();
+
+    const PoseGraphParams pg_p = pg_params();
+    const SE3 T_wb_raw = kf->T_cw.inv() * cam_.T_bc.inv();
+    const int cur_idx = pg_.add_node(kf->id, kf->t, T_wb_raw, pg_p);
+
+    // Search for loop candidates only if the map has enough history beyond min_kf_gap.
+    if (cur_idx >= p_.loop_min_kf_gap) {
+        const auto t_loop = std::chrono::steady_clock::now();
+
+        // Build exclusion set: recent pose-graph nodes, time-close keyframes, and 1st/2nd-order covisible neighbors.
+        std::unordered_set<long> exclude;
+        exclude.insert(kf->id);
+        const int recent_start = std::max(0, cur_idx - p_.loop_min_kf_gap + 1);
+        for (int i = recent_start; i <= cur_idx; i++) exclude.insert(pg_.node(i).kf_id);
+        for (int i = recent_start - 1; i >= 0; i--) {
+            if (kf->t - pg_.node(i).t < p_.loop_min_time_gap)
+                exclude.insert(pg_.node(i).kf_id);
+            else
+                break;
+        }
+        for (const auto &c1 : kf->covis) {
+            if (!c1.first || c1.first->bad) continue;
+            exclude.insert(c1.first->id);
+        }
+
+        MihParams mp;
+        mp.stop_bucket = p_.loop_mih_stop;
+        mp.min_votes = p_.loop_mih_votes;
+        mp.top_k = std::max(1, p_.loop_top_k);
+        mp.covis_nbr = 6;
+        int best_votes = 0;
+        n_loop_tries_++;
+        const std::vector<KeyFrame *> cands = loop_mih_.query_excluding(*kf->f, mp, exclude, &best_votes);
+
+        Pnp4Options pnp_opt;
+        pnp_opt.reproj_px = p_.loop_pnp_px;
+        pnp_opt.min_inliers = p_.loop_min_inl;
+        pnp_opt.rival_ratio = p_.loop_rival_ratio;
+        pnp_opt.max_tilt_deg = p_.loop_max_tilt_deg;
+        pnp_opt.min_spread_px = p_.loop_min_spread_px;
+
+        const Vec3 up_c = kf->T_cw.R.col(2);  // world +z in camera frame (metric z-up world)
+
+        for (KeyFrame *kb : cands) {
+            if (!kb || kb->bad) continue;
+            const int old_idx = pg_.find_node(kb->id);
+            if (old_idx < 0 || cur_idx - old_idx < p_.loop_min_kf_gap) continue;
+            if (kf->t - kb->t < p_.loop_min_time_gap) continue;
+
+            std::vector<std::pair<int, MapPoint *>> matches;
+            MihIndex::match_neighborhood(*kf->f, kb, mp, &matches);
+            if ((int)matches.size() < p_.loop_min_inl) continue;
+
+            const uint64_t seed = (uint64_t)kf->id * 2654435761ULL + (uint64_t)kb->id * 31ULL + 7ULL;
+            const Pnp4Result res = solve_pnp_4dof(*kf->f, matches, cam_, pyr_, up_c, pnp_opt, seed);
+            if (!res.ok) {
+                if (res.reject_reason == 3) n_loop_reject_rival_++;
+                else if (res.reject_reason == 6) n_loop_reject_spread_++;
+                continue;
+            }
+            n_loop_pnp_ok_++;
+
+            // Pick the anchor old keyframe that observes the most PnP inlier points (and is
+            // sufficiently separated in the pose graph), minimizing lever-arm / local-scale error.
+            const SE3 T_wb_pnp = res.T_cw.inv() * cam_.T_bc.inv();
+            KeyFrame *anchor = kb;
+            int anchor_idx = old_idx;
+            {
+                std::map<long, int> obs_cnt;
+                std::map<long, KeyFrame *> kf_ptr;
+                for (const auto &m : res.inliers) {
+                    for (const auto &o : m.second->obs) {
+                        KeyFrame *ok = o.first;
+                        if (!ok || ok->bad) continue;
+                        const int oi = pg_.find_node(ok->id);
+                        if (oi < 0 || cur_idx - oi < p_.loop_min_kf_gap) continue;
+                        if (kf->t - ok->t < p_.loop_min_time_gap) continue;
+                        obs_cnt[ok->id]++;
+                        kf_ptr[ok->id] = ok;
+                    }
+                }
+                int best_cnt = -1;
+                double best_dist = 1e30;
+                for (const auto &kv : obs_cnt) {
+                    KeyFrame *ok = kf_ptr[kv.first];
+                    const double dist = ((ok->T_cw.inv() * cam_.T_bc.inv()).t - T_wb_pnp.t).norm();
+                    if (kv.second > best_cnt || (kv.second == best_cnt && dist < best_dist - 1e-6)) {
+                        best_cnt = kv.second;
+                        best_dist = dist;
+                        anchor = ok;
+                        anchor_idx = pg_.find_node(ok->id);
+                    }
+                }
+            }
+
+            // Relative 4-DoF measurement (anchor -> cur) in anchor node's body yaw frame.
+            const SE3 T_wb_old = anchor->T_cw.inv() * cam_.T_bc.inv();
+            const double th_old = PoseGraph::yaw_of_R(T_wb_old.R);
+            const double th_pnp = PoseGraph::yaw_of_R(T_wb_pnp.R);
+            const Vec3 dp = PoseGraph::Rz(-th_old) * (T_wb_pnp.t - T_wb_old.t);
+            const double dth = PoseGraph::wrap_angle(th_pnp - th_old);
+            if (p_.loop_max_dp > 0.0 && dp.norm() > p_.loop_max_dp) continue;
+
+            // Yaw consistency gate against current pose-graph estimate.
+            if (p_.loop_yaw_gate_deg > 0.0) {
+                const double dth_pg = PoseGraph::wrap_angle(pg_.node(cur_idx).th - pg_.node(anchor_idx).th);
+                const double yaw_innov_deg = std::abs(PoseGraph::wrap_angle(dth - dth_pg)) * 180.0 / M_PI;
+                if (yaw_innov_deg > p_.loop_yaw_gate_deg) {
+                    n_loop_reject_yaw_++;
+                    continue;
+                }
+            }
+
+            // Implied map -> odom correction for 2-consecutive agreement check.
+            const double th_raw = PoseGraph::yaw_of_R(T_wb_raw.R);
+            const double yaw_mo = PoseGraph::wrap_angle(th_pnp - th_raw);
+            const Vec3 t_mo = T_wb_pnp.t - PoseGraph::Rz(yaw_mo) * T_wb_raw.t;
+
+            if (p_.loop_consist <= 1) {
+                loop_cand_streak_ = 1;
+            } else if (loop_cand_valid_ && (kf->t - loop_cand_t_) <= p_.loop_consist_s) {
+                const double dpos = (t_mo - loop_cand_t_mo_).norm();
+                const double dyaw_deg = std::abs(PoseGraph::wrap_angle(yaw_mo - loop_cand_yaw_mo_)) * 180.0 / M_PI;
+                if (dpos <= p_.loop_consist_pos && dyaw_deg <= p_.loop_consist_yaw_deg)
+                    loop_cand_streak_++;
+                else
+                    loop_cand_streak_ = 1;
+            } else {
+                loop_cand_streak_ = 1;
+            }
+            loop_cand_valid_ = true;
+            loop_cand_t_ = kf->t;
+            loop_cand_t_mo_ = t_mo;
+            loop_cand_yaw_mo_ = yaw_mo;
+
+            if (loop_cand_streak_ >= p_.loop_consist) {
+                const auto t_pg = std::chrono::steady_clock::now();
+                pg_.add_loop_edge(anchor_idx, cur_idx, dp, dth, pg_p);
+                const bool pg_ok = pg_.optimize(pg_p);
+                out_->value("pg_ms", ms_since(t_pg));
+                if (pg_ok) {
+                    Vec3 mo_t;
+                    double mo_yaw = 0.0;
+                    pg_.map_to_odom(cur_idx, &mo_t, &mo_yaw);
+                    out_->map_odom(kf->t, mo_t.data(), mo_yaw);
+                    out_->event("pgloop %.9f %.9f %.6f %.6f %.6f %.6f 1 %zu %d\n",
+                                anchor->t, kf->t, dp.x(), dp.y(), dp.z(), dth,
+                                res.inliers.size(), res.rival_inliers);
+                    n_loop_accepted_++;
+                    if (p_.loop_fuse) loop_fuse_junction(kf, anchor, res.inliers);
+                }
+                loop_cand_streak_ = 0;
+                loop_cand_valid_ = false;
+                break;
+            }
+            break;  // one valid PnP candidate processed per keyframe
+        }
+        out_->value("loop_ms", ms_since(t_loop));
+    }
+
+    // Incrementally register this keyframe and its map points into the live MIH index.
+    loop_mih_.add_keyframe(kf);
 }
 
 void System::finish()
@@ -2158,6 +2434,10 @@ void System::finish()
     dump_map();
     if (p_.reloc_prev > 0) out_->event("reloc prev: %d restored (%d tries)\n", n_prev_reloc_, n_prev_reloc_tries_);
     if (p_.reloc_lost) out_->event("reloc lost: %d recovered\n", n_lost_reloc_);
+    if (p_.loop_enable)
+        out_->event("loop: %d accepted (%d pnp_ok / %d tries, reject rival=%d yaw=%d spread=%d)\n",
+                    n_loop_accepted_, n_loop_pnp_ok_, n_loop_tries_, n_loop_reject_rival_,
+                    n_loop_reject_yaw_, n_loop_reject_spread_);
     if (p_.track_vi_coast_s > 0) out_->event("vi coast recovered %d lost frames\n", n_coast_rec_);
     if (p_.track_vi_prior_weak > 0) out_->event("vi prior used on %d weak pose solves\n", n_prior_used_);
     out_->event("finish: %zu keyframes, %zu points\n", map_.n_keyframes(), map_.points().size());

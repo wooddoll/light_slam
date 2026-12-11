@@ -25,6 +25,8 @@
 #include "mih.h"
 #include "optimizer.h"
 #include "output.h"
+#include "pnp4dof.h"
+#include "pose_graph.h"
 #include "vi_init.h"
 
 namespace ls {
@@ -147,6 +149,29 @@ struct SystemParams {
     double reloc_prev_max_dt = 0.35;
     int reloc_mih_stop = 128;
     int reloc_mih_votes = 10;
+    // M4: incremental MIH loop closure + 2-pt 4-DoF PnP + competitive hypothesis + 4-DoF Pose Graph
+    bool loop_enable = false;
+    int loop_min_kf_gap = 20;
+    double loop_min_time_gap = 10.0;
+    int loop_mih_stop = 64;
+    int loop_mih_votes = 15;
+    int loop_top_k = 1;
+    int loop_min_inl = 30;
+    double loop_max_dp = 1.5;
+    double loop_pnp_px = 4.0;
+    double loop_rival_ratio = 2.0;
+    double loop_max_tilt_deg = 2.0;
+    double loop_min_spread_px = 30.0;
+    int loop_consist = 2;
+    double loop_consist_s = 5.0;
+    double loop_consist_pos = 0.15;
+    double loop_consist_yaw_deg = 2.0;
+    double loop_yaw_gate_deg = 2.0;
+    double loop_pg_loop_sp = 0.05;
+    double loop_pg_loop_sth_deg = 3.0;
+    double loop_pg_seq_sth_deg = 0.1;
+    double loop_pg_huber = 3.0;
+    bool loop_fuse = false;
 
     static void declare(Config *c);
     static SystemParams from(const Config &c);
@@ -194,6 +219,10 @@ private:
     bool try_reloc_lost();
     void finish_reloc_prev(const std::vector<cv::Mat> &pyr, const cv::Mat &img, SE3 *T_wb);
     void discard_prev_map();
+    void loop_init_from_map();
+    void loop_step(KeyFrame *kf);
+    void loop_fuse_junction(KeyFrame *kf, KeyFrame *kb, const std::vector<std::pair<int, MapPoint *>> &inliers);
+    PoseGraphParams pg_params() const;
     bool map_dump_head_ = false;
 
     SystemParams p_;
@@ -304,6 +333,20 @@ private:
     bool lost_reloc_hit_ = false;
     Vec3 lost_reloc_v_ = Vec3::Zero();
     int n_lost_reloc_ = 0;
+    // M4: live incremental MIH loop closure + 4-DoF Pose Graph
+    MihIndex loop_mih_;
+    PoseGraph pg_;
+    bool loop_cand_valid_ = false;
+    double loop_cand_t_ = -1.0;
+    Vec3 loop_cand_t_mo_ = Vec3::Zero();
+    double loop_cand_yaw_mo_ = 0.0;
+    int loop_cand_streak_ = 0;
+    int n_loop_tries_ = 0;
+    int n_loop_pnp_ok_ = 0;
+    int n_loop_accepted_ = 0;
+    int n_loop_reject_rival_ = 0;
+    int n_loop_reject_yaw_ = 0;
+    int n_loop_reject_spread_ = 0;
 };
 
 }  // namespace ls
