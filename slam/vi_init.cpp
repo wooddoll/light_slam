@@ -71,7 +71,9 @@ ViInitResult vi_init_align(const std::vector<ViInitKf> &kfs, const SE3 &T_bc, co
     const int nv = 3 * n;
     auto solve = [&](bool refine, const Vec3 &gdir, Eigen::VectorXd *x, double *cond, double *dv_rms, double *dp_rms, bool gfix = false) {
         const bool wba = refine && o.estimate_ba;
-        const int ng = gfix ? 0 : refine ? 2 : 3, is = nv + ng, iba = is + 1, N = is + 1 + (wba ? 3 : 0);
+        const int ng = gfix ? 0 : refine ? 2 : 3;
+        const int ns = o.scale_known ? 0 : 1;
+        const int is = nv + ng, iba = is + ns, N = iba + (wba ? 3 : 0);
         const int n_prior = (wba && o.ba_prior_sigma > 0) ? 3 : 0;
         const Eigen::Matrix<double, 3, 2> B = tangent(gdir);
         Eigen::MatrixXd M = Eigen::MatrixXd::Zero(6 * (n - 1) + n_prior, N);
@@ -97,8 +99,12 @@ ViInitResult vi_init_align(const std::vector<ViInitKf> &kfs, const SE3 &T_bc, co
             // dp: R_i^T (s (c_j - c_i) + (a_j - a_i) - v_i dt + G dt^2 / 2) = dp
             M.block<3, 3>(r0 + 3, 3 * k) = -Rit * dt;
             MG = Rit * (0.5 * dt * dt);
-            M.block<3, 1>(r0 + 3, is) = Rit * (c[k + 1] - c[k]);
-            y.segment<3>(r0 + 3) = pre[k].dp - Rit * (a[k + 1] - a[k]);
+            if (o.scale_known) {
+                y.segment<3>(r0 + 3) = pre[k].dp - Rit * (a[k + 1] - a[k]) - Rit * (o.scale0 * (c[k + 1] - c[k]));
+            } else {
+                M.block<3, 1>(r0 + 3, is) = Rit * (c[k + 1] - c[k]);
+                y.segment<3>(r0 + 3) = pre[k].dp - Rit * (a[k + 1] - a[k]);
+            }
             if (wba) M.block<3, 3>(r0 + 3, iba) = -pre[k].J_p_ba;
             if (gfix) {
                 y.segment<3>(r0 + 3) -= MG * gdir * o.g_norm;
@@ -130,8 +136,8 @@ ViInitResult vi_init_align(const std::vector<ViInitKf> &kfs, const SE3 &T_bc, co
         if (!solve(true, gdir, &x, &cond, &dvr, &dpr, true)) return res.status = -2, res;
         res.g_ratio = 1.0;
         res.G = gdir * o.g_norm;
-        res.scale = x[nv];
-        if (o.estimate_ba) res.ba = x.segment<3>(nv + 1);
+        res.scale = o.scale_known ? o.scale0 : x[nv];
+        if (o.estimate_ba) res.ba = x.segment<3>(nv + (o.scale_known ? 0 : 1));
         res.cond = cond, res.dv_rms = dvr, res.dp_rms = dpr;
         res.v.resize(n);
         for (int k = 0; k < n; k++) res.v[k] = x.segment<3>(3 * k);
@@ -149,8 +155,8 @@ ViInitResult vi_init_align(const std::vector<ViInitKf> &kfs, const SE3 &T_bc, co
         gdir = (gdir * o.g_norm + tangent(gdir) * x.segment<2>(nv)).normalized();
     }
     res.G = gdir * o.g_norm;
-    res.scale = x[nv + 2];
-    if (o.estimate_ba) res.ba = x.segment<3>(nv + 3);
+    res.scale = o.scale_known ? o.scale0 : x[nv + 2];
+    if (o.estimate_ba) res.ba = x.segment<3>(nv + 2 + (o.scale_known ? 0 : 1));
     res.cond = cond, res.dv_rms = dvr, res.dp_rms = dpr;
     res.v.resize(n);
     for (int k = 0; k < n; k++) res.v[k] = x.segment<3>(3 * k);

@@ -43,6 +43,11 @@ struct ImuSample {
     double acc[3], gyr[3];  // m/s^2, rad/s, IMU frame
 };
 
+struct OdomSample {
+    double t;
+    double vx, wz;  // m/s, rad/s, base_link planar twist
+};
+
 struct GtPose {
     double t;
     double q[4];  // R_wb, w x y z
@@ -63,9 +68,10 @@ struct Perturb {
 
 struct InputFrame {
     double t;
-    std::string path, path1;      // cam0 image, cam1 image (empty if none at this stamp)
-    std::vector<ImuSample> imu;   // samples in (t_prev, t]
-    bool after_gap = false;       // first frame after a perturbation gap
+    std::string path, path1;        // cam0 image, cam1 image (empty if none at this stamp)
+    std::vector<ImuSample> imu;     // samples in (t_prev, t]
+    std::vector<OdomSample> odom;   // wheel odom samples in (t_prev, t]
+    bool after_gap = false;         // first frame after a perturbation gap
 };
 
 class Sequence {
@@ -78,6 +84,8 @@ public:
     const Camera &cam0() const { return cam_[0]; }
     const Camera &cam1() const { return cam_[1]; }
     bool has_cam1() const { return has_cam1_; }
+    bool has_odom() const { return has_odom_; }
+    const double *T_base_imu() const { return T_base_imu_; }
     const std::vector<GtPose> &gt() const { return gt_; }
     double imu_rate() const { return imu_rate_; }
     double imu_td() const { return imu_td_; }  // applied shift (s)
@@ -93,13 +101,16 @@ private:
     bool open_single(const std::string &dir, const Perturb &pt, std::string *err);
     Camera cam_[2];
     bool has_cam1_ = false;
+    bool has_odom_ = false;
+    double T_base_imu_[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     std::vector<std::pair<double, std::string>> img_, img1_;
     std::vector<ImuSample> imu_;
+    std::vector<OdomSample> odom_;
     std::vector<GtPose> gt_;
     std::string name_, kind_;
     double imu_rate_ = 0.0;
     double imu_td_ = 0.0;
-    size_t ii_ = 0, ki_ = 0, k1_ = 0;
+    size_t ii_ = 0, ki_ = 0, k1_ = 0, oi_ = 0;
     bool gap_pending_ = false;
 };
 

@@ -157,6 +157,14 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
                     ceres::LossFunction *zloss = imu->zupt_huber > 0 ? new ceres::HuberLoss(imu->zupt_huber) : nullptr;
                     prob.AddResidualBlock(new ZeroVelCost(imu->zupt_sigma), zloss, vbs[k].data());
                 }
+        if (imu->use_wheel)
+            for (KeyFrame *k : free_kfs)
+                if (k->has_wheel && vbs.count(k) && poses.count(k)) {
+                    ceres::LossFunction *wloss = imu->wheel_huber > 0 ? new ceres::HuberLoss(imu->wheel_huber) : nullptr;
+                    prob.AddResidualBlock(new WheelVelCost(imu->T_bi, imu->T_bc.R, imu->wheel_scale * k->wheel_vx, k->wheel_wz,
+                                                           imu->wheel_sigma_v, imu->wheel_sigma_nh),
+                                          wloss, poses[k]->x, vbs[k].data());
+                }
     }
     // gauge
     bool any_fixed = false;

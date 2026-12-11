@@ -251,6 +251,51 @@ private:
     double w_;
 };
 
+// Wheel odometry + non-holonomic soft velocity constraint (M5, ground robot):
+//   v_base = R_bi * R_bc * R_cw * v_w
+//   v_pred = [vx - wz * p_bi.y,  wz * p_bi.x,  0]^T  (forward wheel speed + lever arm + vy=vz=0)
+//   r = diag(1/sigma_v, 1/sigma_nh, 1/sigma_nh) * (v_base - v_pred)
+// PoseManifold tangent order: (dt, dtheta), R_cw <- R_cw Exp(dtheta).
+class WheelVelCost : public ceres::SizedCostFunction<3, 7, 9> {
+public:
+    WheelVelCost(const SE3 &T_bi, const Mat3 &R_bc, double vx, double wz, double sigma_v, double sigma_nh)
+        : R_bic_(T_bi.R * R_bc),
+          v_pred_(vx - wz * T_bi.t.y(), wz * T_bi.t.x(), 0.0),
+          w_(1.0 / sigma_v, 1.0 / sigma_nh, 1.0 / sigma_nh) {}
+
+    bool Evaluate(double const *const *x, double *r, double **J) const override
+    {
+        const Eigen::Quaterniond q(x[0][6], x[0][3], x[0][4], x[0][5]);
+        const Mat3 R_cw = q.toRotationMatrix();
+        const Eigen::Map<const Vec3> v_w(x[1]);
+        const Mat3 R_base_w = R_bic_ * R_cw;
+        const Vec3 v_base = R_base_w * v_w;
+        const Vec3 diff = v_base - v_pred_;
+        r[0] = w_.x() * diff.x();
+        r[1] = w_.y() * diff.y();
+        r[2] = w_.z() * diff.z();
+        if (J) {
+            const Mat3 WR = w_.asDiagonal() * R_base_w;
+            if (J[0]) {
+                Eigen::Map<Eigen::Matrix<double, 3, 7, Eigen::RowMajor>> Jp(J[0]);
+                Jp.setZero();
+                Jp.block<3, 3>(0, 3) = -WR * skew(v_w);
+            }
+            if (J[1]) {
+                Eigen::Map<Eigen::Matrix<double, 3, 9, Eigen::RowMajor>> Jv(J[1]);
+                Jv.setZero();
+                Jv.block<3, 3>(0, 0) = WR;
+            }
+        }
+        return true;
+    }
+
+private:
+    Mat3 R_bic_;
+    Vec3 v_pred_;
+    Vec3 w_;
+};
+
 // prior on a T_cw pose block (M3 step 5b, IMU-predicted pose in tracking):
 //   r = [ Log(R_p^T R) / sigma_r ; (c - c_p) / sigma_p ],  c = -R^T t (camera centre)
 // R <- R Exp(dtheta), t <- t + dt:  dc/ddt = -R^T,  dc/ddtheta = [c]x;  d r_rot / d dtheta = J_r^-1(e)

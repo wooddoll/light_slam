@@ -201,11 +201,13 @@ bool Sequence::open_concat(const std::vector<std::string> &dirs, const Perturb &
         img1_.insert(img1_.end(), sub.img1_.begin(), sub.img1_.end());
         for (const auto &s : sub.imu_)
             if (imu_.empty() || s.t > imu_.back().t) imu_.push_back(s);
+        for (const auto &o : sub.odom_)
+            if (odom_.empty() || o.t > odom_.back().t) odom_.push_back(o);
         gt_.insert(gt_.end(), sub.gt_.begin(), sub.gt_.end());
         name_ += "+" + sub.name_;
     }
     gap_pending_ = pt.gap_t >= 0.0;
-    ii_ = ki_ = k1_ = 0;
+    ii_ = ki_ = k1_ = oi_ = 0;
     return true;
 }
 
@@ -227,6 +229,17 @@ bool Sequence::open_single(const std::string &dir, const Perturb &pt, std::strin
             return false;
         }
         has_cam1_ = read_openloris_cam(d + "/calib.yaml", 1, &cam_[1]);
+        const auto tbi = nums_after(all, "T_base_imu:", 16, 0, all.size());
+        if (tbi.size() == 16) {
+            for (int k = 0; k < 16; k++) T_base_imu_[k] = tbi[k];
+        } else if (kind_ == "cidsims") {
+            // CID-SIMS high-camera T_CHtoW * T_ItoC (orthonormalized, verified against gt_imu.csv)
+            static const double kCidTbi[16] = {0.012429177, 0.049496787, 0.998696943, 0.263491564,
+                                               -0.998600555, 0.051960121, 0.009852763, 0.026669878,
+                                               -0.051404734, -0.997421783, 0.050073341, 0.204901557,
+                                               0.0, 0.0, 0.0, 1.0};
+            for (int k = 0; k < 16; k++) T_base_imu_[k] = kCidTbi[k];
+        }
         gt_ = read_gt_csv(d + "/gt_imu.csv");
     } else {
         kind_ = "euroc";
@@ -259,6 +272,23 @@ bool Sequence::open_single(const std::string &dir, const Perturb &pt, std::strin
             imu_.push_back(s);
         }
     }
+    odom_.clear();
+    has_odom_ = false;
+    if (exists(d + "/mav0/odom0/data.csv")) {
+        std::ifstream f(d + "/mav0/odom0/data.csv");
+        std::string line;
+        while (std::getline(f, line)) {
+            if (line.empty() || line[0] == '#') continue;
+            auto v = split(line, ',');
+            if (v.size() < 14) continue;
+            OdomSample o;
+            o.t = std::atof(v[0].c_str()) * 1e-9;
+            o.vx = std::atof(v[8].c_str());
+            o.wz = std::atof(v[13].c_str());
+            if (odom_.empty() || o.t > odom_.back().t) odom_.push_back(o);
+        }
+        has_odom_ = !odom_.empty();
+    }
     if (img_.empty() || imu_.size() < 2) {
         *err = "no images or IMU in " + d;
         return false;
@@ -281,8 +311,12 @@ bool Sequence::open_single(const std::string &dir, const Perturb &pt, std::strin
     for (auto &s : imu_)
         if (s.t >= t0 - 1.0 && !in_gap(s.t)) ik.push_back(s);
     imu_.swap(ik);
+    std::vector<OdomSample> ok;
+    for (auto &o : odom_)
+        if (o.t >= t0 - 1.0 && !in_gap(o.t)) ok.push_back(o);
+    odom_.swap(ok);
     gap_pending_ = pt.gap_t >= 0.0;
-    ii_ = ki_ = k1_ = 0;
+    ii_ = ki_ = k1_ = oi_ = 0;
     if (img_.empty()) {
         *err = "no images left after perturbation";
         return false;
@@ -300,6 +334,8 @@ bool Sequence::next(InputFrame *f)
     if (k1_ < img1_.size() && std::fabs(img1_[k1_].first - f->t) <= 1e-3) f->path1 = img1_[k1_].second;
     f->imu.clear();
     while (ii_ < imu_.size() && imu_[ii_].t <= f->t) f->imu.push_back(imu_[ii_++]);
+    f->odom.clear();
+    while (oi_ < odom_.size() && odom_[oi_].t <= f->t) f->odom.push_back(odom_[oi_++]);
     f->after_gap = false;
     if (gap_pending_ && ki_ > 0 && f->t - img_[ki_ - 1].first > 0.5) {
         f->after_gap = true;

@@ -183,6 +183,15 @@ struct SystemParams {
     bool loop_fuse = false;
     std::string map_save;
     std::string map_load;
+    // M5: ground-robot wheel odometry weak coupling (default off)
+    bool wheel_enable = false;
+    double wheel_sigma_v = 0.05;
+    double wheel_sigma_nh = 0.05;
+    double wheel_huber = 2.0;
+    double wheel_slip_w = 0.3;
+    double wheel_slip_v = 0.5;
+    bool wheel_init = true;
+    bool wheel_calib_scale = false;
 
     static void declare(Config *c);
     static SystemParams from(const Config &c);
@@ -196,6 +205,9 @@ public:
     bool track(double t, const cv::Mat &img, SE3 *T_wb);
     // same, with the IMU samples in (previous frame, t] (gyro prediction and gate, M2)
     bool track(double t, const cv::Mat &img, const std::vector<ImuSample> &imu, SE3 *T_wb);
+    // same, with optional wheel odometry samples (M5, ground robot)
+    bool track(double t, const cv::Mat &img, const std::vector<ImuSample> &imu, const std::vector<OdomSample> &odom, SE3 *T_wb);
+    void set_wheel_extrinsics(const double T_base_imu[16]);
     void finish();  // final keyframe trajectory into kf_traj.txt
 
     static std::vector<std::string> timing_columns();
@@ -359,6 +371,14 @@ private:
     int n_loop_reject_rival_ = 0;
     int n_loop_reject_yaw_ = 0;
     int n_loop_reject_spread_ = 0;
+    // M5: wheel odometry state (ground robot)
+    bool has_wheel_ = false;
+    SE3 T_bi_;  // base_link <- imu
+    std::deque<OdomSample> odom_buf_;
+    double wheel_scale_ = 1.0;
+    int n_wheel_used_ = 0;
+    int n_wheel_slip_ = 0;
+    bool wheel_at(double t, double *vx, double *wz) const;
 };
 
 }  // namespace ls

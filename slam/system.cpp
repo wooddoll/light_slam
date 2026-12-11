@@ -146,6 +146,14 @@ void SystemParams::declare(Config *c)
     c->declare("diag.points", "0", "write points.csv (new points, final observations) for GT depth checks");
     c->declare("map.save", "", "M5: save lightweight map binary on finish (empty = off)");
     c->declare("map.load", "", "M5: load lightweight map binary at start for re-session relocalization (empty = off)");
+    c->declare("wheel.enable", "0", "M5: ground-robot wheel odometry weak coupling (1 = on)");
+    c->declare("wheel.sigma_v", "0.05", "wheel.enable: forward wheel speed sigma (m/s)");
+    c->declare("wheel.sigma_nh", "0.05", "wheel.enable: non-holonomic vy, vz sigma (m/s)");
+    c->declare("wheel.huber", "2.0", "wheel.enable: Huber loss scale on WheelVelCost (0 = off)");
+    c->declare("wheel.slip_w", "0.3", "wheel.enable: max |wz_wheel - wz_imu| (rad/s) before rejecting as slip/lift (0 = off)");
+    c->declare("wheel.slip_v", "0.5", "wheel.enable: max |v_est_x - v_wheel_x| (m/s) before rejecting as slip (0 = off)");
+    c->declare("wheel.init", "1", "wheel.enable: use wheel-integrated distance for immediate metric scale in vi_init (1 = on)");
+    c->declare("wheel.calib_scale", "0", "wheel.enable: low-frequency online wheel radius scale EMA (1 = on)");
     c->declare("reloc.prev", "0", "M4: freeze the last good map on reset and relocalize into it with MIH + PnP (0 = off, 1 = during NotInit, 2 = also on keyframe frames before vi.init)");
     c->declare("reloc.lost", "0", "M4: MIH + PnP relocalization against the current map during State::Lost before reset (1 = on)");
     c->declare("reloc.prev_min_kfs", "10", "reloc.prev: minimum keyframes to freeze a map on reset");
@@ -276,6 +284,14 @@ SystemParams SystemParams::from(const Config &c)
     p.loop_fuse = c.integer("loop.fuse") != 0;
     p.map_save = c.str("map.save");
     p.map_load = c.str("map.load");
+    p.wheel_enable = c.integer("wheel.enable") != 0;
+    p.wheel_sigma_v = c.num("wheel.sigma_v");
+    p.wheel_sigma_nh = c.num("wheel.sigma_nh");
+    p.wheel_huber = c.num("wheel.huber");
+    p.wheel_slip_w = c.num("wheel.slip_w");
+    p.wheel_slip_v = c.num("wheel.slip_v");
+    p.wheel_init = c.integer("wheel.init") != 0;
+    p.wheel_calib_scale = c.integer("wheel.calib_scale") != 0;
     p.klt = c.integer("front.klt") != 0;
     p.klt_fb = c.num("klt.fb_px");
     p.klt_win = c.integer("klt.win");
@@ -411,6 +427,50 @@ System::System(const Camera &cam, const SystemParams &p, Output *out) : p_(p), m
             out_->event("map load failed (%s): %s\n", p_.map_load.c_str(), merr.c_str());
         }
     }
+}
+
+void System::set_wheel_extrinsics(const double T_base_imu[16])
+{
+    Mat3 R;
+    Vec3 t;
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 3; c++) R(r, c) = T_base_imu[4 * r + c];
+        t[r] = T_base_imu[4 * r + 3];
+    }
+    T_bi_ = SE3(R, t);
+    has_wheel_ = true;
+}
+
+bool System::wheel_at(double t, double *vx, double *wz) const
+{
+    if (odom_buf_.empty()) return false;
+    if (t < odom_buf_.front().t - 0.15 || t > odom_buf_.back().t + 0.15) return false;
+    auto it = std::lower_bound(odom_buf_.begin(), odom_buf_.end(), t, [](const OdomSample &a, double x) { return a.t < x; });
+    if (it == odom_buf_.begin()) {
+        *vx = it->vx, *wz = it->wz;
+        return std::abs(it->t - t) <= 0.15;
+    }
+    if (it == odom_buf_.end()) {
+        *vx = odom_buf_.back().vx, *wz = odom_buf_.back().wz;
+        return std::abs(odom_buf_.back().t - t) <= 0.15;
+    }
+    const OdomSample &b = *it, &a = *(it - 1);
+    if (b.t - a.t > 0.3) return false;
+    const double s = b.t > a.t ? (t - a.t) / (b.t - a.t) : 0.0;
+    *vx = a.vx + s * (b.vx - a.vx);
+    *wz = a.wz + s * (b.wz - a.wz);
+    return true;
+}
+
+bool System::track(double t, const cv::Mat &img, const std::vector<ImuSample> &imu, const std::vector<OdomSample> &odom, SE3 *T_wb)
+{
+    if (p_.wheel_enable && has_wheel_) {
+        for (const auto &o : odom)
+            if (odom_buf_.empty() || o.t > odom_buf_.back().t) odom_buf_.push_back(o);
+        const double keep_from = t - std::max(20.0, p_.vi_imu_keep_s + 2.0);
+        while (odom_buf_.size() > 2 && odom_buf_[1].t < keep_from) odom_buf_.pop_front();
+    }
+    return track(t, img, imu, T_wb);
 }
 
 bool System::track(double t, const cv::Mat &img, const std::vector<ImuSample> &imu, SE3 *T_wb)
@@ -760,6 +820,38 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
             if (p_.vi_zupt && zupt_still_) {
                 kf->still = true;
                 if (kf->has_imu) kf->v.setZero();
+            }
+            if (p_.wheel_enable && has_wheel_) {
+                double vx = 0, wz = 0;
+                if (wheel_at(kf->t, &vx, &wz)) {
+                    Vec3 gm = Vec3::Zero();
+                    int ng = 0;
+                    for (const auto &s : imu_buf_) {
+                        if (s.t >= kf->t - 0.1 && s.t <= kf->t + 0.05) {
+                            gm += Vec3(s.gyr[0], s.gyr[1], s.gyr[2]);
+                            ng++;
+                        }
+                    }
+                    bool slip = false;
+                    if (ng > 0 && p_.wheel_slip_w > 0) {
+                        const Vec3 bg = kf->has_imu ? kf->bg : gyro_bias_;
+                        const double w_imu_z = (T_bi_.R * (gm / ng - bg)).z();
+                        if (std::abs(wz - w_imu_z) > p_.wheel_slip_w) slip = true;
+                    }
+                    if (!slip && kf->has_imu && p_.wheel_slip_v > 0) {
+                        const double v_est_x = (T_bi_.R * cam_.T_bc.R * kf->T_cw.R * kf->v).x();
+                        const double v_pred_x = wheel_scale_ * vx - wz * T_bi_.t.y();
+                        if (std::abs(v_est_x - v_pred_x) > p_.wheel_slip_v) slip = true;
+                    }
+                    if (!slip) {
+                        kf->has_wheel = true;
+                        kf->wheel_vx = vx;
+                        kf->wheel_wz = wz;
+                        n_wheel_used_++;
+                    } else {
+                        n_wheel_slip_++;
+                    }
+                }
             }
             local_mapping(kf);
             if (p_.init_multi > 0 && p_.init_reuse_s > 0) {  // candidates for a re-initialization after a reset
@@ -1514,8 +1606,23 @@ void System::local_mapping(KeyFrame *kf)
                 ib.zupt_sigma = p_.vi_zupt_sigma;
                 ib.zupt_huber = p_.vi_zupt_huber;
             }
+            if (p_.wheel_enable && has_wheel_) {
+                ib.use_wheel = true;
+                ib.T_bi = T_bi_;
+                ib.wheel_sigma_v = p_.wheel_sigma_v;
+                ib.wheel_sigma_nh = p_.wheel_sigma_nh;
+                ib.wheel_huber = p_.wheel_huber;
+                ib.wheel_scale = wheel_scale_;
+            }
         }
         const BaStats st = local_ba(map_, kf, cam_, pyr_, p_.ba, use_imu ? &ib : nullptr);
+        if (use_imu && !st.rejected && p_.wheel_enable && p_.wheel_calib_scale && has_wheel_ && kf->has_wheel && kf->has_imu &&
+            std::abs(kf->wheel_vx) > 0.1 && std::abs(kf->wheel_wz) < 0.2) {
+            const double v_ba_x = (T_bi_.R * cam_.T_bc.R * kf->T_cw.R * kf->v).x() + kf->wheel_wz * T_bi_.t.y();
+            const double ratio = v_ba_x / kf->wheel_vx;
+            if (ratio > 0.5 && ratio < 1.5 && std::abs(ratio - wheel_scale_) < 0.15)
+                wheel_scale_ = std::max(0.85, std::min(1.15, 0.995 * wheel_scale_ + 0.005 * ratio));
+        }
         if (use_imu) out_->value("ba_imu", st.n_imu);
         out_->value("ba_ms", ms_since(t0));
         out_->value("ba_free", st.n_free);
@@ -2130,6 +2237,26 @@ void System::vi_step()
             used_static = true;
         }
     }
+    if (!check && p_.wheel_enable && p_.wheel_init && has_wheel_ && odom_buf_.size() >= 2) {
+        const double t0_w = kfs.front()->t, t1_w = kfs.back()->t;
+        const Vec3 p_bc = T_bi_.R * cam_.T_bc.t + T_bi_.t;  // camera position in base_link
+        double l_wheel = 0.0;
+        for (size_t i = 1; i < odom_buf_.size(); i++) {
+            const double ta = std::max(t0_w, odom_buf_[i - 1].t), tb = std::min(t1_w, odom_buf_[i].t);
+            if (tb <= ta || tb - ta > 0.3) continue;
+            const double vx = 0.5 * (odom_buf_[i - 1].vx + odom_buf_[i].vx);
+            const double wz = 0.5 * (odom_buf_[i - 1].wz + odom_buf_[i].wz);
+            const Vec3 vc(wheel_scale_ * vx - wz * p_bc.y(), wz * p_bc.x(), 0.0);
+            l_wheel += vc.norm() * (tb - ta);
+        }
+        double l_vis = 0.0;
+        for (size_t i = 1; i < kfs.size(); i++)
+            l_vis += (kfs[i]->T_cw.center() - kfs[i - 1]->T_cw.center()).norm();
+        if (l_wheel >= 0.25 && l_vis > 1e-4) {
+            o.scale_known = true;
+            o.scale0 = l_wheel / l_vis;
+        }
+    }
     const std::vector<ImuSample> imu = vi_imu_to(cur_.t);
     const auto t0 = std::chrono::steady_clock::now();
     const ViInitResult r = vi_init_align(in, cam_.T_bc, imu, o);
@@ -2581,6 +2708,8 @@ void System::finish()
                     n_loop_reject_yaw_, n_loop_reject_spread_);
     if (p_.track_vi_coast_s > 0) out_->event("vi coast recovered %d lost frames\n", n_coast_rec_);
     if (p_.track_vi_prior_weak > 0) out_->event("vi prior used on %d weak pose solves\n", n_prior_used_);
+    if (p_.wheel_enable && has_wheel_)
+        out_->event("wheel: %d used, %d slip-rejected, final scale %.4f\n", n_wheel_used_, n_wheel_slip_, wheel_scale_);
     out_->event("finish: %zu keyframes, %zu points\n", map_.n_keyframes(), map_.points().size());
 }
 

@@ -111,6 +111,7 @@ int main(int argc, char **argv)
     if (mode == "slam") {
         for (auto &c : System::timing_columns()) cols.push_back(c);
         sys.reset(new System(seq.cam0(), SystemParams::from(cfg), &out));
+        if (seq.has_odom()) sys->set_wheel_extrinsics(seq.T_base_imu());
     }
     out.declare_columns(cols);
 
@@ -134,7 +135,7 @@ int main(int argc, char **argv)
         if (sys) {
             PhaseTimer total(&out, "total_ms");
             SE3 Twb;
-            if (!img.empty() && sys->track(f.t, img, f.imu, &Twb)) {
+            if (!img.empty() && sys->track(f.t, img, f.imu, f.odom, &Twb)) {
                 const Eigen::Quaterniond q = Twb.q();
                 const double qa[4] = {q.w(), q.x(), q.y(), q.z()};
                 out.pose(f.t, qa, Twb.t.data());

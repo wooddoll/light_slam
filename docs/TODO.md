@@ -207,12 +207,12 @@
 - [x] CID-SIMS `office_3` 고정 KF 스케일 구속 검증 (`2026-12-11`, `reports/M5.md` 3.3절): `vi.ba_fixed_max=1`로 고정 KF를 1개(게이지 앵커)로 줄이면 `cid_office_3` `kf_traj` ATE6 1.106→0.329 m(−70%), 루프 오수락 8→0으로 해소되나, 저가속 평면 주행(`office1-*`/`home1-*`)에서 스케일 구속이 사라져 로봇 16개 전체 `ate6` +80.6% 악화 → **기본 off 유지**, 휠 오도메트리 약결합에서 해결. (`vi.init_ba_prior`도 옵션으로 추가). `apartment1_3` 제자리 회전 구간은 후속 유지
   - [x] 어안(KB4) KLT 초기 흐름 예측 → 기본 off 옵션 유지 (2026-12-10, `reports/M3.md` 16.2절): `PinholeCamera::project_distorted()`, `klt.pred_distort`(기본 0), `tests/test_m0.cpp`. OpenLORIS 14 + CID 2 A/B(`kd0_ol` 대 `kd1_ol`)에서 KLT inlier p50 ±1~4, KF 비율 같음(중립), ATE4 0.177 → 0.201 m, 리셋 44 → 44
 - [x] MapPoint Aging (`cull.max_miss`) 및 O(1) 상한(`ba.max_pts`) 검증 (`2026-12-11`, `reports/M5.md` 3.5절): `MH_01_05`는 자연 O(1)(12.60→11.74 ms). 좁은 방 반복(`V2_01_03` 1,000+ KF)에서 `ba.max_pts=400`은 `ba_p50` 112→102 ms O(1)을 달성했으나 리셋이 5→13(`cull.max_miss=30` 병행 시 5→12)으로 늘어 **기본 off 유지**, M7 커널 치환에서 비용 해소
-- [ ] 휠 오도메트리 약결합 (옵션, Huber 게이트)
-  - 지상 로봇 전용 옵션으로 분리(EuRoC 코어에는 넣지 않음, considerations 3절):
-  - [ ] 휠 스케일 즉시 초기화: 저가속 평면 주행에서 스케일은 휠로 고정하고 IMU는 중력·자이로 bias 정렬만
-  - [ ] 비홀로노믹 소프트 제약 `v_y ≈ 0`, `v_z ≈ 0` (Huber)
-  - [ ] 휠 슬립·들림 감지: IMU/시각 속도와 휠 속도 불일치가 지속되면 휠 팩터 차단, 들림이면 재위치 모드
-  - [ ] 바퀴 반경 저빈도 온라인 보정
+- [x] 휠 오도메트리 약결합 (옵션, Huber 게이트, `2026-12-11`, `reports/M5.md` 3.6절, **채택 → `config/m5_robot_wheel.cfg`**):
+  - 지상 로봇 전용 옵션으로 분리(EuRoC 코어 바이트 동일, `wheel.enable=0` 기본):
+  - [x] 휠 스케일 즉시 초기화(`wheel.init=1`, `vi_init_align` `scale_known`): `cid_office_3` `vi_init` 조건수 69.3→6.19
+  - [x] 비홀로노믹 소프트 제약 `v_y ≈ 0`, `v_z ≈ 0` + 전진 속도(`WheelVelCost`, Huber `wheel.huber=2.0`, `tests/test_m5.cpp` 수치 미분 `4.40e-09` 검증)
+  - [x] 휠 슬립·들림 감지(`wheel.slip_w=0.3`, `wheel.slip_v=0.5`): `cid_apartment1_3` 25건·`cid_office_3` 3건 슬립 차단
+  - [x] 바퀴 반경 저빈도 온라인 보정(`wheel.calib_scale=1`): `m5_w_soft`(`σ=0.15`, `calib_scale=1`)에서 `0.93–0.99` 자동 수렴, `cid_office_3` ATE6 `0.237→0.163 m`(−31%), `office1-5` `0.055→0.039 m`(−29%); 로봇 16개 `m5_w_only`/`m5_w_fk1` 루프 오수락 **0/308 (0.0%)**, 리셋 `41→35`
   - [ ] (조건부) 평면 주행 중력 soft prior: roll/pitch 드리프트나 `ba_z`–중력 공선성이 확인될 때만
 - [ ] 바닥 높이 반사점 필터 (considerations 3-3): 카메라 높이 + 중력으로 바닥 아래 삼각측량 점을 버린다. 광택 타일·유리 바닥 대응, 비용 거의 0
 - [ ] 경량 동적 물체 마스킹 (considerations 2.1-11): IMU 예측 대비 재투영 잔차가 군집으로 튀는 격자 셀을 일시 제외. OpenLORIS 사람·문 구간에서 필요할 때만

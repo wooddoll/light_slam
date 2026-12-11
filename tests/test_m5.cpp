@@ -3,22 +3,27 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <memory>
 #include <random>
 #include <string>
+#include <sys/stat.h>
 #include <vector>
 
 #include <opencv2/core.hpp>
 
+#include "ba_costs.h"
 #include "camera.h"
+#include "dataset.h"
 #include "map.h"
 #include "mih.h"
 
 using namespace ls;
 
 static int fails = 0;
+#undef CHECK  // glog (via Ceres)
 #define CHECK(c, msg)                                                           \
     do {                                                                        \
         if (!(c)) {                                                             \
@@ -240,10 +245,132 @@ static void test_load_errors()
     std::remove(bad_path.c_str());
 }
 
+static void test_wheel_vel_cost_jacobian()
+{
+    const SE3 T_bi(so3_exp(Vec3(0.05, -0.08, 1.57)), Vec3(0.18, -0.04, 0.09));
+    const Mat3 R_bc = so3_exp(Vec3(-1.45, 0.03, 0.07));
+    const ba::PoseManifold man;
+    std::mt19937 rng(42);
+    std::uniform_real_distribution<double> U(-1.0, 1.0);
+
+    double max_err = 0.0;
+    const double h = 1e-6;
+    for (int trial = 0; trial < 10; trial++) {
+        const SE3 T_cw(so3_exp(Vec3(0.8 * U(rng), 0.8 * U(rng), 0.8 * U(rng))),
+                       Vec3(2.0 * U(rng), 2.0 * U(rng), 2.0 * U(rng)));
+        ba::PoseBlock pb;
+        pb.set(T_cw);
+        double vb[9];
+        for (int i = 0; i < 9; i++) vb[i] = (i < 3 ? 1.5 : 0.05) * U(rng);
+
+        const double vx = 0.8 * U(rng);
+        const double wz = 0.6 * U(rng);
+        const double sigma_v = 0.05 + 0.02 * std::abs(U(rng));
+        const double sigma_nh = 0.08 + 0.02 * std::abs(U(rng));
+        ba::WheelVelCost cost(T_bi, R_bc, vx, wz, sigma_v, sigma_nh);
+
+        const double *x[2] = {pb.x, vb};
+        double r[3];
+        double Jp[3 * 7], Jv[3 * 9];
+        double *J[2] = {Jp, Jv};
+        CHECK(cost.Evaluate(x, r, J), "WheelVelCost::Evaluate succeeds");
+
+        // Column 6 of pose ambient Jacobian must be zero (PoseManifold PlusJacobian is [I6; 0]).
+        for (int row = 0; row < 3; row++) {
+            max_err = std::max(max_err, std::abs(Jp[row * 7 + 6]));
+        }
+
+        // Block 0: PoseManifold::Plus perturbation (6D tangent)
+        for (int c = 0; c < 6; c++) {
+            double d[6] = {0, 0, 0, 0, 0, 0};
+            double xp[7], xm[7], rp[3], rm[3];
+            d[c] = h;
+            man.Plus(pb.x, d, xp);
+            d[c] = -h;
+            man.Plus(pb.x, d, xm);
+            const double *x_p[2] = {xp, vb};
+            const double *x_m[2] = {xm, vb};
+            CHECK(cost.Evaluate(x_p, rp, nullptr), "WheelVelCost::Evaluate (+h pose) succeeds");
+            CHECK(cost.Evaluate(x_m, rm, nullptr), "WheelVelCost::Evaluate (-h pose) succeeds");
+            for (int row = 0; row < 3; row++) {
+                const double num = (rp[row] - rm[row]) / (2.0 * h);
+                const double err = std::abs(num - Jp[row * 7 + c]);
+                max_err = std::max(max_err, err);
+            }
+        }
+
+        // Block 1: standard perturbation on [v, ba, bg] (9D)
+        for (int c = 0; c < 9; c++) {
+            double vbp[9], vbm[9], rp[3], rm[3];
+            std::memcpy(vbp, vb, sizeof(vb));
+            std::memcpy(vbm, vb, sizeof(vb));
+            vbp[c] += h;
+            vbm[c] -= h;
+            const double *x_p[2] = {pb.x, vbp};
+            const double *x_m[2] = {pb.x, vbm};
+            CHECK(cost.Evaluate(x_p, rp, nullptr), "WheelVelCost::Evaluate (+h vb) succeeds");
+            CHECK(cost.Evaluate(x_m, rm, nullptr), "WheelVelCost::Evaluate (-h vb) succeeds");
+            for (int row = 0; row < 3; row++) {
+                const double num = (rp[row] - rm[row]) / (2.0 * h);
+                const double err = std::abs(num - Jv[row * 9 + c]);
+                max_err = std::max(max_err, err);
+            }
+        }
+    }
+    std::printf("WheelVelCost Jacobian max abs error: %.2e\n", max_err);
+    CHECK(max_err < 1e-6, "WheelVelCost analytic Jacobian matches finite differences within 1e-6");
+}
+
+static void test_openloris_odom()
+{
+    auto is_dir = [](const std::string &p) {
+        struct stat st;
+        return ::stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+    };
+    std::string dir;
+    if (const char *d = std::getenv("LS_DATA")) {
+        const std::string cand = std::string(d) + "/openloris/t265/office1-1";
+        if (is_dir(cand)) dir = cand;
+    }
+    if (dir.empty() && is_dir("/data/openloris/t265/office1-1")) {
+        dir = "/data/openloris/t265/office1-1";
+    }
+    if (dir.empty()) {
+        std::fprintf(stderr, "skip openloris odom test: dataset not found\n");
+        return;
+    }
+
+    Sequence seq;
+    std::string err;
+    CHECK(seq.open(dir, Perturb{}, &err), "Sequence::open succeeds on openloris office1-1");
+    CHECK(seq.has_odom(), "Sequence::has_odom() is true on openloris office1-1");
+
+    InputFrame f;
+    size_t n_frames = 0;
+    size_t frames_with_odom = 0;
+    size_t total_odom = 0;
+    bool ordered = true;
+    while (seq.next(&f) && n_frames < 50) {
+        n_frames++;
+        if (!f.odom.empty()) frames_with_odom++;
+        total_odom += f.odom.size();
+        for (const auto &o : f.odom) {
+            if (o.t > f.t || !std::isfinite(o.vx) || !std::isfinite(o.wz)) ordered = false;
+        }
+    }
+    std::printf("openloris office1-1: %zu frames checked, %zu with odom, %zu total odom samples\n",
+                n_frames, frames_with_odom, total_odom);
+    CHECK(n_frames > 0, "openloris office1-1 delivered frames");
+    CHECK(total_odom > 0 && frames_with_odom > 0, "openloris office1-1 delivered f.odom samples");
+    CHECK(ordered, "openloris office1-1 f.odom timestamps <= f.t and finite");
+}
+
 int main()
 {
     test_map_roundtrip_and_mih();
     test_load_errors();
+    test_wheel_vel_cost_jacobian();
+    test_openloris_odom();
     if (fails == 0) std::printf("test_m5: all checks passed\n");
     return fails ? 1 : 0;
 }

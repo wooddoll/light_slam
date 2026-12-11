@@ -55,6 +55,12 @@ struct ImuBa {
     double zupt_sigma = 0;    // > 0: zero-velocity prior (m/s) on free keyframes marked still
     double zupt_huber = 0.0;  // > 0: Huber loss on ZeroVelCost
     int max_fixed = -1;       // >= 0: cap fixed_kfs in local_ba (e.g. 1 = gauge anchor only, no scale lock)
+    bool use_wheel = false;   // M5: wheel odometry + non-holonomic soft velocity constraint
+    SE3 T_bi;                 // base_link <- imu
+    double wheel_sigma_v = 0.05;
+    double wheel_sigma_nh = 0.05;
+    double wheel_huber = 2.0;
+    double wheel_scale = 1.0;
 };
 
 struct BaStats {
