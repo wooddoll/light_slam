@@ -1,6 +1,6 @@
 # light_slam
 
-Lightweight hybrid visual-inertial SLAM for indoor robots that revisit the same space for long periods (target: robot vacuum, later an embedded vector DSP). Plan: [dev_plan.md](dev_plan.md), backlog: [TODO.md](TODO.md), milestone reports: [reports/](reports/), datasets: [docs/datasets.md](docs/datasets.md).
+Lightweight hybrid visual-inertial SLAM for indoor robots that revisit the same space for long periods (target: robot vacuum, later an embedded vector DSP). Plan: [docs/dev_plan.md](docs/dev_plan.md), backlog: [docs/TODO.md](docs/TODO.md), milestone reports: [reports/](reports/), datasets: [docs/datasets.md](docs/datasets.md).
 
 **Hand-off guide (status, rules, environment, code map, experiment procedure): [docs/handoff.md](docs/handoff.md).** Status 2026-12-09: M0–M2 done, M3 (IMU) in progress.
 
