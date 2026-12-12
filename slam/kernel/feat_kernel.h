@@ -1,0 +1,44 @@
+// M7-7 own float32/Arena GFTT (Shi-Tomasi) + upright 256-bit BRIEF kernel.
+// Replaces OpenCV goodFeaturesToTrack + ORB::compute (and skips building unused octaves).
+// Zero OpenCV dependency. Clean-room BRIEF-G II 256-bit pattern (Calonder et al. 2010).
+#ifndef LIGHT_SLAM_KERNEL_FEAT_KERNEL_H
+#define LIGHT_SLAM_KERNEL_FEAT_KERNEL_H
+
+#include <cstdint>
+#include <vector>
+
+namespace ls {
+namespace kern {
+
+struct FeatOptions {
+    int n = 800;             // target total features
+    float min_dist = 8.0f;   // minimum spacing at detection level (px)
+    float quality = 0.005f;  // fraction of max lambda_min
+    int levels = 3;          // number of active detection levels
+    int level_step = 2;      // octave stride (e.g. 2 -> octaves 0, 2, 4)
+    float scale = 1.2f;      // octave scale factor (1.2^oct)
+    int border = 18;         // border margin at detection level (15 BRIEF half + 2 blur + 1)
+    bool count_ops = false;  // record ops into g_ops[PH_FEAT_DETECT / PH_FEAT_DESC]
+};
+
+struct FeatTrack {
+    float x = 0.0f, y = 0.0f;
+};
+
+struct FeatKp {
+    float x = 0.0f, y = 0.0f;  // level-0 pixel coordinates
+    float size = 31.0f;        // 31 * scale^octave
+    float response = 0.0f;     // Shi-Tomasi lambda_min
+    int octave = 0;
+    int track_id = -1;         // index into input tracks, or -1 for newly detected
+    uint8_t desc[32] = {};     // upright 256-bit BRIEF descriptor
+};
+
+// Detect GFTT corners across active octaves {l * level_step} and compute upright 256-bit BRIEF
+// descriptors for both surviving tracks (at octave 0) and new corners.
+void feat_extract_gftt_brief(const uint8_t *img, int w, int h, int stride, const FeatOptions &opt,
+                             const FeatTrack *tracks, int n_tracks, std::vector<FeatKp> *out);
+
+}  // namespace kern
+}  // namespace ls
+#endif

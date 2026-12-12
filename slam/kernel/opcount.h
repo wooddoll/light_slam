@@ -19,6 +19,8 @@ enum Phase {
     PH_BA_IMU,         // IMU / ZUPT / wheel factors: residual, Jacobian, accumulation, cost
     PH_KLT_PYR,        // M7-6: image pyramid downsample
     PH_KLT_TRACK,      // M7-6: IC-LK forward/backward tracking
+    PH_FEAT_DETECT,    // M7-7: active-octave resize + Shi-Tomasi + NMS
+    PH_FEAT_DESC,      // M7-7: separable 5x5 Gaussian + upright 256-bit BRIEF
     PH_COUNT
 };
 

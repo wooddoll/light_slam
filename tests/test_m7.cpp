@@ -14,6 +14,7 @@
 #include "imu.h"
 #include "kernel/arena.h"
 #include "kernel/ba_kernel.h"
+#include "kernel/feat_kernel.h"
 #include "kernel/klt_kernel.h"
 #include "kernel/opcount.h"
 #include "kernel/real.h"
@@ -1114,6 +1115,168 @@ void test_klt()
                 (int)(st_fb[target] == 0), pyr_ops, track_ops);
 }
 
+// ----------------------------------------------------------------------------
+// 8. feat_kernel (GFTT + upright BRIEF, tracks, pyramid octaves, photometric)
+// ----------------------------------------------------------------------------
+void test_feat()
+{
+    constexpr int W = 320, H = 240;
+
+    struct RotRect {
+        float cx, cy, hx, hy, ang, amp;
+    };
+    const RotRect rects[] = {
+        {70.0f, 65.0f, 38.0f, 24.0f, 0.35f, 22.0f},
+        {115.0f, 95.0f, 32.0f, 40.0f, -0.52f, -21.0f},
+        {175.0f, 75.0f, 42.0f, 26.0f, 0.78f, 20.0f},
+        {245.0f, 90.0f, 36.0f, 30.0f, -0.28f, -21.0f},
+        {155.0f, 165.0f, 48.0f, 28.0f, 0.44f, 22.0f},
+        {230.0f, 170.0f, 34.0f, 36.0f, -0.65f, -20.0f},
+    };
+    struct CheckerBlock {
+        int x0, y0, x1, y1, cell;
+        float amp;
+    };
+    const CheckerBlock blocks[] = {
+        {24, 24, 118, 108, 7, 20.0f},
+        {194, 24, 296, 108, 11, 20.0f},
+        {24, 128, 128, 216, 10, 20.0f},
+        {184, 128, 296, 216, 8, 20.0f},
+    };
+
+    std::vector<uint8_t> img((size_t)W * H);
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            const float fx = (float)x, fy = (float)y;
+            float v = 90.0f + 14.0f * std::sin(0.073f * fx + 0.041f * fy) +
+                      12.0f * std::cos(0.037f * fx - 0.113f * fy) +
+                      8.0f * std::sin(0.19f * fx - 0.083f * fy) +
+                      6.0f * std::cos(0.13f * fx + 0.21f * fy);
+            for (const auto &r : rects) {
+                const float dx = fx - r.cx, dy = fy - r.cy;
+                const float c = std::cos(r.ang), s = std::sin(r.ang);
+                const float rx = c * dx + s * dy;
+                const float ry = -s * dx + c * dy;
+                if (std::abs(rx) <= r.hx && std::abs(ry) <= r.hy) v += r.amp;
+            }
+            for (const auto &b : blocks) {
+                if (x >= b.x0 && x < b.x1 && y >= b.y0 && y < b.y1) {
+                    const int parity = ((x - b.x0) / b.cell + (y - b.y0) / b.cell) & 1;
+                    v += parity ? b.amp : -b.amp;
+                }
+            }
+            const int iv = (int)std::lround(v);
+            img[(size_t)y * W + x] = (uint8_t)std::max(20, std::min(160, iv));
+        }
+    }
+
+    kern::opcount_reset();
+    kern::FeatOptions opt;
+    opt.levels = 3;
+    opt.level_step = 2;
+    opt.n = 200;
+    opt.min_dist = 8.0f;
+    opt.quality = 0.005f;
+    opt.count_ops = true;
+
+    const std::vector<kern::FeatTrack> tracks = {{80.0f, 70.0f}, {160.0f, 120.0f}, {240.0f, 170.0f}};
+    std::vector<kern::FeatKp> out;
+    kern::feat_extract_gftt_brief(img.data(), W, H, W, opt, tracks.data(), (int)tracks.size(), &out);
+
+    EXPECT(out.size() >= 80);
+
+    bool track_ok[3] = {false, false, false};
+    int oct0 = 0, oct2 = 0, oct4 = 0, oct_other = 0;
+    for (const auto &kp : out) {
+        if (kp.track_id >= 0 && kp.track_id < 3) {
+            if (kp.octave == 0 && std::abs(kp.x - tracks[kp.track_id].x) < 1e-4f &&
+                std::abs(kp.y - tracks[kp.track_id].y) < 1e-4f) {
+                track_ok[kp.track_id] = true;
+            }
+        }
+        if (kp.octave == 0) oct0++;
+        else if (kp.octave == 2) oct2++;
+        else if (kp.octave == 4) oct4++;
+        else oct_other++;
+    }
+    EXPECT(track_ok[0] && track_ok[1] && track_ok[2]);
+    EXPECT(oct0 > 0 && oct2 > 0 && oct4 > 0 && oct_other == 0);
+
+    bool spacing_ok = true;
+    for (size_t i = 0; i < out.size(); i++) {
+        for (size_t j = i + 1; j < out.size(); j++) {
+            if (out[i].octave != out[j].octave) continue;
+            const float sc = std::pow(opt.scale, (float)out[i].octave);
+            const float d_lvl = std::hypot(out[i].x - out[j].x, out[i].y - out[j].y) / sc;
+            if (d_lvl < opt.min_dist - 1e-3f) spacing_ok = false;
+        }
+    }
+    EXPECT(spacing_ok);
+
+    const unsigned long long det_ops = kern::g_ops[kern::PH_FEAT_DETECT].total();
+    const unsigned long long desc_ops = kern::g_ops[kern::PH_FEAT_DESC].total();
+    EXPECT(det_ops > 0 && desc_ops > 0);
+
+    // Photometric & repeatability test of upright BRIEF
+    std::vector<uint8_t> img_bright((size_t)W * H);
+    for (size_t i = 0; i < img.size(); i++) {
+        const int iv = (int)std::lround(1.5f * (float)img[i] + 10.0f);
+        img_bright[i] = (uint8_t)std::max(0, std::min(255, iv));
+    }
+
+    std::vector<const kern::FeatKp *> ref_kps;
+    std::vector<kern::FeatTrack> ref_tracks;
+    for (const auto &kp : out) {
+        if (kp.octave == 0) {
+            ref_kps.push_back(&kp);
+            ref_tracks.push_back({kp.x, kp.y});
+        }
+    }
+
+    kern::FeatOptions opt_desc = opt;
+    opt_desc.levels = 1;
+    opt_desc.n = (int)ref_tracks.size();
+    opt_desc.count_ops = false;
+    std::vector<kern::FeatKp> out_bright;
+    kern::feat_extract_gftt_brief(img_bright.data(), W, H, W, opt_desc, ref_tracks.data(), (int)ref_tracks.size(),
+                                  &out_bright);
+    EXPECT(out_bright.size() == ref_kps.size());
+
+    auto hamming = [](const uint8_t a[32], const uint8_t b[32]) -> int {
+        int d = 0;
+        for (int k = 0; k < 32; k++) d += __builtin_popcount((unsigned)(a[k] ^ b[k]));
+        return d;
+    };
+
+    std::vector<int> mono_dists;
+    mono_dists.reserve(out_bright.size());
+    for (size_t i = 0; i < out_bright.size() && i < ref_kps.size(); i++) {
+        mono_dists.push_back(hamming(ref_kps[i]->desc, out_bright[i].desc));
+    }
+    std::sort(mono_dists.begin(), mono_dists.end());
+    const int mono_ham_med = mono_dists.empty() ? 256 : mono_dists[mono_dists.size() / 2];
+    EXPECT(mono_ham_med <= 4);
+
+    std::mt19937 rng(808);
+    double rand_ham_sum = 0.0;
+    int rand_cnt = 0;
+    if (out_bright.size() >= 2 && ref_kps.size() >= out_bright.size()) {
+        std::uniform_int_distribution<size_t> Uidx(0, out_bright.size() - 1);
+        for (int r = 0; r < 500; r++) {
+            const size_t i = Uidx(rng);
+            size_t j = Uidx(rng);
+            if (j == i) j = (i + 1) % out_bright.size();
+            rand_ham_sum += (double)hamming(ref_kps[i]->desc, out_bright[j].desc);
+            rand_cnt++;
+        }
+    }
+    const double rand_ham_avg = rand_cnt > 0 ? rand_ham_sum / (double)rand_cnt : 0.0;
+    EXPECT(rand_ham_avg >= 90.0);
+
+    std::printf("8 feat_kernel: n=%zu octs=(%d/%d/%d) mono_ham_med=%d rand_ham_avg=%.1f ops=%llu/%llu\n",
+                out.size(), oct0, oct2, oct4, mono_ham_med, rand_ham_avg, det_ops, desc_ops);
+}
+
 }  // namespace
 
 int main()
@@ -1125,6 +1288,7 @@ int main()
     test_ba_vi();
     test_arena();
     test_klt();
+    test_feat();
     std::printf("%s (%d failures)\n", fails ? "FAILED" : "OK", fails);
     return fails ? 1 : 0;
 }

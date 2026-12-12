@@ -1,4 +1,5 @@
 #include "orb_features.h"
+#include "kernel/feat_kernel.h"
 
 #include <algorithm>
 #include <cmath>
@@ -150,6 +151,35 @@ static void fast_corners(const cv::Mat &im, const cv::Mat &mask, int th, int n, 
 std::shared_ptr<Features> extract_gftt(const cv::Mat &img, const PinholeCamera &cam, const GfttParams &p,
                                        const std::vector<cv::Point2f> &tracks, std::vector<int> *track_idx)
 {
+    if (p.kernel == "own") {
+        auto f = std::make_shared<Features>();
+        kern::FeatOptions fo;
+        fo.n = p.n;
+        fo.min_dist = (float)p.min_dist;
+        fo.quality = (float)p.quality;
+        fo.levels = std::max(1, p.levels);
+        fo.level_step = p.level_step;
+        fo.scale = (float)p.scale;
+        fo.count_ops = p.count_ops;
+        std::vector<kern::FeatTrack> ftr(tracks.size());
+        for (size_t i = 0; i < tracks.size(); i++) ftr[i] = {tracks[i].x, tracks[i].y};
+        std::vector<kern::FeatKp> out;
+        kern::feat_extract_gftt_brief(img.data, img.cols, img.rows, (int)img.step, fo,
+                                      ftr.empty() ? nullptr : ftr.data(), (int)ftr.size(), &out);
+        const int nk = (int)out.size();
+        f->kps.reserve((size_t)nk);
+        f->desc = cv::Mat(nk, 32, CV_8UC1);
+        track_idx->assign(tracks.size(), -1);
+        for (int i = 0; i < nk; i++) {
+            const kern::FeatKp &k = out[i];
+            f->kps.emplace_back(cv::Point2f(k.x, k.y), k.size, 0.f, k.response, k.octave, i);
+            std::memcpy(f->desc.ptr<uint8_t>(i), k.desc, 32);
+            if (k.track_id >= 0 && k.track_id < (int)tracks.size()) (*track_idx)[k.track_id] = i;
+        }
+        f->single_level = fo.levels == 1;
+        finish_features(f.get(), cam);
+        return f;
+    }
     auto f = std::make_shared<Features>();
     std::vector<cv::KeyPoint> kps;
     for (size_t i = 0; i < tracks.size(); i++) kps.emplace_back(tracks[i], 31.f, 0.f, 0.f, 0, (int)i);

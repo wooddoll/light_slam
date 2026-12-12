@@ -256,9 +256,9 @@
 6. **M7-6. 자체 KLT + 광도 보정 커널 (`cv::calcOpticalFlowPyrLK` / `buildOpticalFlowPyramid` 치환)** ✅ (2026-12-12, `run_seq_g61`)
    - [x] `slam/kernel/klt_kernel.{h,cpp}` (`float32` + Arena, 2×2 box 피라미드 + IC-LK + 사전계산 이중선형 가중치 + FB 체크 + 광도 보정 `klt.photo = none | mean_norm | affine`, `opcount` `PH_KLT_PYR`/`PH_KLT_TRACK`)
    - [x] `klt.kernel = opencv | own` (기본 `opencv`, `KLT_BYTE_IDENTICAL` 통과), `ctest` 7/7 통과(`test_m7` 서브픽셀 `0.05–0.06 px`, 1.7× 노출 점프 `mean_norm 0.022 px` / `affine 0.034 px`, FB 차단). A/B 판정: **`klt.photo=mean_norm`, `klt.own_win=15` 채택** — OpenCV 대비 `pyr_ms` **8× 단축**(`0.574→0.073 ms`), `lk_ms` **13–23% 단축**(`V1_01` `12.88→9.87 ms`, `V1_03` `7.81→6.17 ms`), EuRoC 4개 `ate6` `0.137→0.136 m` / `sim3 ate6` `0.086→0.075 m (−13%)`
-7. **M7-7. 자체 GFTT + upright BRIEF 커널 (`cv::goodFeaturesToTrack`, `cv::ORB::compute` 치환)**
-   - [ ] `slam/kernel/feat_kernel.{h,cpp}` (Shi-Tomasi $\lambda_{\min}$ + 격자 NMS + upright 256-bit BRIEF + KLT 피라미드 재사용, `opcount` `PH_FEAT_DETECT`/`PH_FEAT_DESC`)
-   - [ ] `front.feat_kernel = opencv | own` (기본 `opencv`), 재방문 재현율(`revisit_recall.py`) 및 속도(GFTT 19~21 ms 병목 해소)·정확도 A/B 판정
+7. **M7-7. 자체 GFTT + upright BRIEF 커널 (`cv::goodFeaturesToTrack`, `cv::ORB::compute` 치환)** ✅ (2026-12-12, `run_seq_g62`)
+   - [x] `slam/kernel/feat_kernel.{h,cpp}` (활성 옥타브 `{0,2,4}` 이중선형 리사이즈 + 분리형 Shi-Tomasi $\lambda_{\min}$ + 격자 NMS + 분리형 5×5 가우시안 + 클린룸 upright 256-bit BRIEF-G II, `opcount` `PH_FEAT_DETECT`/`PH_FEAT_DESC`)
+   - [x] `front.feat_kernel = opencv | own` (기본 `opencv`, `FEAT_BYTE_IDENTICAL` 통과), `ctest` 7/7(`8 feat_kernel`: `mono_ham_med=1`, `rand_ham_avg=128.3`). A/B 결과: `orb_ms` **3.0–4.9× 단축**(`V1_01` `36.9→11.6 ms`, `office1-4` `105.3→21.3 ms`, `cid_office_3` `30.7→8.9 ms`), 붕괴 0, 루프 GT 오수락 **0 / 248 (0.0%)**, `V1_01` `sim3 ate6` `0.019→0.014 m` / `V2_03` cov `0.84→0.89`
 8. **M7-8. 자체 카메라 왜곡 보정 · P3P 기하 커널 (`cv::undistortPoints`, `cv::fisheye`, `cv::solvePnPRansac` 치환)**
    - [ ] `vio_test/core/camera_impl.h` (RADTAN/KB4) 및 `vio_test/core/pnp.cpp` (Lambda Twist P3P) 이식 (`cam.kernel`, `reloc.pnp_kernel` 기본 `opencv`)
    - [ ] hot path OpenCV 호출 0 달성 확인 및 단위 테스트

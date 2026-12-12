@@ -19,7 +19,7 @@ void opcount_reset()
 const char *phase_name(int p)
 {
     static const char *names[PH_COUNT] = {"none", "pose_only", "ba_linearize", "ba_schur", "ba_solve", "ba_backsub", "ba_eval", "ba_imu",
-                                          "klt_pyr", "klt_track"};
+                                          "klt_pyr", "klt_track", "feat_detect", "feat_desc"};
     return (p >= 0 && p < PH_COUNT) ? names[p] : "?";
 }
 

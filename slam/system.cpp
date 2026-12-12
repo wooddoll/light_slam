@@ -43,6 +43,7 @@ void SystemParams::declare(Config *c)
     c->declare("klt.kernel", "opencv", "M7-6 KLT tracker: opencv | own (float32 IC-LK + Arena)");
     c->declare("klt.photo", "none", "M7-6 own KLT photometric invariance: none | mean_norm | affine");
     c->declare("klt.own_win", "11", "M7-6 own KLT odd patch width (5..21, default 11)");
+    c->declare("front.feat_kernel", "opencv", "M7-7 GFTT+BRIEF extractor: opencv | own (float32/Arena active-octave)");
     c->declare("init.min_matches", "100", "initialization: minimum matches");
     c->declare("init.min_tri", "50", "initialization: minimum triangulated points");
     c->declare("init.gyro_gate_deg", "0", "initialization: reject the two-view solution if its rotation differs from the gyro by more than this (deg, 0 = off)");
@@ -248,6 +249,9 @@ SystemParams SystemParams::from(const Config &c)
     p.klt_own_win = c.integer("klt.own_win");
     if (p.klt_kernel != "opencv" && p.klt_kernel != "own") throw std::runtime_error("klt.kernel: opencv | own");
     if (p.klt_photo != "none" && p.klt_photo != "mean_norm" && p.klt_photo != "affine") throw std::runtime_error("klt.photo: none | mean_norm | affine");
+    p.gftt_p.kernel = c.str("front.feat_kernel");
+    if (p.gftt_p.kernel != "opencv" && p.gftt_p.kernel != "own") throw std::runtime_error("front.feat_kernel: opencv | own");
+    p.gftt_p.count_ops = (p.ba.kernel == "f32c" || p.pose_kernel == "f32c");
     p.init_min_matches = c.integer("init.min_matches");
     p.init_min_tri = c.integer("init.min_tri");
     p.init_min_parallax_deg = c.num("init.min_parallax_deg");
@@ -439,12 +443,12 @@ SystemParams SystemParams::from(const Config &c)
 std::vector<std::string> System::timing_columns()
 {
     return {"orb_ms", "track_ms", "lm_ms", "tri_ms", "fuse_ms", "ba_ms", "kfcull_ms", "n_kp", "n_inliers", "n_local_kf", "n_local_mp", "n_new_mp", "ba_free", "ba_fixed",
-            "ba_pts", "ba_obs", "ba_outliers", "ba_reject", "ba_scale", "new_depth_ratio", "new_near_frac", "n_kfs", "track_path", "lkf_age_med", "lkf_age_max", "ref_age", "tri_starved", "suspect", "gyro_err_deg", "gyro_bias_dps", "klt_gain", "klt", "klt_ms", "n_klt", "n_klt_inl", "n_seed", "n_seed_m", "lk_ms", "pyr_ms", "n_carry", "n_klt_all", "vi_ms", "ba_imu", "flow_med", "flow_p90", "still", "loop_ms", "pg_ms", "ba_iters", "ba_dim", "ba_arena_kb", "pose_iters", "pose_calls", "ops_pose", "ops_ba_lin", "ops_ba_schur", "ops_ba_solve", "ops_ba_backsub", "ops_ba_eval", "ops_ba_imu", "ops_klt_pyr", "ops_klt_track"};
+            "ba_pts", "ba_obs", "ba_outliers", "ba_reject", "ba_scale", "new_depth_ratio", "new_near_frac", "n_kfs", "track_path", "lkf_age_med", "lkf_age_max", "ref_age", "tri_starved", "suspect", "gyro_err_deg", "gyro_bias_dps", "klt_gain", "klt", "klt_ms", "n_klt", "n_klt_inl", "n_seed", "n_seed_m", "lk_ms", "pyr_ms", "n_carry", "n_klt_all", "vi_ms", "ba_imu", "flow_med", "flow_p90", "still", "loop_ms", "pg_ms", "ba_iters", "ba_dim", "ba_arena_kb", "pose_iters", "pose_calls", "ops_pose", "ops_ba_lin", "ops_ba_schur", "ops_ba_solve", "ops_ba_backsub", "ops_ba_eval", "ops_ba_imu", "ops_klt_pyr", "ops_klt_track", "ops_feat_det", "ops_feat_desc"};
 }
 
 void System::kernel_report()
 {
-    if (p_.ba.kernel == "ceres" && p_.pose_kernel == "ceres" && p_.klt_kernel == "opencv") return;
+    if (p_.ba.kernel == "ceres" && p_.pose_kernel == "ceres" && p_.klt_kernel == "opencv" && p_.gftt_p.kernel == "opencv") return;
     KernelStats &ks = kernel_stats();
     out_->value("ba_iters", (double)ks.ba_iters);
     out_->value("ba_dim", ks.ba_dim);
@@ -454,7 +458,7 @@ void System::kernel_report()
     ks = KernelStats();
     if (p_.ba.kernel == "f32c" || p_.pose_kernel == "f32c") {
         using namespace kern;
-        const char *cols[PH_COUNT] = {nullptr, "ops_pose", "ops_ba_lin", "ops_ba_schur", "ops_ba_solve", "ops_ba_backsub", "ops_ba_eval", "ops_ba_imu", "ops_klt_pyr", "ops_klt_track"};
+        const char *cols[PH_COUNT] = {nullptr, "ops_pose", "ops_ba_lin", "ops_ba_schur", "ops_ba_solve", "ops_ba_backsub", "ops_ba_eval", "ops_ba_imu", "ops_klt_pyr", "ops_klt_track", "ops_feat_det", "ops_feat_desc"};
         for (int ph = 1; ph < PH_COUNT; ph++) out_->value(cols[ph], (double)g_ops[ph].total());
         opcount_reset();
     }

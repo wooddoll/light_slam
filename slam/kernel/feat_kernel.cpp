@@ -1,0 +1,394 @@
+#include "kernel/feat_kernel.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+#include "kernel/arena.h"
+#include "kernel/opcount.h"
+
+namespace ls {
+namespace kern {
+
+namespace {
+
+// Clean-room deterministic 256-pair upright BRIEF-G II pattern in [-15, 15]^2
+// (isotropic Gaussian N(0, (31/5)^2), Box-Muller with fixed xorshift64 seed, non-degenerate pairs).
+struct BriefPattern {
+    int8_t dx1[256], dy1[256], dx2[256], dy2[256];
+    BriefPattern()
+    {
+        uint64_t s = 0x9E3779B97F4A7C15ULL;
+        auto next_u = [&]() -> double {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            return ((double)(s >> 11) + 0.5) * (1.0 / 9007199254740992.0);
+        };
+        auto next_g = [&]() -> int8_t {
+            constexpr double kSigma = 31.0 / 5.0;
+            const double u1 = std::max(1e-12, next_u());
+            const double u2 = next_u();
+            const double z = std::sqrt(-2.0 * std::log(u1)) * std::cos(6.28318530717958647692 * u2);
+            const int v = (int)std::lround(z * kSigma);
+            return (int8_t)std::max(-15, std::min(15, v));
+        };
+        for (int i = 0; i < 256; i++) {
+            int8_t x1, y1, x2, y2;
+            do {
+                x1 = next_g(), y1 = next_g(), x2 = next_g(), y2 = next_g();
+            } while ((x1 - x2) * (x1 - x2) + (y1 - y2) * (y1 - y2) < 9);  // >= 3 px separation
+            dx1[i] = x1, dy1[i] = y1, dx2[i] = x2, dy2[i] = y2;
+        }
+    }
+};
+
+const BriefPattern &brief_pattern()
+{
+    static const BriefPattern p;
+    return p;
+}
+
+// Bilinear resize from src (sw x sh, stride sstr) to dst (dw x dh, contiguous)
+void resize_bilinear(const uint8_t *src, int sw, int sh, int sstr, uint8_t *dst, int dw, int dh, unsigned long long *ops)
+{
+    const float sx = (float)sw / (float)dw;
+    const float sy = (float)sh / (float)dh;
+    for (int y = 0; y < dh; y++) {
+        float fy = ((float)y + 0.5f) * sy - 0.5f;
+        if (fy < 0.0f) fy = 0.0f;
+        if (fy > (float)(sh - 1)) fy = (float)(sh - 1);
+        const int y0 = std::min((int)fy, sh - 2);
+        const float ay = fy - (float)y0;
+        const uint8_t *r0 = src + (size_t)y0 * sstr;
+        const uint8_t *r1 = r0 + sstr;
+        uint8_t *out = dst + (size_t)y * dw;
+        for (int x = 0; x < dw; x++) {
+            float fx = ((float)x + 0.5f) * sx - 0.5f;
+            if (fx < 0.0f) fx = 0.0f;
+            if (fx > (float)(sw - 1)) fx = (float)(sw - 1);
+            const int x0 = std::min((int)fx, sw - 2);
+            const float ax = fx - (float)x0;
+            const float v0 = (float)r0[x0] + ax * ((float)r0[x0 + 1] - (float)r0[x0]);
+            const float v1 = (float)r1[x0] + ax * ((float)r1[x0 + 1] - (float)r1[x0]);
+            const int v = (int)(v0 + ay * (v1 - v0) + 0.5f);
+            out[x] = (uint8_t)std::max(0, std::min(255, v));
+        }
+    }
+    if (ops) *ops += (unsigned long long)dw * (unsigned long long)dh * 7ULL;
+}
+
+// Separable 5x5 binomial Gaussian blur ([1, 4, 6, 4, 1] / 16) using Arena temp buffer
+void blur5x5(const uint8_t *src, int w, int h, int stride, uint8_t *dst, uint16_t *tmp, unsigned long long *ops)
+{
+    // Horizontal pass into uint16_t tmp (sum * 16)
+    for (int y = 0; y < h; y++) {
+        const uint8_t *s = src + (size_t)y * stride;
+        uint16_t *t = tmp + (size_t)y * w;
+        if (w < 5) {
+            for (int x = 0; x < w; x++) t[x] = (uint16_t)(s[x] * 16);
+            continue;
+        }
+        t[0] = (uint16_t)(11 * s[0] + 4 * s[1] + s[2]);
+        t[1] = (uint16_t)(5 * s[0] + 6 * s[1] + 4 * s[2] + s[3]);
+        for (int x = 2; x < w - 2; x++)
+            t[x] = (uint16_t)(s[x - 2] + 4 * s[x - 1] + 6 * s[x] + 4 * s[x + 1] + s[x + 2]);
+        t[w - 2] = (uint16_t)(s[w - 4] + 4 * s[w - 3] + 6 * s[w - 2] + 5 * s[w - 1]);
+        t[w - 1] = (uint16_t)(s[w - 3] + 4 * s[w - 2] + 11 * s[w - 1]);
+    }
+    // Vertical pass (/ 256 with rounding)
+    for (int y = 0; y < h; y++) {
+        const int y0 = std::max(0, y - 2), y1 = std::max(0, y - 1);
+        const int y3 = std::min(h - 1, y + 1), y4 = std::min(h - 1, y + 2);
+        const uint16_t *r0 = tmp + (size_t)y0 * w;
+        const uint16_t *r1 = tmp + (size_t)y1 * w;
+        const uint16_t *r2 = tmp + (size_t)y * w;
+        const uint16_t *r3 = tmp + (size_t)y3 * w;
+        const uint16_t *r4 = tmp + (size_t)y4 * w;
+        uint8_t *d = dst + (size_t)y * w;
+        for (int x = 0; x < w; x++) {
+            const uint32_t v = (uint32_t)r0[x] + 4u * r1[x] + 6u * r2[x] + 4u * r3[x] + r4[x] + 128u;
+            d[x] = (uint8_t)(v >> 8);
+        }
+    }
+    if (ops) *ops += (unsigned long long)w * (unsigned long long)h * 16ULL;
+}
+
+// Compute upright 256-bit BRIEF descriptor at integer pixel (ix, iy) on blurred image
+inline void compute_brief(const uint8_t *blur, int w, int ix, int iy, uint8_t desc[32])
+{
+    const BriefPattern &P = brief_pattern();
+    const uint8_t *center = blur + (size_t)iy * w + ix;
+    for (int b = 0; b < 32; b++) {
+        uint8_t byte = 0;
+        const int base = b * 8;
+        for (int k = 0; k < 8; k++) {
+            const int i = base + k;
+            const uint8_t v1 = center[(int)P.dy1[i] * w + (int)P.dx1[i]];
+            const uint8_t v2 = center[(int)P.dy2[i] * w + (int)P.dx2[i]];
+            if (v1 < v2) byte |= (uint8_t)(1u << k);
+        }
+        desc[b] = byte;
+    }
+}
+
+struct Cand {
+    float resp;
+    int16_t x, y;
+};
+
+// Separable Shi-Tomasi (3x3 Sobel + 3x3 box sum -> lambda_min) + 3x3 local max + grid NMS
+void detect_gftt_level(const uint8_t *im, int w, int h, int stride, int max_n, float quality, float min_dist, int border,
+                       const FeatTrack *tracks, int n_tracks, float inv_scale, Arena &A, std::vector<Cand> *out,
+                       unsigned long long *ops)
+{
+    out->clear();
+    const int margin = std::max(border, 2);
+    if (w <= 2 * margin + 2 || h <= 2 * margin + 2 || max_n <= 0) return;
+
+    const size_t mark = A.mark();
+    const size_t np = (size_t)w * (size_t)h;
+    // Row-wise separable 3x3 box sum of (Ix^2, Ix*Iy, Iy^2):
+    // First compute per-pixel horizontal 3-tap sums into 3 float arrays, then vertical 3-tap sum.
+    float *hxx = A.array<float>(np);
+    float *hxy = A.array<float>(np);
+    float *hyy = A.array<float>(np);
+    float *resp = A.array<float>(np);
+    std::memset(resp, 0, np * sizeof(float));
+
+    // Step 1: Sobel gradients + horizontal 3-tap box sum for rows [margin-1 .. h-margin]
+    const int y_beg = std::max(1, margin - 1);
+    const int y_end = std::min(h - 1, h - margin + 1);
+    const int x_beg = std::max(1, margin - 1);
+    const int x_end = std::min(w - 1, w - margin + 1);
+
+    float *row_xx = A.array<float>((size_t)w);
+    float *row_xy = A.array<float>((size_t)w);
+    float *row_yy = A.array<float>((size_t)w);
+
+    for (int y = y_beg; y < y_end; y++) {
+        const uint8_t *rm = im + (size_t)(y - 1) * stride;
+        const uint8_t *rc = im + (size_t)y * stride;
+        const uint8_t *rp = im + (size_t)(y + 1) * stride;
+        const int gx0 = std::max(1, x_beg - 1);
+        const int gx1 = std::min(w - 1, x_end + 1);
+        for (int x = gx0; x < gx1; x++) {
+            const float gx = (float)(rm[x + 1] + 2 * rc[x + 1] + rp[x + 1] - rm[x - 1] - 2 * rc[x - 1] - rp[x - 1]);
+            const float gy = (float)(rp[x - 1] + 2 * rp[x] + rp[x + 1] - rm[x - 1] - 2 * rm[x] - rm[x + 1]);
+            row_xx[x] = gx * gx;
+            row_xy[x] = gx * gy;
+            row_yy[x] = gy * gy;
+        }
+        float *oxx = hxx + (size_t)y * w;
+        float *oxy = hxy + (size_t)y * w;
+        float *oyy = hyy + (size_t)y * w;
+        for (int x = x_beg; x < x_end; x++) {
+            oxx[x] = row_xx[x - 1] + row_xx[x] + row_xx[x + 1];
+            oxy[x] = row_xy[x - 1] + row_xy[x] + row_xy[x + 1];
+            oyy[x] = row_yy[x - 1] + row_yy[x] + row_yy[x + 1];
+        }
+    }
+
+    // Step 2: Vertical 3-tap box sum + Shi-Tomasi lambda_min
+    float max_r = 0.0f;
+    for (int y = margin; y < h - margin; y++) {
+        const float *xx0 = hxx + (size_t)(y - 1) * w, *xx1 = hxx + (size_t)y * w, *xx2 = hxx + (size_t)(y + 1) * w;
+        const float *xy0 = hxy + (size_t)(y - 1) * w, *xy1 = hxy + (size_t)y * w, *xy2 = hxy + (size_t)(y + 1) * w;
+        const float *yy0 = hyy + (size_t)(y - 1) * w, *yy1 = hyy + (size_t)y * w, *yy2 = hyy + (size_t)(y + 1) * w;
+        float *ro = resp + (size_t)y * w;
+        for (int x = margin; x < w - margin; x++) {
+            const float sxx = xx0[x] + xx1[x] + xx2[x];
+            const float sxy = xy0[x] + xy1[x] + xy2[x];
+            const float syy = yy0[x] + yy1[x] + yy2[x];
+            const float diff = sxx - syy;
+            const float lam = 0.5f * ((sxx + syy) - std::sqrt(diff * diff + 4.0f * sxy * sxy));
+            ro[x] = lam;
+            if (lam > max_r) max_r = lam;
+        }
+    }
+    if (ops) *ops += (unsigned long long)(w - 2 * margin) * (unsigned long long)(h - 2 * margin) * 28ULL;
+
+    const float thresh = max_r * quality;
+    if (!(thresh > 0.0f)) {
+        A.release(mark);
+        return;
+    }
+
+    // Step 3: 3x3 local maximum suppression
+    std::vector<Cand> cands;
+    cands.reserve(2048);
+    for (int y = margin; y < h - margin; y++) {
+        const float *rm = resp + (size_t)(y - 1) * w;
+        const float *rc = resp + (size_t)y * w;
+        const float *rp = resp + (size_t)(y + 1) * w;
+        for (int x = margin; x < w - margin; x++) {
+            const float v = rc[x];
+            if (v < thresh) continue;
+            if (v >= rm[x - 1] && v >= rm[x] && v >= rm[x + 1] && v >= rc[x - 1] && v > rc[x + 1] &&
+                v >= rp[x - 1] && v >= rp[x] && v >= rp[x + 1]) {
+                cands.push_back({v, (int16_t)x, (int16_t)y});
+            }
+        }
+    }
+
+    // Sort descending (tie-break deterministically by y, x)
+    std::sort(cands.begin(), cands.end(), [](const Cand &a, const Cand &b) {
+        if (a.resp != b.resp) return a.resp > b.resp;
+        return a.y != b.y ? a.y < b.y : a.x < b.x;
+    });
+
+    // Step 4: Spatial grid NMS with min_dist (seeding existing tracks first)
+    const int cell = std::max(1, (int)std::ceil(min_dist));
+    const int gw = (w + cell - 1) / cell;
+    const int gh = (h + cell - 1) / cell;
+    const float md2 = min_dist * min_dist;
+    std::vector<std::vector<std::pair<float, float>>> grid((size_t)gw * (size_t)gh);
+
+    auto blocked = [&](float x, float y) -> bool {
+        const int cx = std::max(0, std::min(gw - 1, (int)(x / cell)));
+        const int cy = std::max(0, std::min(gh - 1, (int)(y / cell)));
+        for (int dy = -1; dy <= 1; dy++) {
+            const int ny = cy + dy;
+            if (ny < 0 || ny >= gh) continue;
+            for (int dx = -1; dx <= 1; dx++) {
+                const int nx = cx + dx;
+                if (nx < 0 || nx >= gw) continue;
+                for (const auto &p : grid[(size_t)ny * gw + nx]) {
+                    const float rx = x - p.first, ry = y - p.second;
+                    if (rx * rx + ry * ry < md2) return true;
+                }
+            }
+        }
+        return false;
+    };
+    auto mark_pt = [&](float x, float y) {
+        const int cx = std::max(0, std::min(gw - 1, (int)(x / cell)));
+        const int cy = std::max(0, std::min(gh - 1, (int)(y / cell)));
+        grid[(size_t)cy * gw + cx].push_back({x, y});
+    };
+
+    for (int i = 0; i < n_tracks; i++) {
+        const float tx = tracks[i].x * inv_scale;
+        const float ty = tracks[i].y * inv_scale;
+        if (tx >= 0.0f && ty >= 0.0f && tx < (float)w && ty < (float)h) mark_pt(tx, ty);
+    }
+
+    out->reserve((size_t)max_n);
+    for (const Cand &c : cands) {
+        const float fx = (float)c.x, fy = (float)c.y;
+        if (blocked(fx, fy)) continue;
+        mark_pt(fx, fy);
+        out->push_back(c);
+        if ((int)out->size() >= max_n) break;
+    }
+
+    A.release(mark);
+}
+
+}  // namespace
+
+void feat_extract_gftt_brief(const uint8_t *img, int w, int h, int stride, const FeatOptions &opt,
+                             const FeatTrack *tracks, int n_tracks, std::vector<FeatKp> *out)
+{
+    out->clear();
+    if (!img || w <= 0 || h <= 0) return;
+
+    const int L = std::max(1, opt.levels);
+    const int need = std::max(0, opt.n - n_tracks);
+    double wsum = 0.0;
+    std::vector<double> wt(L);
+    for (int l = 0; l < L; l++) {
+        const int oct = l * opt.level_step;
+        wt[l] = std::pow((double)opt.scale, -2.0 * oct);
+        wsum += wt[l];
+    }
+
+    // Reserve Arena for largest level (level 0: 3*np floats + resp + blur + tmp <= ~20*w*h bytes)
+    const size_t min_cap = (size_t)w * (size_t)h * 24ULL + 65536ULL;
+    Arena &A = global_arena(min_cap);
+    const size_t mark0 = A.mark();
+
+    unsigned long long ops_det = 0, ops_desc = 0;
+    unsigned long long *p_det = opt.count_ops ? &ops_det : nullptr;
+    unsigned long long *p_desc = opt.count_ops ? &ops_desc : nullptr;
+
+    out->reserve((size_t)(n_tracks + need));
+    std::vector<Cand> cands;
+
+    for (int l = 0; l < L; l++) {
+        const int oct = l * opt.level_step;
+        const float sc = (float)std::pow((double)opt.scale, (double)oct);
+        const float inv_sc = 1.0f / sc;
+        const int lw = (oct == 0) ? w : (int)std::lround((double)w * inv_sc);
+        const int lh = (oct == 0) ? h : (int)std::lround((double)h * inv_sc);
+        if (lw <= 2 * opt.border + 2 || lh <= 2 * opt.border + 2) continue;
+
+        const size_t mark_l = A.mark();
+        const uint8_t *lim = img;
+        int lstr = stride;
+        if (oct > 0) {
+            uint8_t *buf = A.array<uint8_t>((size_t)lw * (size_t)lh);
+            resize_bilinear(img, w, h, stride, buf, lw, lh, p_det);
+            lim = buf;
+            lstr = lw;
+        }
+
+        // Detect new corners at this level
+        const int nl = need > 0 ? std::max(1, (int)std::lround((double)need * wt[l] / wsum)) : 0;
+        cands.clear();
+        if (nl > 0)
+            detect_gftt_level(lim, lw, lh, lstr, nl, opt.quality, opt.min_dist, opt.border, tracks, n_tracks, inv_sc, A, &cands, p_det);
+
+        // Blur active level once for upright 256-bit BRIEF
+        const bool need_blur = (!cands.empty()) || (oct == 0 && n_tracks > 0);
+        if (need_blur) {
+            uint8_t *blur = A.array<uint8_t>((size_t)lw * (size_t)lh);
+            uint16_t *tmp = A.array<uint16_t>((size_t)lw * (size_t)lh);
+            blur5x5(lim, lw, lh, lstr, blur, tmp, p_desc);
+
+            // Surviving tracks at octave 0
+            if (oct == 0 && n_tracks > 0) {
+                for (int i = 0; i < n_tracks; i++) {
+                    const int ix = (int)std::lround(tracks[i].x);
+                    const int iy = (int)std::lround(tracks[i].y);
+                    if (ix < opt.border || iy < opt.border || ix >= lw - opt.border || iy >= lh - opt.border) continue;
+                    FeatKp kp;
+                    kp.x = tracks[i].x;
+                    kp.y = tracks[i].y;
+                    kp.size = 31.0f;
+                    kp.response = 0.0f;
+                    kp.octave = 0;
+                    kp.track_id = i;
+                    compute_brief(blur, lw, ix, iy, kp.desc);
+                    out->push_back(kp);
+                    if (p_desc) *p_desc += 256ULL;
+                }
+            }
+
+            // Newly detected corners at octave oct
+            for (const Cand &c : cands) {
+                FeatKp kp;
+                kp.x = (float)c.x * sc;
+                kp.y = (float)c.y * sc;
+                kp.size = 31.0f * sc;
+                kp.response = c.resp;
+                kp.octave = oct;
+                kp.track_id = -1;
+                compute_brief(blur, lw, c.x, c.y, kp.desc);
+                out->push_back(kp);
+                if (p_desc) *p_desc += 256ULL;
+            }
+        }
+
+        A.release(mark_l);
+    }
+
+    A.release(mark0);
+    if (opt.count_ops) {
+        g_ops[PH_FEAT_DETECT].other += ops_det;
+        g_ops[PH_FEAT_DESC].other += ops_desc;
+    }
+}
+
+}  // namespace kern
+}  // namespace ls

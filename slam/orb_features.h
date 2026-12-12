@@ -33,6 +33,8 @@ struct GfttParams {
     double scale = 1.2;       // ORB pyramid factor (set from orb.scale)
     int fast = 0;             // > 0: FAST candidates (this threshold) ranked by the Shi-Tomasi score at the
                               // candidate only, instead of the full-image eigenvalue image of goodFeaturesToTrack
+    std::string kernel = "opencv";  // M7-7: opencv | own (float32/Arena GFTT + upright 256-bit BRIEF)
+    bool count_ops = false;         // M7-7: record PH_FEAT_DETECT / PH_FEAT_DESC opcounts
 };
 
 // Scale pyramid factors shared by extraction, matching and optimization.
