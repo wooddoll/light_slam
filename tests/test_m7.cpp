@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <random>
 #include <vector>
 
@@ -17,6 +18,7 @@
 #include "kernel/feat_kernel.h"
 #include "kernel/klt_kernel.h"
 #include "kernel/opcount.h"
+#include "kernel/pnp_kernel.h"
 #include "kernel/real.h"
 
 using namespace ls;
@@ -1277,6 +1279,177 @@ void test_feat()
                 out.size(), oct0, oct2, oct4, mono_ham_med, rand_ham_avg, det_ops, desc_ops);
 }
 
+// ----------------------------------------------------------------------------
+// 9. cam_kernel (own pure-cmath Radtan & KB4 vs OpenCV + round-trip)
+// ----------------------------------------------------------------------------
+void test_cam()
+{
+    auto eval_model = [](CamModel model, int w, int h, double fx, double fy, double cx, double cy,
+                         const double d[4], double x0, double x1, double y0, double y1,
+                         double *out_vs_cv, double *out_rt) {
+        Camera c;
+        c.model = model;
+        c.width = w;
+        c.height = h;
+        c.fx = fx;
+        c.fy = fy;
+        c.cx = cx;
+        c.cy = cy;
+        for (int i = 0; i < 4; i++) c.d[i] = d[i];
+        c.T_bc[0] = c.T_bc[5] = c.T_bc[10] = c.T_bc[15] = 1.0;
+
+        PinholeCamera cam_cv, cam_own;
+        cam_cv.init(c, "opencv");
+        cam_own.init(c, "own");
+
+        std::vector<cv::KeyPoint> kps;
+        kps.reserve(25);
+        for (int gy = 0; gy < 5; gy++) {
+            for (int gx = 0; gx < 5; gx++) {
+                const float x = (float)(x0 + (x1 - x0) * gx / 4.0);
+                const float y = (float)(y0 + (y1 - y0) * gy / 4.0);
+                kps.emplace_back(x, y, 1.0f);
+            }
+        }
+
+        const std::vector<Vec2> u_cv = cam_cv.undistort(kps);
+        const std::vector<Vec2> u_own = cam_own.undistort(kps);
+        EXPECT(u_cv.size() == kps.size() && u_own.size() == kps.size());
+
+        double max_vs_cv = 0.0;
+        double max_rt = 0.0;
+        bool all_finite = true;
+        for (size_t i = 0; i < kps.size(); i++) {
+            if (!u_cv[i].allFinite() || !u_own[i].allFinite()) {
+                all_finite = false;
+                continue;
+            }
+            max_vs_cv = std::max(max_vs_cv, (u_own[i] - u_cv[i]).norm());
+            const Vec2 n = cam_own.normalize(u_own[i]);
+            const Vec2 pt_rt = cam_own.project_distorted(Vec3(n.x(), n.y(), 1.0));
+            const Vec2 pt_orig((double)kps[i].pt.x, (double)kps[i].pt.y);
+            max_rt = std::max(max_rt, (pt_rt - pt_orig).norm());
+        }
+        EXPECT(all_finite);
+        // Note: OpenCV cv::undistortPoints uses 5 fixed-point iters (~0.56 px corner residual on EuRoC k1=-0.28),
+        // whereas our 20-iter analytic Newton reaches 1.2e-4 px round-trip error.
+        EXPECT(max_vs_cv < (c.model == CamModel::KB4 ? 1e-2 : 1.0));
+        EXPECT(max_rt < 1e-3);
+        *out_vs_cv = max_vs_cv;
+        *out_rt = max_rt;
+    };
+
+    const double d_radtan[4] = {-0.28340811, 0.07395907, 0.00019359, 1.76187114e-05};
+    double radtan_vs_cv = 0.0, radtan_rt = 0.0;
+    eval_model(CamModel::Radtan, 752, 480, 458.654, 457.296, 367.215, 248.375, d_radtan, 60.0, 690.0, 50.0, 430.0,
+               &radtan_vs_cv, &radtan_rt);
+
+    const double d_kb4[4] = {-0.008, 0.045, -0.042, 0.008};
+    double kb4_vs_cv = 0.0, kb4_rt = 0.0;
+    eval_model(CamModel::KB4, 848, 800, 285.7, 285.7, 420.0, 400.0, d_kb4, 120.0, 720.0, 120.0, 680.0,
+               &kb4_vs_cv, &kb4_rt);
+
+    std::printf("9 cam_kernel: radtan(vs_cv=%.2e, rt=%.2e px), kb4(vs_cv=%.2e, rt=%.2e px)\n",
+                radtan_vs_cv, radtan_rt, kb4_vs_cv, kb4_rt);
+}
+
+// ----------------------------------------------------------------------------
+// 10. pnp_kernel (Lambda Twist P3P + deterministic 6-DoF MSAC RANSAC)
+// ----------------------------------------------------------------------------
+void test_pnp()
+{
+    // Test A: minimal P3P Lambda Twist on 3 synthetic 3D points
+    const SE3 T_gt(so3_exp(Vec3(0.2, -0.35, 0.15)), Vec3(0.4, -0.25, 0.6));
+    const SE3 T_gt_inv = T_gt.inv();
+    const Vec3 Xc_p3p[3] = {Vec3(-1.2, -0.8, 3.5), Vec3(1.4, -0.5, 4.2), Vec3(0.1, 1.3, 3.8)};
+    double y[3][3], x[3][3];
+    for (int i = 0; i < 3; i++) {
+        const Vec3 dir = Xc_p3p[i].normalized();
+        const Vec3 Xw = T_gt_inv * Xc_p3p[i];
+        for (int c = 0; c < 3; c++) {
+            y[i][c] = dir[c];
+            x[i][c] = Xw[c];
+        }
+    }
+    double Rs[4][9], ts[4][3];
+    const int ns = kern::p3p_lambda_twist(y, x, Rs, ts);
+    double p3p_rot = 1e9, p3p_t = 1e9;
+    for (int s = 0; s < ns; s++) {
+        const Mat3 R_s = get_mat(Rs[s]);
+        const Vec3 t_s(ts[s][0], ts[s][1], ts[s][2]);
+        const double r_err = rot_diff(R_s, T_gt.R);
+        const double t_err = (t_s - T_gt.t).norm();
+        if (r_err + t_err < p3p_rot + p3p_t) {
+            p3p_rot = r_err;
+            p3p_t = t_err;
+        }
+    }
+    EXPECT(ns >= 1 && p3p_rot < 1e-6 && p3p_t < 1e-6);
+
+    // Test B: deterministic 6-DoF P3P + MSAC RANSAC (50 inliers @ 0.5 px noise + 30 gross outliers)
+    kern::PnpParams params;
+    params.fx = 600.0;
+    params.fy = 600.0;
+    params.cx = 376.0;
+    params.cy = 240.0;
+    params.reproj_px = 4.0;
+    params.min_depth = 0.05;
+    params.max_iters = 200;
+    params.min_inliers = 15;
+    params.rng_seed = 0x123456789ABCDEF0ULL;
+
+    const SE3 T_true(so3_exp(Vec3(-0.18, 0.25, -0.12)), Vec3(-0.3, 0.15, 0.4));
+    const SE3 T_true_inv = T_true.inv();
+
+    std::mt19937 rng(1019);
+    std::uniform_real_distribution<double> Uu(40.0, 712.0), Uv(40.0, 440.0), Uz(0.8, 1.8);
+    std::normal_distribution<double> N01(0.0, 1.0);
+    std::uniform_real_distribution<double> Uang(0.0, 2.0 * M_PI), Umag(40.0, 120.0);
+
+    constexpr int kTotal = 80;
+    constexpr int kInliers = 50;
+    std::vector<kern::PnpObs> obs(kTotal);
+    for (int i = 0; i < kTotal; i++) {
+        const double u_id = Uu(rng), v_id = Uv(rng), z = Uz(rng);
+        const Vec3 Xc((u_id - params.cx) / params.fx * z, (v_id - params.cy) / params.fy * z, z);
+        const Vec3 Xw = T_true_inv * Xc;
+        for (int c = 0; c < 3; c++) obs[i].X[c] = Xw[c];
+        if (i < kInliers) {
+            obs[i].u = u_id + 0.5 * N01(rng);
+            obs[i].v = v_id + 0.5 * N01(rng);
+        } else {
+            const double ang = Uang(rng), mag = Umag(rng);
+            obs[i].u = u_id + mag * std::cos(ang);
+            obs[i].v = v_id + mag * std::sin(ang);
+        }
+    }
+
+    double R1[9] = {}, t1[3] = {}, R2[9] = {}, t2[3] = {};
+    std::vector<uint8_t> inl1(kTotal, 0), inl2(kTotal, 0);
+    const int n_inl1 = kern::pnp_ransac_6dof(obs.data(), kTotal, params, R1, t1, inl1.data());
+    const int n_inl2 = kern::pnp_ransac_6dof(obs.data(), kTotal, params, R2, t2, inl2.data());
+
+    const Mat3 R_est = get_mat(R1);
+    const Vec3 t_est(t1[0], t1[1], t1[2]);
+    const double ransac_rot = rot_diff(R_est, T_true.R);
+    const double ransac_t = (t_est - T_true.t).norm();
+
+    int false_inl = 0;
+    for (int i = kInliers; i < kTotal; i++) false_inl += inl1[i];
+
+    EXPECT(n_inl1 >= 45);
+    EXPECT(false_inl == 0);
+    EXPECT(ransac_rot < 5e-3);
+    EXPECT(ransac_t < 5e-3);
+    EXPECT(n_inl1 == n_inl2);
+    EXPECT(std::memcmp(R1, R2, sizeof(R1)) == 0);
+    EXPECT(std::memcmp(t1, t2, sizeof(t1)) == 0);
+    EXPECT(inl1 == inl2);
+
+    std::printf("10 pnp_kernel: p3p(rot=%.2e, t=%.2e), ransac(inl=%d/50, rot=%.2e, t=%.2e)\n",
+                p3p_rot, p3p_t, n_inl1, ransac_rot, ransac_t);
+}
+
 }  // namespace
 
 int main()
@@ -1289,6 +1462,8 @@ int main()
     test_arena();
     test_klt();
     test_feat();
+    test_cam();
+    test_pnp();
     std::printf("%s (%d failures)\n", fails ? "FAILED" : "OK", fails);
     return fails ? 1 : 0;
 }

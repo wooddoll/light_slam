@@ -1,4 +1,5 @@
 #include "mih.h"
+#include "kernel/pnp_kernel.h"
 
 #include <algorithm>
 #include <cmath>
@@ -321,6 +322,37 @@ bool MihIndex::solve_pnp(const Features &f, const std::vector<std::pair<int, Map
 {
     inliers->clear();
     if ((int)matches.size() < std::max(4, min_inliers)) return false;
+
+    if (p.pnp_kernel == "own") {
+        const int n = (int)matches.size();
+        std::vector<kern::PnpObs> obs((size_t)n);
+        for (int i = 0; i < n; i++) {
+            const Vec3 &X = matches[i].second->X;
+            const Vec2 &u = f.kpu[matches[i].first];
+            obs[i] = {{X.x(), X.y(), X.z()}, u.x(), u.y()};
+        }
+        kern::PnpParams pp;
+        pp.fx = cam.fx, pp.fy = cam.fy, pp.cx = cam.cx, pp.cy = cam.cy;
+        pp.reproj_px = p.pnp_reproj_px;
+        pp.min_depth = 0.05;
+        pp.max_iters = p.pnp_iters;
+        pp.min_inliers = min_inliers;
+        pp.rng_seed = rng_seed ? rng_seed : 1ULL;
+        double R_cw[9], t_cw[3];
+        std::vector<uint8_t> inl((size_t)n, 0);
+        const int n_inl = kern::pnp_ransac_6dof(obs.data(), n, pp, R_cw, t_cw, inl.data());
+        if (n_inl < min_inliers) return false;
+        Mat3 R;
+        for (int r = 0; r < 3; r++)
+            for (int c = 0; c < 3; c++) R(r, c) = R_cw[3 * r + c];
+        Vec3 t(t_cw[0], t_cw[1], t_cw[2]);
+        if (!R.allFinite() || !t.allFinite()) return false;
+        *T_cw = SE3(R, t);
+        T_cw->orthonormalize();
+        for (int i = 0; i < n; i++)
+            if (inl[i]) inliers->push_back(matches[i]);
+        return (int)inliers->size() >= min_inliers;
+    }
 
     std::vector<cv::Point3f> obj;
     std::vector<cv::Point2f> img;

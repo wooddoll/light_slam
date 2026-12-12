@@ -632,8 +632,15 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             map.erase_obs(po.first, po.second);
             st.n_outliers++;
         }
-    for (auto *mp : pts)
-        if (!mp->bad) map.update_normal_depth(mp, pyr);
+    for (size_t i = 0; i < pts.size(); i++) {
+        MapPoint *mp = pts[i];
+        if (mp->bad) continue;
+        if (p.cull_sigma > 0.0 && kidx[i] >= 0 && P.pts[kidx[i]].sigma > p.cull_sigma && (int)mp->obs.size() <= 3) {
+            map.set_bad(mp);
+            continue;
+        }
+        map.update_normal_depth(mp, pyr);
+    }
     return st;
 }
 

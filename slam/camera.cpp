@@ -2,14 +2,16 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include <opencv2/calib3d.hpp>
 
 namespace ls {
 
-void PinholeCamera::init(const Camera &c)
+void PinholeCamera::init(const Camera &c, const std::string &kernel)
 {
     model_ = c.model;
+    kernel_ = kernel;
     width = c.width, height = c.height;
     fx = c.fx, fy = c.fy, cx = c.cx, cy = c.cy;
     for (int i = 0; i < 4; i++) d_[i] = c.d[i];
@@ -40,6 +42,66 @@ std::vector<Vec2> PinholeCamera::undistort(const std::vector<cv::KeyPoint> &kps)
 {
     std::vector<Vec2> out(kps.size());
     if (kps.empty()) return out;
+    if (kernel_ == "own") {
+        // M7-8 pure cmath iterative unprojection (ported from vio_test core/src/camera.cpp, commit 7c6288e)
+        const double inv_fx = 1.0 / fx, inv_fy = 1.0 / fy;
+        const double tol = 1e-4 / std::max(fx, fy);  // 1e-4 px accuracy in normalized plane
+        if (model_ == CamModel::KB4) {
+            for (size_t i = 0; i < kps.size(); i++) {
+                const double mx = (kps[i].pt.x - cx) * inv_fx;
+                const double my = (kps[i].pt.y - cy) * inv_fy;
+                const double td = std::hypot(mx, my);
+                if (td < 1e-10) {
+                    out[i] = Vec2(cx, cy);
+                    continue;
+                }
+                double t = td;
+                bool ok = false;
+                for (int it = 0; it < 15; it++) {
+                    const double t2 = t * t, t4 = t2 * t2;
+                    const double f = t * (1.0 + d_[0] * t2 + d_[1] * t4 + d_[2] * t4 * t2 + d_[3] * t4 * t4) - td;
+                    const double df = 1.0 + t2 * (3.0 * d_[0] + t2 * (5.0 * d_[1] + t2 * (7.0 * d_[2] + t2 * 9.0 * d_[3])));
+                    if (!(df > 1e-6)) break;
+                    const double step = f / df;
+                    t -= step;
+                    if (t < 0.0) t = 0.0;
+                    if (std::abs(step) < tol) {
+                        ok = true;
+                        break;
+                    }
+                }
+                const double tc = std::min(ok ? t : td, 1.569);
+                const double s = std::tan(tc) / td;
+                out[i] = Vec2(fx * mx * s + cx, fy * my * s + cy);
+            }
+        } else {
+            // Radtan 2x2 analytic Newton-Raphson
+            for (size_t i = 0; i < kps.size(); i++) {
+                const double mx = (kps[i].pt.x - cx) * inv_fx;
+                const double my = (kps[i].pt.y - cy) * inv_fy;
+                double x = mx, y = my;
+                for (int it = 0; it < 20; it++) {
+                    const double r2 = x * x + y * y;
+                    const double rad = 1.0 + d_[0] * r2 + d_[1] * r2 * r2;
+                    const double xd = x * rad + 2.0 * d_[2] * x * y + d_[3] * (r2 + 2.0 * x * x);
+                    const double yd = y * rad + d_[2] * (r2 + 2.0 * y * y) + 2.0 * d_[3] * x * y;
+                    const double ex = xd - mx, ey = yd - my;
+                    if (std::abs(ex) < tol && std::abs(ey) < tol) break;
+                    const double dr = d_[0] + 2.0 * d_[1] * r2;
+                    const double j00 = rad + 2.0 * x * x * dr + 2.0 * d_[2] * y + 6.0 * d_[3] * x;
+                    const double j01 = 2.0 * x * y * dr + 2.0 * d_[2] * x + 2.0 * d_[3] * y;
+                    const double j11 = rad + 2.0 * y * y * dr + 6.0 * d_[2] * y + 2.0 * d_[3] * x;
+                    const double det = j00 * j11 - j01 * j01;
+                    if (std::abs(det) < 1e-12) break;
+                    const double idet = 1.0 / det;
+                    x -= (j11 * ex - j01 * ey) * idet;
+                    y -= (-j01 * ex + j00 * ey) * idet;
+                }
+                out[i] = Vec2(fx * x + cx, fy * y + cy);
+            }
+        }
+        return out;
+    }
     std::vector<cv::Point2f> in(kps.size()), und;
     for (size_t i = 0; i < kps.size(); i++) in[i] = kps[i].pt;
     if (model_ == CamModel::KB4) cv::fisheye::undistortPoints(in, und, K_, D_, cv::noArray(), K_);

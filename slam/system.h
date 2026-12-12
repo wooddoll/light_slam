@@ -189,6 +189,9 @@ struct SystemParams {
     std::string klt_kernel = "opencv";  // opencv | own
     std::string klt_photo = "none";     // none | mean_norm | affine
     int klt_own_win = 11;
+    // M7-8: own camera undistortion (RADTAN/KB4) & Lambda Twist P3P (default opencv)
+    std::string cam_kernel = "opencv";  // opencv | own
+    std::string pnp_kernel = "opencv";  // opencv | own
     // M5: ground-robot wheel odometry weak coupling (default off)
     bool wheel_enable = false;
     double wheel_sigma_v = 0.05;

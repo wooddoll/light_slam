@@ -4,6 +4,7 @@
 #ifndef LIGHT_SLAM_CAMERA_H
 #define LIGHT_SLAM_CAMERA_H
 
+#include <string>
 #include <vector>
 
 #include <opencv2/core.hpp>
@@ -15,7 +16,7 @@ namespace ls {
 
 class PinholeCamera {
 public:
-    void init(const Camera &c);
+    void init(const Camera &c, const std::string &kernel = "opencv");
     std::vector<Vec2> undistort(const std::vector<cv::KeyPoint> &kps) const;
 
     Vec2 project(const Vec3 &Xc) const { return Vec2(fx * Xc.x() / Xc.z() + cx, fy * Xc.y() / Xc.z() + cy); }
@@ -30,6 +31,7 @@ public:
 
 private:
     CamModel model_ = CamModel::Radtan;
+    std::string kernel_ = "opencv";  // M7-8: opencv | own (pure cmath RADTAN/KB4 Newton)
     double d_[4] = {0, 0, 0, 0};
     cv::Mat K_, D_;
 };

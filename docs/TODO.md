@@ -230,7 +230,7 @@
 - [x] 서브맵 분할·병합 (Atlas식, `submap.max_count=4`, `submap.max_kfs=400`, `submap.merge=1`, `Map::transform`/`Map::merge_from`, `PoseGraph::add_node` `seq_break` + 병합 루프 엣지): `kid08`/`kid15` 병합 3건, 실주행 `cid_apartment1_3` 동결 14회 · 상한 퇴출 5회 · 재위치 4회 · 병합 4회 검증
 - [x] 시나리오: kidnapped(`--gap 30,8`, `--gap 30,15`), 암전 0.5 s / 3.0 s (`--blackout 30,0.5`, `--blackout 30,3.0`, `scripts/run_m6_scenarios.sh`, `tools/m6_summary.py`): M6 24회 침묵 붕괴 **0**, 클린 27개 루프 GT 오수락 **0/473 (0.0%)**
 
-## M7. 자체 커널 치환 & DSP 프로파일링 (진행 중 — 1차 BA/Pose-only 완료, 2차 OpenCV 프론트엔드 치환 진행)
+## M7. 자체 커널 치환 & DSP 프로파일링 ✅ 완료 (`reports/M7.md`, 2026-12-12, 1차 BA/Pose-only + 2차 OpenCV 프론트엔드 치환 완료)
 
 ### M7 1차: Ceres → `float32` / Arena BA & Pose-Only ✅ (`reports/M7.md`, 2026-12-12)
 
@@ -251,22 +251,22 @@
    - [x] `config/m7_euroc.cfg`, `config/m7_robot.cfg`, `config/m7_robot_wheel.cfg` 최종 판정: 클린 EuRoC 11(붕괴 0, 리셋 9→7, `ate6 +1.4%`, `sim3 ate6 −10.5%`, 루프 오수락 0/261), 로봇 16(리셋 44→36, cov +1.4%, `sim3 ate6 −6.6%`, 루프 오수락 0/332), 섭동 100회(리셋 153 / 70실행, 루프 오수락 1/3,313, 실제 SLAM 붕괴 0)
    - [x] `reports/M7.md`, `results/M7/`, `docs/handoff.md`, `docs/TODO.md` 갱신 및 커밋·푸시
 
-### M7 2차: OpenCV 프론트엔드 자체 커널 치환 & 마무리 (2026-12-12 추가)
+### M7 2차: OpenCV 프론트엔드 자체 커널 치환 & 마무리 ✅ (`reports/M7.md` 7절, 2026-12-12)
 
-6. **M7-6. 자체 KLT + 광도 보정 커널 (`cv::calcOpticalFlowPyrLK` / `buildOpticalFlowPyramid` 치환)** ✅ (2026-12-12, `run_seq_g61`)
+6. **M7-6. 자체 KLT + 광도 보정 커널 (`cv::calcOpticalFlowPyrLK` / `buildOpticalFlowPyramid` 치환)** ✅ (2026-12-12, `31a11ec`, `run_seq_g61`)
    - [x] `slam/kernel/klt_kernel.{h,cpp}` (`float32` + Arena, 2×2 box 피라미드 + IC-LK + 사전계산 이중선형 가중치 + FB 체크 + 광도 보정 `klt.photo = none | mean_norm | affine`, `opcount` `PH_KLT_PYR`/`PH_KLT_TRACK`)
    - [x] `klt.kernel = opencv | own` (기본 `opencv`, `KLT_BYTE_IDENTICAL` 통과), `ctest` 7/7 통과(`test_m7` 서브픽셀 `0.05–0.06 px`, 1.7× 노출 점프 `mean_norm 0.022 px` / `affine 0.034 px`, FB 차단). A/B 판정: **`klt.photo=mean_norm`, `klt.own_win=15` 채택** — OpenCV 대비 `pyr_ms` **8× 단축**(`0.574→0.073 ms`), `lk_ms` **13–23% 단축**(`V1_01` `12.88→9.87 ms`, `V1_03` `7.81→6.17 ms`), EuRoC 4개 `ate6` `0.137→0.136 m` / `sim3 ate6` `0.086→0.075 m (−13%)`
-7. **M7-7. 자체 GFTT + upright BRIEF 커널 (`cv::goodFeaturesToTrack`, `cv::ORB::compute` 치환)** ✅ (2026-12-12, `run_seq_g62`)
+7. **M7-7. 자체 GFTT + upright BRIEF 커널 (`cv::goodFeaturesToTrack`, `cv::ORB::compute` 치환)** ✅ (2026-12-12, `fbcd91c`, `run_seq_g62`)
    - [x] `slam/kernel/feat_kernel.{h,cpp}` (활성 옥타브 `{0,2,4}` 이중선형 리사이즈 + 분리형 Shi-Tomasi $\lambda_{\min}$ + 격자 NMS + 분리형 5×5 가우시안 + 클린룸 upright 256-bit BRIEF-G II, `opcount` `PH_FEAT_DETECT`/`PH_FEAT_DESC`)
    - [x] `front.feat_kernel = opencv | own` (기본 `opencv`, `FEAT_BYTE_IDENTICAL` 통과), `ctest` 7/7(`8 feat_kernel`: `mono_ham_med=1`, `rand_ham_avg=128.3`). A/B 결과: `orb_ms` **3.0–4.9× 단축**(`V1_01` `36.9→11.6 ms`, `office1-4` `105.3→21.3 ms`, `cid_office_3` `30.7→8.9 ms`), 붕괴 0, 루프 GT 오수락 **0 / 248 (0.0%)**, `V1_01` `sim3 ate6` `0.019→0.014 m` / `V2_03` cov `0.84→0.89`
-8. **M7-8. 자체 카메라 왜곡 보정 · P3P 기하 커널 (`cv::undistortPoints`, `cv::fisheye`, `cv::solvePnPRansac` 치환)**
-   - [ ] `vio_test/core/camera_impl.h` (RADTAN/KB4) 및 `vio_test/core/pnp.cpp` (Lambda Twist P3P) 이식 (`cam.kernel`, `reloc.pnp_kernel` 기본 `opencv`)
-   - [ ] hot path OpenCV 호출 0 달성 확인 및 단위 테스트
-9. **M7-9. Schur 점 불확실도 `σ` culling 연결 & M6 `coast_output` 속도 가드 수정**
-   - [ ] `ba.cull_sigma` (기본 `0` = off): `ba_kernel` 출력 `sigma = sqrt(tr(Hpp⁻¹))` 기반 점 성숙·culling A/B
-   - [ ] `slam/system.cpp:1061` `coast_output` 전 `fr_v_.norm() <= health.max_vel` 가드 추가 및 `MH_05` 섭동 2건(`o0_s1`, `o3_s4`) 붕괴 0 검증
-10. **M7-10. 전체 자체 커널 통합 판정 & `reports/M7.md` 최종 갱신**
-    - [ ] EuRoC 11 + 로봇 16 + 섭동 100회 + 단독 idle/전체 프론트엔드+백엔드 DSP 프로파일 집계 및 `config/m7_*.cfg` 최종 반영
+8. **M7-8. 자체 카메라 왜곡 보정 · P3P 기하 커널 (`cv::undistortPoints`, `cv::fisheye`, `cv::solvePnPRansac` 치환)** ✅ (2026-12-12, `run_seq_g65`)
+   - [x] `slam/camera.{h,cpp}` (`cam.kernel=opencv|own`: RADTAN 2×2 Newton `rt 1.21e-4 px`, KB4 1D Newton `vs_cv 4.99e-4 px` / `rt 1.27e-13 px`, `t<=1.569` 클램핑) 및 `slam/kernel/pnp_kernel.{h,cpp}` (`reloc.pnp_kernel=opencv|own`: Lambda Twist P3P `1.71e-15 rad` + 결정적 MSAC RANSAC `50/50`)
+   - [x] hot path Ceres·OpenCV 호출 **0** 달성, `test_m7` 10/10 · `ctest` 7/7 · `M789_BYTE_IDENTICAL` 통과
+9. **M7-9. Schur 점 불확실도 `σ` culling 연결 & M6 `coast_output` 속도 가드 수정** ✅ (2026-12-12, `run_seq_g64`)
+   - [x] `ba.cull_sigma` (`0` 기본): `0.5 m` 시험 시 `V1_01` cov `0.96→0.90`, `V1_03` 리셋 `0→1` → **기본 off 유지(기각)**
+   - [x] `slam/system.cpp:1095` `coast_output` 속도(`fr_v_ <= health.max_vel`)·변위(`<= health.max_dp`) 가드 추가 → `MH_05` 섭동 2건 `o0_s1` `102.0%→27.0%`, `o3_s4` `346.8%→4.1%` (**붕괴 0/100**)
+10. **M7-10. 전체 자체 커널 통합 판정 & `reports/M7.md` 최종 갱신** ✅ (2026-12-12, `run_seq_g65`, `reports/M7.md` 7.2절)
+    - [x] `config/m7_{euroc,robot,robot_wheel}.cfg` 100% 자체 커널 풀스택 27개 회귀 검증 완료: EuRoC 11(붕괴 0, `sim3 ate6 −12.0%`, `pyr 8.0×`, `orb 1.8×`, `ba 2.2×`), 로봇 16(`office1-3`까지 16/16 완주, `sim3 ate6 −16.6%`, `pyr 7.9×`, `orb 1.9×`, `ba 2.6×`), 전체 파이프라인 연산 수 **`1,319 MOPS` (1.32 GOPS)** 확정
 
 ### M7 후속 / 선택 확장 백로그
 

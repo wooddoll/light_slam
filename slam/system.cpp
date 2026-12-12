@@ -39,11 +39,14 @@ void SystemParams::declare(Config *c)
     c->declare("ba.kernel", "ceres", "M7 local / global BA solver: ceres | f64 | f32 | f32c (own kernel; f32c counts ops per phase)");
     c->declare("ba.model_stop", "0", "M7-4 own kernel early stop: stop LM when predicted decrease <= model_stop * cost (0 = off)");
     c->declare("ba.max_ops", "0", "M7-4 own kernel op budget per BA pass (0 = off)");
+    c->declare("ba.cull_sigma", "0", "M7-9 own kernel: cull <=3-obs points with Schur sigma = sqrt(tr(Hpp^-1)) > this (m, 0 = off)");
     c->declare("track.pose_kernel", "ceres", "M7 pose-only solver: ceres | f64 | f32 | f32c (own kernel)");
     c->declare("klt.kernel", "opencv", "M7-6 KLT tracker: opencv | own (float32 IC-LK + Arena)");
     c->declare("klt.photo", "none", "M7-6 own KLT photometric invariance: none | mean_norm | affine");
     c->declare("klt.own_win", "11", "M7-6 own KLT odd patch width (5..21, default 11)");
     c->declare("front.feat_kernel", "opencv", "M7-7 GFTT+BRIEF extractor: opencv | own (float32/Arena active-octave)");
+    c->declare("cam.kernel", "opencv", "M7-8 camera undistortion: opencv | own (pure cmath RADTAN/KB4 Newton)");
+    c->declare("reloc.pnp_kernel", "opencv", "M7-8 6-DoF reloc PnP: opencv | own (Lambda Twist P3P + MSAC RANSAC)");
     c->declare("init.min_matches", "100", "initialization: minimum matches");
     c->declare("init.min_tri", "50", "initialization: minimum triangulated points");
     c->declare("init.gyro_gate_deg", "0", "initialization: reject the two-view solution if its rotation differs from the gyro by more than this (deg, 0 = off)");
@@ -241,6 +244,7 @@ SystemParams SystemParams::from(const Config &c)
     p.ba.kernel = c.str("ba.kernel");
     p.ba.model_stop = c.num("ba.model_stop");
     p.ba.max_ops = (long long)c.integer("ba.max_ops");
+    p.ba.cull_sigma = c.num("ba.cull_sigma");
     p.pose_kernel = c.str("track.pose_kernel");
     for (const std::string *k : {&p.ba.kernel, &p.pose_kernel})
         if (*k != "ceres" && *k != "f64" && *k != "f32" && *k != "f32c") throw std::runtime_error("ba.kernel / track.pose_kernel: ceres | f64 | f32 | f32c");
@@ -252,6 +256,10 @@ SystemParams SystemParams::from(const Config &c)
     p.gftt_p.kernel = c.str("front.feat_kernel");
     if (p.gftt_p.kernel != "opencv" && p.gftt_p.kernel != "own") throw std::runtime_error("front.feat_kernel: opencv | own");
     p.gftt_p.count_ops = (p.ba.kernel == "f32c" || p.pose_kernel == "f32c");
+    p.cam_kernel = c.str("cam.kernel");
+    p.pnp_kernel = c.str("reloc.pnp_kernel");
+    if (p.cam_kernel != "opencv" && p.cam_kernel != "own") throw std::runtime_error("cam.kernel: opencv | own");
+    if (p.pnp_kernel != "opencv" && p.pnp_kernel != "own") throw std::runtime_error("reloc.pnp_kernel: opencv | own");
     p.init_min_matches = c.integer("init.min_matches");
     p.init_min_tri = c.integer("init.min_tri");
     p.init_min_parallax_deg = c.num("init.min_parallax_deg");
@@ -473,7 +481,7 @@ double ms_since(std::chrono::steady_clock::time_point t0)
 
 System::System(const Camera &cam, const SystemParams &p, Output *out) : p_(p), matcher_(cam_, pyr_, p.match), out_(out)
 {
-    cam_.init(cam);
+    cam_.init(cam, p_.cam_kernel);
     pyr_.init(p.orb.scale, p.orb.levels);
     set_pose_kernel(p_.pose_kernel);
     map_.params = p.map;
@@ -1083,7 +1091,10 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         lost_count_++;
         if (map_.n_keyframes() <= 5 || lost_count_ > p_.lost_frames) reset("tracking lost");
         const double coast_dt = (state_ == State::Lost && vi_done_ && fr_ok_ && pred_ok_) ? (cur_.t - fr_t_) : -1.0;
-        const bool coasting = p_.track_vi_coast_s > 0 && coast_dt > 0.0 && coast_dt <= p_.track_vi_coast_s;
+        const SE3 T_wb_c_check = (coast_dt > 0.0) ? (pred_prior_.T_cw.inv() * cam_.T_bc.inv()) : SE3();
+        const bool coast_vel_ok = !(p_.health_max_vel > 0.0 && fr_v_.norm() > p_.health_max_vel) &&
+                                  !(p_.health_max_dp > 0.0 && coast_dt > 0.0 && (T_wb_c_check.t - fr_p_).norm() > p_.health_max_dp);
+        const bool coasting = p_.track_vi_coast_s > 0 && coast_dt > 0.0 && coast_dt <= p_.track_vi_coast_s && coast_vel_ok;
         if (coasting && (p_.track_coast_output || p_.out_state)) {
             const SE3 T_wb_c = pred_prior_.T_cw.inv() * cam_.T_bc.inv();
             const Mat3 cov_p = (have_cov_ ? Mat3(last_cov_wb_.topLeftCorner<3, 3>()) : Mat3(Mat3::Identity() * 1e-4)) +
@@ -2195,6 +2206,7 @@ bool System::try_reloc_prev(bool from_uninit_map)
 
     n_prev_reloc_tries_++;
     MihParams mp;
+    mp.pnp_kernel = p_.pnp_kernel;
     mp.stop_bucket = p_.reloc_mih_stop;
     mp.min_votes = p_.reloc_mih_votes;
     int best_votes = 0;
@@ -2338,6 +2350,7 @@ bool System::try_reloc_lost()
     if (lost_reloc_streak_ > 0 && cur_.t - lost_reloc_t_ > p_.reloc_prev_max_dt) lost_reloc_streak_ = 0;
 
     MihParams mp;
+    mp.pnp_kernel = p_.pnp_kernel;
     mp.stop_bucket = p_.reloc_mih_stop;
     mp.min_votes = p_.reloc_mih_votes;
     int best_votes = 0;
@@ -2447,6 +2460,7 @@ bool System::try_reloc_submap()
     }
     n_prev_reloc_tries_++;
     MihParams mp;
+    mp.pnp_kernel = p_.pnp_kernel;
     mp.stop_bucket = p_.reloc_mih_stop;
     mp.min_votes = p_.reloc_mih_votes;
     if (p_.loop_mih_query_kps > 0) mp.max_query_kps = p_.loop_mih_query_kps;
@@ -2590,6 +2604,7 @@ void System::try_merge_submaps(KeyFrame *kf)
     if ((kf->id % p_.loop_every) != 0) return;
 
     MihParams mp;
+    mp.pnp_kernel = p_.pnp_kernel;
     mp.stop_bucket = p_.loop_mih_stop;
     mp.min_votes = p_.loop_mih_votes;
     mp.vote_ham = p_.loop_mih_vote_ham;
@@ -3176,6 +3191,7 @@ void System::loop_step(KeyFrame *kf)
         }
 
         MihParams mp;
+    mp.pnp_kernel = p_.pnp_kernel;
         mp.vote_ham = p_.loop_mih_vote_ham;
         mp.stop_bucket = p_.loop_mih_stop;
         mp.min_votes = p_.loop_mih_votes;

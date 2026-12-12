@@ -45,6 +45,8 @@ struct BaParams {
     // <= model_stop * cost; max_ops stops LM when estimated ops reach budget.
     double model_stop = 0.0;
     long long max_ops = 0;
+    // M7-9: cull low-obs points whose Schur uncertainty sqrt(tr(Hpp^-1)) exceeds this (m, 0 = off)
+    double cull_sigma = 0.0;
 };
 
 // IMU factors in the local BA (M3 step 4, after the visual-inertial alignment): every free

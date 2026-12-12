@@ -33,6 +33,7 @@ struct MihParams {
     bool match_rep_only = false;  // match only representative descriptor descs[0] per MapPoint
     double pnp_reproj_px = 4.0;
     int pnp_iters = 200;
+    std::string pnp_kernel = "opencv";  // M7-8: opencv | own (Lambda Twist P3P + MSAC RANSAC)
 };
 
 class MihIndex {
