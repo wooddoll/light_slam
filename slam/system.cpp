@@ -25,6 +25,7 @@ void SystemParams::declare(Config *c)
     c->declare("map.max_desc", "4", "descriptors per map point (dev_plan 2.2)");
     c->declare("map.desc_angle_deg", "30", "new descriptor if the viewing direction differs more");
     c->declare("map.desc_hamming", "35", "new descriptor if farther than this from all stored");
+    c->declare("map.replace_clean", "0", "TODO L94: enforce descriptor diversity & recompute normal/depth in Map::replace (1 = on)");
     c->declare("match.ratio_local", "0.8", "Lowe ratio, local map search");
     c->declare("match.ratio_tri", "0.8", "Lowe ratio, triangulation search");
     c->declare("match.level_win", "1", "octave window of the projection searches: [lvl - w, lvl + w - 1]; 1 = ORB, set it to the detection level step (gftt.level_step) so a window holds two detection octaves");
@@ -42,6 +43,7 @@ void SystemParams::declare(Config *c)
     c->declare("ba.cull_sigma", "0", "M7-9 own kernel: cull <=3-obs points with Schur sigma = sqrt(tr(Hpp^-1)) > this (m, 0 = off)");
     c->declare("ba.max_pts_grid", "0", "M7-11b: spatially balanced 8x6 grid cap on local BA points (0 = off)");
     c->declare("track.pose_kernel", "ceres", "M7 pose-only solver: ceres | f64 | f32 | f32c (own kernel)");
+    c->declare("track.pose_passes", "2", "pose-only outlier reclassification passes (default 2, ORB-SLAM3 = 4)");
     c->declare("klt.kernel", "opencv", "M7-6 KLT tracker: opencv | own (float32 IC-LK + Arena)");
     c->declare("klt.photo", "none", "M7-6 own KLT photometric invariance: none | mean_norm | affine");
     c->declare("klt.own_win", "11", "M7-6 own KLT odd patch width (5..21, default 11)");
@@ -152,6 +154,7 @@ void SystemParams::declare(Config *c)
     c->declare("tri.starve_points", "150", "below this many tracked points a keyframe triangulates with tri.min_baseline_starved");
     c->declare("tri.min_baseline_starved", "0.01", "pair baseline / depth minimum while the map is starved");
     c->declare("tri.min_parallax_deg", "1.0", "new point minimum parallax");
+    c->declare("tri.floor_z", "0", "floor-reflection filter: discard triangulated points below cam_z - floor_z after VI (m, 0 = off)");
     c->declare("cull.min_obs", "3", "map point culling: observations needed 2 keyframes after creation");
     c->declare("cull.found_ratio", "0.25", "map point culling: found / visible minimum");
     c->declare("cull.max_miss", "0", "M5: map point aging: cull after N consecutive visible-but-unmatched frames (0 = off)");
@@ -186,6 +189,7 @@ void SystemParams::declare(Config *c)
     c->declare("loop.mih_vote_ham", "50", "loop: max Hamming distance for a query descriptor to vote in MIH");
     c->declare("loop.mih_rep_desc", "0", "loop: representative descriptor mode (0 = all K<=4, 1 = 1 desc in MIH index, 2 = 1 desc in MIH and neighborhood match)");
     c->declare("loop.mih_query_kps", "0", "loop: cap MIH query keypoints by corner response (0 = all)");
+    c->declare("loop.mih_bits", "16", "loop/reloc: MIH chunk bit width (12 = 672KB, 14 = 2.25MB, 16 = 8MB default)");
     c->declare("loop.every", "1", "loop: run MIH loop search every N-th eligible keyframe (always runs while confirming a candidate)");
     c->declare("loop.top_k", "1", "loop: max MIH candidate keyframes verified per keyframe");
     c->declare("loop.min_inl", "30", "loop: minimum 4-DoF PnP inliers");
@@ -231,6 +235,7 @@ SystemParams SystemParams::from(const Config &c)
     p.map.max_desc = c.integer("map.max_desc");
     p.map.desc_angle_deg = c.num("map.desc_angle_deg");
     p.map.desc_hamming = c.integer("map.desc_hamming");
+    p.map.replace_clean = c.integer("map.replace_clean") != 0;
     p.match.ratio_local = c.num("match.ratio_local");
     p.match.ratio_tri = c.num("match.ratio_tri");
     p.match.th_low = c.integer("match.th_low");
@@ -248,6 +253,7 @@ SystemParams SystemParams::from(const Config &c)
     p.ba.cull_sigma = c.num("ba.cull_sigma");
     p.ba.max_pts_grid = c.integer("ba.max_pts_grid");
     p.pose_kernel = c.str("track.pose_kernel");
+    p.track_pose_passes = std::max(1, c.integer("track.pose_passes"));
     for (const std::string *k : {&p.ba.kernel, &p.pose_kernel})
         if (*k != "ceres" && *k != "f64" && *k != "f32" && *k != "f32c") throw std::runtime_error("ba.kernel / track.pose_kernel: ceres | f64 | f32 | f32c");
     p.klt_kernel = c.str("klt.kernel");
@@ -288,6 +294,7 @@ SystemParams SystemParams::from(const Config &c)
     p.tri_min_baseline = c.num("tri.min_baseline");
     p.tri_starve_points = c.integer("tri.starve_points");
     p.tri_min_baseline_starved = c.num("tri.min_baseline_starved");
+    p.tri_floor_z = c.num("tri.floor_z");
     p.cull_min_obs = c.integer("cull.min_obs");
     p.cull_found_ratio = c.num("cull.found_ratio");
     p.cull_max_miss = c.integer("cull.max_miss");
@@ -312,6 +319,9 @@ SystemParams SystemParams::from(const Config &c)
     p.loop_mih_vote_ham = c.integer("loop.mih_vote_ham");
     p.loop_mih_rep_desc = c.integer("loop.mih_rep_desc");
     p.loop_mih_query_kps = c.integer("loop.mih_query_kps");
+    p.loop_mih_bits = c.integer("loop.mih_bits");
+    if (p.loop_mih_bits != 12 && p.loop_mih_bits != 14 && p.loop_mih_bits != 16)
+        throw std::runtime_error("loop.mih_bits: 12 | 14 | 16");
     p.loop_every = std::max(1, c.integer("loop.every"));
     p.loop_top_k = c.integer("loop.top_k");
     p.loop_min_inl = c.integer("loop.min_inl");
@@ -504,6 +514,7 @@ System::System(const Camera &cam, const SystemParams &p, Output *out) : p_(p), m
                 sm->ba = meta.ba;
                 sm->bg = meta.bg;
                 if (meta.has_bias) gyro_bias_ = meta.bg;
+                sm->mih.set_chunk_bits(p_.loop_mih_bits);
                 sm->mih.set_max_desc_per_pt(p_.loop_mih_rep_desc > 0 ? 1 : 0);
                 sm->mih.build(sm->map);
                 if (out_)
@@ -520,6 +531,7 @@ System::System(const Camera &cam, const SystemParams &p, Output *out) : p_(p), m
             prev_bg_ = meta.bg;
             if (meta.has_bias) gyro_bias_ = meta.bg;
             prev_map_no_ = 0;
+            prev_mih_.set_chunk_bits(p_.loop_mih_bits);
             prev_mih_.build(prev_map_);
             if (p_.reloc_prev == 0) p_.reloc_prev = 1;
             if (out_)
@@ -1959,6 +1971,7 @@ int System::create_points(KeyFrame *kf)
             if (cpar > cos_min) continue;
             Vec3 X;
             if (!triangulate(x1, kf->T_cw, x2, nb->T_cw, &X)) continue;
+            if (vi_done_ && p_.tri_floor_z > 0.0 && X.z() < O1.z() - p_.tri_floor_z) continue;
             const Vec3 X1 = kf->T_cw * X, X2 = nb->T_cw * X;
             if (X1.z() <= 0 || X2.z() <= 0) continue;
             const int o1 = kf->f->kps[i].octave, o2 = nb->f->kps[j].octave;
@@ -2348,7 +2361,10 @@ bool System::try_reloc_prev(bool from_uninit_map)
 bool System::try_reloc_lost()
 {
     if (!cur_.f || cur_.f->desc.empty()) return false;
-    if (lost_mih_.empty()) lost_mih_.build(map_);
+    if (lost_mih_.empty()) {
+        lost_mih_.set_chunk_bits(p_.loop_mih_bits);
+        lost_mih_.build(map_);
+    }
     if (lost_mih_.empty()) return false;
     if (lost_reloc_streak_ > 0 && cur_.t - lost_reloc_t_ > p_.reloc_prev_max_dt) lost_reloc_streak_ = 0;
 
@@ -2769,6 +2785,7 @@ void System::reset(const std::string &reason)
                 }
             }
             std::swap(sm->map, map_);
+            sm->mih.set_chunk_bits(p_.loop_mih_bits);
             sm->mih.set_max_desc_per_pt(p_.loop_mih_rep_desc > 0 ? 1 : 0);
             sm->mih.build(sm->map);
             const size_t sm_kfs = sm->map.n_keyframes(), sm_pts = sm->mih.n_points();
@@ -2814,6 +2831,7 @@ void System::reset(const std::string &reason)
             std::swap(prev_map_, map_);
             prev_vi_done_ = vi_done_;
             prev_map_no_ = map_no_;
+            prev_mih_.set_chunk_bits(p_.loop_mih_bits);
             prev_mih_.build(prev_map_);
             prev_reloc_streak_ = 0;
             out_->event("prev map frozen at %.6f: %zu kfs, %zu pts (%zu buckets)\n", cur_.t, prev_map_.n_keyframes(), prev_mih_.n_points(), prev_mih_.n_buckets());
@@ -2993,13 +3011,13 @@ std::vector<ImuSample> System::vi_imu_to(double t) const
 int System::opt_pose()
 {
     const PosePrior *pr = vi_prior();
-    if (!pr || p_.track_vi_prior_weak <= 0) return optimize_pose(cur_, cam_, pyr_, 5.991, pr);
+    if (!pr || p_.track_vi_prior_weak <= 0) return optimize_pose(cur_, cam_, pyr_, 5.991, pr, p_.track_pose_passes);
     const SE3 T0 = cur_.T_cw;
-    const int inl = optimize_pose(cur_, cam_, pyr_);
+    const int inl = optimize_pose(cur_, cam_, pyr_, 5.991, nullptr, p_.track_pose_passes);
     if (inl >= p_.track_vi_prior_weak) return inl;
     cur_.T_cw = T0;
     n_prior_used_++;
-    return optimize_pose(cur_, cam_, pyr_, 5.991, pr);
+    return optimize_pose(cur_, cam_, pyr_, 5.991, pr, p_.track_pose_passes);
 }
 
 // track.vi_pred (M3 5b): body pose at the current frame from the last frame's IMU state,
@@ -3102,6 +3120,7 @@ void System::loop_init_from_map()
 {
     const PoseGraphParams pg_p = pg_params();
     loop_mih_.clear();
+    loop_mih_.set_chunk_bits(p_.loop_mih_bits);
     loop_mih_.set_max_desc_per_pt(p_.loop_mih_rep_desc > 0 ? 1 : 0);
     loop_pending_kfs_.clear();
     pg_.clear();
@@ -3137,7 +3156,7 @@ void System::loop_fuse_junction(KeyFrame *kf, KeyFrame *kb, const std::vector<st
         MapPoint *cur_mp = kf->mps[kp_idx];
         if (cur_mp == old_mp) continue;
         if (cur_mp && !cur_mp->bad) {
-            map_.replace(cur_mp, old_mp);
+            map_.replace(cur_mp, old_mp, &pyr_);
             n_fused++;
         } else if (!old_mp->obs.count(kf)) {
             map_.add_obs(old_mp, kf, kp_idx);

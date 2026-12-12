@@ -164,6 +164,7 @@ struct SystemParams {
     int loop_mih_vote_ham = 50;
     int loop_mih_rep_desc = 0;  // 0: all K<=4 descs, 1: 1 rep desc in MIH index, 2: also in neighborhood match
     int loop_mih_query_kps = 0; // cap query keypoints by response in MIH voting (0 = all)
+    int loop_mih_bits = 16;     // MIH chunk bit width: 12 (672KB) | 14 (2.25MB) | 16 (8MB, default)
     int loop_every = 1;         // search every N-th eligible KF (always searches when streak > 0)
     int loop_top_k = 1;
     int loop_min_inl = 30;
@@ -185,6 +186,8 @@ struct SystemParams {
     std::string map_save;
     std::string map_load;
     std::string pose_kernel = "ceres";  // M7 track.pose_kernel
+    int track_pose_passes = 2;          // TODO L109: pose-only outlier reclassification passes (default 2)
+    double tri_floor_z = 0.0;           // TODO L217: floor-reflection filter below O1.z - tri_floor_z after VI (0 = off)
     // M7-6: own float32 KLT + photometric invariance kernel (default opencv)
     std::string klt_kernel = "opencv";  // opencv | own
     std::string klt_photo = "none";     // none | mean_norm | affine

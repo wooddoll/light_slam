@@ -89,7 +89,8 @@ struct PosePrior {
     SE3 T_cw;
     double sigma_r = 0, sigma_p = 0;
 };
-int optimize_pose(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double huber2 = 5.991, const PosePrior *prior = nullptr);
+int optimize_pose(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double huber2 = 5.991, const PosePrior *prior = nullptr,
+                  int passes = 2);
 
 // M7: solver of optimize_pose (ceres | f64 | f32 | f32c), process-wide (single-threaded run)
 void set_pose_kernel(const std::string &k);

@@ -775,6 +775,76 @@ static void test_mih_opts()
     }
 }
 
+static void test_mih_chunk_bits()
+{
+    struct Case {
+        int bits;
+        size_t expected_bytes;
+    };
+    const Case cases[] = {
+        {12, 21u * 4096u * 8u},   // 688128 B
+        {14, 18u * 16384u * 8u},  // 2359296 B
+        {16, 16u * 65536u * 8u},  // 8388608 B
+    };
+
+    std::mt19937 rng(808);
+    Map map;
+    auto make_kf = [&](const SE3 &T) {
+        KeyFrame *k = map.new_keyframe();
+        k->T_cw = T;
+        k->f = std::make_shared<Features>();
+        return k;
+    };
+    KeyFrame *kf0 = make_kf(SE3(Mat3::Identity(), Vec3::Zero()));
+    KeyFrame *kf1 = make_kf(SE3(Mat3::Identity(), Vec3(-5.0, 0.0, 0.0)));
+    constexpr int N = 50;
+    kf0->mps.assign(N, nullptr);
+    kf1->mps.assign(N, nullptr);
+
+    std::vector<MapPoint *> pts0;
+    std::uniform_real_distribution<double> ux(-1.5, 1.5), uy(-1.0, 1.0), uz(2.5, 6.0);
+    for (int i = 0; i < N; i++) {
+        MapPoint *p0 = map.new_point(Vec3(ux(rng), uy(rng), uz(rng)), kf0);
+        MapPoint::Desc d0;
+        fill_desc(d0.d, rng);
+        p0->descs.push_back(d0);
+        map.add_obs(p0, kf0, i);
+        pts0.push_back(p0);
+
+        MapPoint *p1 = map.new_point(Vec3(5.0 + ux(rng), uy(rng), uz(rng)), kf1);
+        MapPoint::Desc d1;
+        fill_desc(d1.d, rng);
+        p1->descs.push_back(d1);
+        map.add_obs(p1, kf1, i);
+    }
+
+    Features qf;
+    qf.desc = cv::Mat(N, 32, CV_8U);
+    for (int i = 0; i < N; i++) {
+        qf.kps.emplace_back(100.0f + (float)i, 100.0f, 1.0f);
+        qf.kpu.emplace_back(100.0 + i, 100.0);
+        uint8_t *dst = qf.desc.ptr<uint8_t>(i);
+        std::memcpy(dst, pts0[i]->descs[0].d, 32);
+        flip_bits(dst, 6, rng);
+    }
+
+    MihParams mp;
+    mp.min_votes = 10;
+    mp.stop_bucket = 128;
+
+    for (const Case &cs : cases) {
+        MihIndex mih;
+        mih.set_chunk_bits(cs.bits);
+        mih.build(map);
+        CHECK(mih.chunk_bits() == cs.bits, "chunk_bits matches requested setting");
+        CHECK(mih.table_bytes() == cs.expected_bytes, "table_bytes matches expected size");
+        int best_votes = 0;
+        const std::vector<KeyFrame *> cands = mih.query(qf, mp, &best_votes);
+        CHECK(!cands.empty() && cands[0] == kf0, "mih query finds kf0 for chunk_bits");
+        CHECK(best_votes >= 35, "mih query gets strong votes for chunk_bits");
+    }
+}
+
 int main()
 {
     test_mih_and_pnp();
@@ -783,6 +853,7 @@ int main()
     test_pose_graph();
     test_twist_yaw();
     test_mih_opts();
+    test_mih_chunk_bits();
     if (fails == 0) std::printf("test_m4: all checks passed\n");
     return fails ? 1 : 0;
 }

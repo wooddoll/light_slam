@@ -2,10 +2,12 @@
 // triangulation, and the map's descriptor rule.
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <random>
 
 #include "ba_costs.h"
 #include "map.h"
+#include "matcher.h"
 #include "optimizer.h"
 
 using namespace ls;
@@ -158,11 +160,146 @@ static void test_ba_bad_point()
     }
 }
 
+static void test_replace_clean()
+{
+    Pyramid pyr;
+    pyr.init(1.2, 8);
+    Map map;
+    map.params.replace_clean = true;
+
+    auto make_kf = [&](const Vec3 &center) {
+        KeyFrame *k = map.new_keyframe();
+        k->T_cw = SE3(Mat3::Identity(), -center);
+        auto f = std::make_shared<Features>();
+        cv::KeyPoint kp(100.f, 100.f, 31.f);
+        kp.octave = 0;
+        f->kps.push_back(kp);
+        f->kpu.emplace_back(100.0, 100.0);
+        k->f = f;
+        k->mps.assign(1, nullptr);
+        return k;
+    };
+
+    KeyFrame *kf0 = make_kf(Vec3(0.0, 0.0, 0.0));
+    KeyFrame *kf1 = make_kf(Vec3(0.0, 0.0, 0.0));
+    KeyFrame *kf2 = make_kf(Vec3(4.0, 0.0, 0.0));
+
+    std::mt19937 rng(123);
+    auto rand_desc = [&]() {
+        MapPoint::Desc d;
+        for (int i = 0; i < 32; i++) d.d[i] = (uint8_t)(rng() & 0xffu);
+        return d;
+    };
+
+    const Vec3 X(0.0, 0.0, 4.0);
+    MapPoint *by = map.new_point(X, kf0);
+    map.add_obs(by, kf0, 0);
+    MapPoint::Desc d_by = rand_desc();
+    d_by.n = Vec3(0.0, 0.0, 1.0);
+    d_by.dist = 4.0;
+    by->descs.push_back(d_by);
+    by->normal = Vec3(0.0, 1.0, 0.0);  // stale values to verify recomputation
+    by->max_dist = 1.0;
+
+    // 1. Duplicate/near-identical descriptor (same view direction & 2-bit Hamming diff) must not be appended.
+    MapPoint *p_dup = map.new_point(X, kf1);
+    map.add_obs(p_dup, kf1, 0);
+    MapPoint::Desc d_dup = d_by;
+    d_dup.d[0] ^= 0x03;  // Hamming distance = 2 <= desc_hamming (35)
+    p_dup->descs.push_back(d_dup);
+
+    map.replace(p_dup, by, &pyr);
+    EXPECT(p_dup->bad && p_dup->replaced == by);
+    EXPECT(by->descs.size() == 1);
+    EXPECT((by->normal - Vec3(0.0, 0.0, 1.0)).norm() < 1e-9);
+    EXPECT(std::abs(by->max_dist - 4.0) < 1e-9);
+
+    // 2. Diverse descriptor (> 30 deg view diff & > 35 Hamming diff) must be added, updating normal/max_dist.
+    MapPoint *p_div = map.new_point(X, kf2);
+    map.add_obs(p_div, kf2, 0);
+    MapPoint::Desc d_div = d_by;
+    for (int i = 0; i < 10; i++) d_div.d[i] ^= 0xff;  // Hamming distance = 80 > 35
+    d_div.n = (X - kf2->T_cw.center()).normalized();   // 45 deg from (0, 0, 1)
+    d_div.dist = (X - kf2->T_cw.center()).norm();
+    p_div->descs.push_back(d_div);
+
+    map.replace(p_div, by, &pyr);
+    EXPECT(p_div->bad && p_div->replaced == by);
+    EXPECT(by->descs.size() == 2);
+    const Vec3 expected_n = (2.0 * Vec3(0.0, 0.0, 1.0) + d_div.n).normalized();
+    EXPECT((by->normal - expected_n).norm() < 1e-9);
+    EXPECT(std::abs(by->max_dist - 4.0) < 1e-9);
+}
+
+static void test_search_by_projection_angles()
+{
+    PinholeCamera cam;
+    cam.fx = cam.fy = 450.0, cam.cx = 376.0, cam.cy = 240.0;
+    cam.min_x = cam.min_y = 0.0, cam.max_x = 752.0, cam.max_y = 480.0;
+    cam.width = 752, cam.height = 480;
+    Pyramid pyr;
+    pyr.init(1.2, 8);
+
+    Map map;
+    KeyFrame *kf = map.new_keyframe();
+    std::mt19937 rng(456);
+
+    const float last_angles[6] = {-1.f, -1.f, 400.f, 400.f, 40.f, 400.f};
+    const float cur_angles[6] = {-1.f, 10.f, 400.f, 40.5f, 400.f, 41.f};
+
+    auto f_last = std::make_shared<Features>();
+    auto f_cur = std::make_shared<Features>();
+    f_last->desc = cv::Mat(6, 32, CV_8U);
+    f_cur->desc = cv::Mat(6, 32, CV_8U);
+
+    Frame last, cur;
+    last.id = 1;
+    cur.id = 2;
+    last.f = f_last;
+    cur.f = f_cur;
+    last.mps.assign(6, nullptr);
+    last.outlier.assign(6, false);
+
+    for (int i = 0; i < 6; i++) {
+        const Vec2 uv(150.0 + 80.0 * i, 240.0);
+        const Vec3 X((uv.x() - cam.cx) * 4.0 / cam.fx, (uv.y() - cam.cy) * 4.0 / cam.fy, 4.0);
+        MapPoint *mp = map.new_point(X, kf);
+        MapPoint::Desc d;
+        for (int b = 0; b < 32; b++) d.d[b] = (uint8_t)(rng() & 0xffu);
+        d.n = X.normalized();
+        d.dist = X.norm();
+        mp->descs.push_back(d);
+        last.mps[i] = mp;
+
+        cv::KeyPoint kp_l((float)uv.x(), (float)uv.y(), 31.f, last_angles[i]);
+        kp_l.octave = 0;
+        f_last->kps.push_back(kp_l);
+        f_last->kpu.push_back(uv);
+        std::memcpy(f_last->desc.ptr<uint8_t>(i), d.d, 32);
+
+        cv::KeyPoint kp_c((float)uv.x(), (float)uv.y(), 31.f, cur_angles[i]);
+        kp_c.octave = 0;
+        f_cur->kps.push_back(kp_c);
+        f_cur->kpu.push_back(uv);
+        std::memcpy(f_cur->desc.ptr<uint8_t>(i), d.d, 32);
+    }
+    build_features_grid(f_cur.get(), cam);
+    cur.reset_matches();
+
+    MatchParams mp;
+    mp.check_orientation = true;
+    Matcher matcher(cam, pyr, mp);
+    const int n = matcher.search_by_projection(cur, last, 7.0);
+    EXPECT(n == 6 && cur.n_matches() == 6);
+}
+
 int main()
 {
     test_jacobians();
     test_triangulate();
     test_ba_bad_point();
+    test_replace_clean();
+    test_search_by_projection_angles();
     std::printf("%s (%d failures)\n", fails ? "FAILED" : "OK", fails);
     return fails ? 1 : 0;
 }

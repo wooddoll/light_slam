@@ -12,10 +12,11 @@ struct RotHist {
     std::vector<int> bins[HIST];
     void add(double a1, double a2, int idx)
     {
-        double r = a1 - a2;
+        if (a1 < 0 || a2 < 0) return;  // unoriented/KLT keypoints (-1)
+        double r = std::fmod(a1 - a2, 360.0);
         if (r < 0) r += 360.0;
         int b = (int)std::lround(r * HIST / 360.0);
-        if (b == HIST) b = 0;
+        if (b < 0 || b >= HIST) b = 0;
         bins[b].push_back(idx);
     }
     // indices in the bins outside the top three
@@ -244,8 +245,8 @@ int Matcher::fuse(Map &map, KeyFrame *kf, const std::vector<MapPoint *> &pts, do
         if (bi < 0 || best > p_.th_low) continue;
         MapPoint *q = kf->mps[bi];
         if (q && !q->bad) {
-            if (q->obs.size() > p->obs.size()) map.replace(p, q);
-            else map.replace(q, p);
+            if (q->obs.size() > p->obs.size()) map.replace(p, q, &pyr_);
+            else map.replace(q, p, &pyr_);
         } else {
             map.add_obs(p, kf, bi);
             map.add_descriptor(p, kf, bi, pyr_);

@@ -63,7 +63,29 @@ LS_POPCNT_ATTR void match_nb_popcnt(const Features &f, int n_nb,
     }
 }
 
+inline uint32_t mih_chunk_key(const uint64_t w[4], const uint8_t *d, int c, int bits)
+{
+    if (bits == 16) return ((uint32_t)c << 16) | ((uint32_t)d[2 * c] << 8) | (uint32_t)d[2 * c + 1];
+    const int b0 = c * bits;
+    const int wi = b0 >> 6;
+    const int sh = b0 & 63;
+    uint64_t v = w[wi] >> sh;
+    if (sh + bits > 64 && wi + 1 < 4) v |= w[wi + 1] << (64 - sh);
+    const uint32_t val = (uint32_t)(v & ((1ULL << bits) - 1ULL));
+    return ((uint32_t)c << bits) | val;
+}
+
 }  // namespace
+
+void MihIndex::set_chunk_bits(int bits)
+{
+    if (bits != 12 && bits != 14 && bits != 16) bits = 16;
+    if (chunk_bits_ == bits) return;
+    chunk_bits_ = bits;
+    n_chunks_ = 256 / bits;
+    num_buckets_ = (size_t)n_chunks_ << bits;
+    if (!head_.empty()) clear();
+}
 
 size_t MihIndex::n_buckets() const
 {
@@ -95,8 +117,8 @@ void MihIndex::add_point(MapPoint *p)
 {
     if (!p || p->bad || p->descs.empty()) return;
     if (head_.empty()) {
-        head_.assign(kNumBuckets, -1);
-        bucket_sz_.assign(kNumBuckets, 0);
+        head_.assign(num_buckets_, -1);
+        bucket_sz_.assign(num_buckets_, 0);
     }
     int pi = -1;
     auto it = pt_idx_.find(p->id);
@@ -117,8 +139,8 @@ void MihIndex::add_point(MapPoint *p)
         std::memcpy(fd.w, d, 32);
         fd.pt_idx = pi;
         descs_.push_back(fd);
-        for (uint32_t c = 0; c < 16; c++) {
-            const uint32_t key = (c << 16) | ((uint32_t)d[2 * c] << 8) | (uint32_t)d[2 * c + 1];
+        for (int c = 0; c < n_chunks_; c++) {
+            const uint32_t key = mih_chunk_key(fd.w, d, c, chunk_bits_);
             const int e = (int)entry_desc_.size();
             entry_desc_.push_back(flat_i);
             next_.push_back(head_[key]);
@@ -213,8 +235,8 @@ LS_POPCNT_ATTR std::vector<KeyFrame *> MihIndex::query_excluding(const Features 
         std::memcpy(qw, qd, 32);
         const int stamp = base_stamp + qi;
         int b1 = 256, bp = -1;
-        for (uint32_t c = 0; c < 16; c++) {
-            const uint32_t key = (c << 16) | ((uint32_t)qd[2 * c] << 8) | (uint32_t)qd[2 * c + 1];
+        for (int c = 0; c < n_chunks_; c++) {
+            const uint32_t key = mih_chunk_key(qw, qd, c, chunk_bits_);
             const int sz = bsz_ptr[key];
             if (sz == 0 || (stop > 0 && sz > stop)) continue;
             for (int e = head_ptr[key]; e >= 0; e = next_ptr[e]) {

@@ -650,7 +650,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
 
 void set_pose_kernel(const std::string &k) { g_pose_kernel = kernel_code(k); }
 
-static int optimize_pose_kern(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double huber2, const PosePrior *prior)
+static int optimize_pose_kern(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double huber2, const PosePrior *prior, int passes)
 {
     std::vector<int> idx;
     for (int i = 0; i < (int)f.mps.size(); i++)
@@ -681,7 +681,8 @@ static int optimize_pose_kern(Frame &f, const PinholeCamera &cam, const Pyramid 
     int inliers = 0;
     KernelStats &ks = kernel_stats();
     SE3 T = f.T_cw;
-    for (int pass = 0; pass < 2; pass++) {
+    const int np = std::max(1, passes);
+    for (int pass = 0; pass < np; pass++) {
         int n = 0;
         for (size_t j = 0; j < idx.size(); j++) P.obs[j].active = !outl[idx[j]], n += !outl[idx[j]];
         if (n < 3) break;
@@ -707,9 +708,9 @@ static int optimize_pose_kern(Frame &f, const PinholeCamera &cam, const Pyramid 
     return inliers;
 }
 
-int optimize_pose(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double huber2, const PosePrior *prior)
+int optimize_pose(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double huber2, const PosePrior *prior, int passes)
 {
-    if (g_pose_kernel != 0) return optimize_pose_kern(f, cam, pyr, huber2, prior);
+    if (g_pose_kernel != 0) return optimize_pose_kern(f, cam, pyr, huber2, prior, passes);
     PoseBlock pb;
     pb.set(f.T_cw);
     ceres::Problem::Options po;
@@ -723,7 +724,8 @@ int optimize_pose(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double
         if (f.mps[i] && !f.mps[i]->bad) idx.push_back(i);
     if (idx.size() < 3) return 0;
     std::vector<char> outl(f.mps.size(), 0);
-    for (int pass = 0; pass < 2; pass++) {
+    const int np = std::max(1, passes);
+    for (int pass = 0; pass < np; pass++) {
         ceres::Problem prob(po);
         prob.AddParameterBlock(pb.x, 7, &pman);
         int n = 0;

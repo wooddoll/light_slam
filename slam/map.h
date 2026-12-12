@@ -30,6 +30,7 @@ struct MapParams {
     int max_desc = 4;              // descriptors kept per point (dev_plan 2.2: K <= 4)
     double desc_angle_deg = 30.0;  // add a descriptor if the view differs by more than this ...
     int desc_hamming = 35;         // ... or its distance to all stored ones exceeds this
+    bool replace_clean = false;    // TODO L94: enforce diversity + recompute normal/depth in Map::replace
 };
 
 class MapPoint {
@@ -104,7 +105,7 @@ public:
     void erase_obs(MapPoint *p, KeyFrame *k);  // point becomes bad below 2 observations
     void set_bad(MapPoint *p);
     void set_bad(KeyFrame *k);
-    void replace(MapPoint *p, MapPoint *by);  // p's observations move to by (fuse)
+    void replace(MapPoint *p, MapPoint *by, const Pyramid *pyr = nullptr);  // p's observations move to by (fuse)
 
     // descriptors and viewing statistics from the observations (dev_plan 2.2 rule)
     void add_descriptor(MapPoint *p, KeyFrame *k, int idx, const Pyramid &pyr) const;

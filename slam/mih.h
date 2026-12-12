@@ -39,6 +39,9 @@ struct MihParams {
 class MihIndex {
 public:
     void set_max_desc_per_pt(int n) { max_desc_per_pt_ = n; }
+    void set_chunk_bits(int bits);  // 12 | 14 | 16 (default 16; must be set when empty or before build)
+    int chunk_bits() const { return chunk_bits_; }
+    size_t table_bytes() const { return (head_.size() + bucket_sz_.size()) * sizeof(int); }
     void build(const Map &map);
     // Incremental indexing for live loop-closure queries: register a keyframe and any new
     // points / descriptors observed by it.
@@ -71,8 +74,9 @@ private:
         uint64_t w[4];
         int pt_idx = -1;
     };
-    static constexpr size_t kNumBuckets = 16u * 65536u;
-
+    int chunk_bits_ = 16;        // 12 (21x4K = 672KB), 14 (18x16K = 2.25MB), 16 (16x64K = 8MB)
+    int n_chunks_ = 16;
+    size_t num_buckets_ = 16u * 65536u;
     int max_desc_per_pt_ = 0;    // 0 = all descriptors per point; N > 0 = cap at first N descriptors
     std::vector<KeyFrame *> kfs_;
     std::unordered_map<long, int> kf_idx_;

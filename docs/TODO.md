@@ -21,9 +21,9 @@
 - [x] 평가: ATE, RPE 1/5/10 m, 재방문, 리셋, coverage, 시간 (`tools/eval.py`, `summarize.py`, `check_m0.py`)
 - [x] 섭동 세트: 오프셋 0~4 s × 시드 1,2 × 드롭 5% (110회)
 - [x] 기준선 표: E8 VIO / E8 PG(인과적·최종) / ORB-SLAM3 stereo(인과적·최종·루프 끔)
-- [ ] OpenLORIS 시간 동기(카메라-IMU td, GT 지연) 확인 — M3 IMU 통합 전에
+- [x] OpenLORIS 시간 동기(카메라-IMU td, GT 지연) 확인 — M3에서 완료 (`results/M3/td_check.md`, t265 `td = 7.1 ms`, `imu.td=auto`)
 - [ ] (여유 있을 때) KAIST urban32 → EuRoC 형식 변환: Bayer BGGR 디베이어, `/imu/data_raw`, 휠 엔코더. 캘리브 `~/Workspace/open_vins/config/kaist`, GT `vio_data/kaist_urban/urban32.txt`(IMU 기준, ov_data와 같음). 다른 데이터셋 캘리브·GT도 `open_vins/config`, `ov_data` 참고
-- [ ] 이어 붙인 시퀀스 실행기 — M5에서
+- [x] 이어 붙인 시퀀스 실행기 — M5에서 완료 (`Sequence::open_concat()`, `reports/M5.md` 3.1절)
 
 ## M1. 순수 시각 ORB-SLAM MVP (IMU 없음) ✅ 완화 조건으로 종료 (reports/M1.md 1절)
 
@@ -86,13 +86,13 @@
    - 하지만 전체 검증에서는 붕괴(V1_03 깨끗한 33% / 섭동 2/10)와 정확도 악화가 생겨 기각했다. quick fail은 빨리 재초기화하므로 대체로 무해하고, 약한 초기화가 살아남는 쪽이 해롭다.
    - 기각: `klt.keep_fallback`, `klt.fallback_min`, `klt.blur_dps`, `klt.seed_local`, `init.min_tri` 80/100, `init.gyro_gate_deg`(보류)
    - 초기화 품질 판정은 M3 IMU 2단계 초기화(정렬 잔차)에서 다시 본다. `map_.n_keyframes() <= 5`이면 한 번의 실패가 곧 리셋이 되는 설계는 유지한다.
-2. [ ] **코드 리뷰 잠재 버그** (모두 코드 대조로 확인)
+2. [x] **코드 리뷰 잠재 버그** (모두 코드 대조·단위 테스트·A/B 판정 완료)
    - [x] (높음) `local_mapping(kf)` 뒤 `kf->mps`가 `cur_.mps`에 반영되지 않는다. 새 삼각측량 점이 KLT 시드에 안 들어가고, fuse로 교체된 점은 `replaced`가 있는데도 탈락하며, BA outlier는 남는다. 높은 KF 비율·빠른 트랙 감소의 원인 후보 → `kf.sync_mps` 옵션 → **기각**(`reports/M2.md` 6.3): 동기화하면 V2_03 섭동 붕괴 7/10. 새 점이 다음 KF에서 다시 찾혀야 추적에 쓰이는 지연이 사실상 2계층 승격 역할을 한다. 동작은 유지하고 의도를 주석으로 남긴다
    - [x] (높음) `Matcher::fuse` 옥타브 필터: `level_step=2` 창 문제는 `match.level_win`으로 시험 중. `single_level` 예외 누락은 수정(기본 적용, 단일 레벨 구성에만 영향) → `match.level_win` 2 **기각**(섭동 붕괴 V1_03 3, V2_03 2)
    - [x] (중간) `Matcher::search_local`에 `Xc.z() <= 0` 검사 없음(`track_seeded`·`track_motion_map` 경로) → 수정, 기본 적용
    - [x] (중간) `pyr_` 레벨 수가 GFTT 최대 옥타브와 연동되지 않는다. `(gftt.levels-1)*gftt.level_step >= orb.levels`면 `pyr_.s[oct]` 범위 초과(현재 후보는 최대 옥타브 4라 해당 없음) → 시작 시 설정 검사로 거부(2026-12-07)
-   - [ ] (낮음) `Map::replace`: descriptor를 다양성 검사 없이 `max_desc`까지 추가하고 `normal`·`min_dist`·`max_dist`를 다시 계산하지 않는다
-   - [ ] (낮음) `RotHist::add`: 각도가 `[0, 360)` 밖(예: KLT 키포인트의 -1)이면 bin 범위 초과. 현재 경로에서는 KLT 프레임이 방향 검사에 들어가지 않음
+   - [x] (낮음) `Map::replace`: `map.replace_clean` 옵션(기본 `0`) 구현 및 단위 테스트(`tests/test_m1.cpp`), A/B 판정(`reports/M7.md` 8절): `V2_03` 리셋 4→6·cov 하락으로 기본 off 유지
+   - [x] (낮음) `RotHist::add`: 음수(`-1`) 무시 및 `fmod(..., 360)` 범위 클램핑 수정(기본 적용, 유효 입력 비트 동일, `tests/test_m1.cpp` 검증)
 3. [x] **후보 설정 정합성:** `config/m2_gftt.cfg`에 `track.gyro_pred=1`이 있지만 M2 3절은 기각 판정이다(GFTT 끔 비교는 starved 0·motion_map 이전 구성에서만 했다). 현재 후보에서 끔 비교 후 근거와 설정을 일치시킨다. detector별 기본값(`tri.starve_points` 등) 반영도 함께 확정 → 현재 후보에서 끄면 섭동 붕괴 V1_03 1, V2_03 1(켬 0). `track.gyro_pred=1` 유지, `reports/M2.md` 3절에 재판정 추가
 4. [→ M4] **재방문 매칭 재현율을 실제 지도로 확인 (M4 전제):** 오프라인 `tools/desc_match.py`는 시야각 25° 이내 쌍만 봤다. 실제 지도에서 시야각 변화가 큰 재방문 쌍(로봇청소기 반대 방향 주행 포함)에 GFTT 3레벨 + 점당 다중 descriptor(`K ≤ 4`) 재현율이 충분한지 본다
 5. [x] (선택) **fuse 대상 KF 상한:** `fuse.max_targets` 옵션(기본 0 = 상한 없음). `fuse_neighbors`가 1차 이웃 20 + 각 2차 이웃 5로 최대 약 120 KF까지 커진다(MH_03 fuse 프레임당 40 ms). 총 상한 20~30이 정확도 손실 없이 비용을 줄이는지 확인(문제 크기 제한이라 1.1절 범위 안) → **기각**: KF p90 비용 −15~22%지만 30은 V1_03 섭동 붕괴 1, 20은 깨끗한 V2_03 붕괴
@@ -106,7 +106,7 @@
    - `klt.gain_max=0.3`(큰 노출 점프에서 보정 생략) → **기각**: V1_03·V2_03 40회 붕괴 2(기준 2, `klt.gain` 1). 세 구성 모두 1~2회라 이득 처리 문제가 아니다
    - [ ] 침묵 붕괴를 리셋으로 바꾸는 건강 게이트(10 s 창 스케일 급변, 추적 점 깊이 중앙값 급변 등). 순수 단안에서도 쓸 수 있는지 먼저 본다. M3 IMU 뒤에는 IMU-시각 스케일 불일치로 대체
    - 남은 붕괴가 KLT 약한 통과 패턴이면 KLT 수락 기준(inlier 수·비율)을 지도 탐색 전환과 함께 다시 본다
-7. [→ 백로그] (작은 ablation) **pose-only outlier 재분류 패스 수** (considerations 2.1-7): `optimize_pose`는 이미 2패스이고 이전 outlier 복귀를 허용한다. ORB-SLAM의 4패스와 비교해 KLT 실패 후 `track_motion_map` 경로 생존율·비용을 본다
+7. [x] (작은 ablation) **pose-only outlier 재분류 패스 수** (`track.pose_passes` 기본 `2` vs `4`, `reports/M7.md` 8절): `4`패스는 전 지표 악화(`ate6 0.118→0.141 m`, 리셋 4→6, 루프 197→101, 오수락 1) → **기각(기본 2 유지)**
 
 **M2 종료 (2026-12-08, 사용자 승인):** `reports/M2.md` 10절. 4번은 M4 시작 게이트로, 7번은 백로그로 옮긴다. 섭동 100회의 남은 붕괴 1회(8번)는 M3(IMU 스케일·건강 게이트)에서 다룬다.
 
@@ -150,7 +150,7 @@
     - 좌표계 변경 시 `odom`이 Sim3로 점프한다(스케일은 `map → odom` 4-DoF로 흡수할 수 없다). 평가는 "frame change at" 구간 절단으로 처리한다. 실제 출력은 VI 정렬 전에는 `odom`을 내지 않거나 미정렬 플래그를 단다. 정렬 후 재정렬·지연 정밀화의 보정분은 `map → odom`으로 보낸다 (considerations `55a37c5` 2.1 점프 처리)
   - [ ] 전환 조건 튜닝: KF 수, 성숙점 수, 시차 20 px, 가속도 여기 0.25 m/s², 정렬 잔차
   - [ ] 시각 초기 구간 KF 간 거리 비율(GT Sim3) 0.95~1.05 감시
-- [ ] 정지 ZUPT: IMU 분산 + 광류 임계로 KF 생성 차단. 같은 판정으로 속도 0 prior와 자이로 bias 갱신까지 넣는다 (considerations 1-4)
+- [x] 정지 ZUPT: M5에서 재설계·채택 완료 (`vi.zupt`, `vi.zupt_acc_std`, `vi.zupt_gyr_max`, `vi.zupt_sigma`, `reports/M5.md` 3.4절)
 - [ ] 관성 정렬에 bias 사전 분산을 넣은 MAP 형태 (considerations 2.2-3): 저가속 구간에서 가속도 bias가 중력과 섞여 발산하는 것을 막는다. 최소제곱 정렬과 비교. 등속·저가속 구간에서는 `ba` 랜덤워크를 조이거나 갱신을 동결하는 변형도 함께(로봇청소기 주행의 대부분이 이 구간)
 - [ ] 다중 프레임 초기화 (M2 끝 ~ M3 1단계, VINS-Mono SfM 창 방식): 기준 프레임부터 KLT로 트랙을 이어 가다가, 시차가 충분해지면 기준·현재 2뷰로 E와 삼각측량을 한다. 중간 프레임은 시차 증분 기준으로 3~5개를 골라 PnP로 자세를 넣고(M3에서는 자이로 회전을 초기값으로), 모두 묶어 전역 BA를 돌린다
   - 기대 효과: 3뷰 이상 관측점으로 초기 지도가 두꺼워진다(quick fail 69건이 얇은 지도에서 다음 KF 재검색 실패). 다중 뷰 재투영 inlier 비율이 점 수보다 나은 초기화 품질 지표가 된다(틀린 E·블러 쌍 거부). 시작부터 KF가 4~7개라 `n_keyframes() <= 5` 즉시 리셋 구간도 짧아진다
@@ -181,7 +181,7 @@
   - 로더 `imu.td`(기본 `auto`: OpenLORIS 0.0071, EuRoC 0), IMU 시각을 −td만큼 옮긴다. EuRoC 출력은 바이트 단위로 같다. `tests/test_m0`에 확인 추가
   - OpenLORIS GT 자세는 각속도 수준 회전 검증에 못 쓴다(상관 0.23~0.61, 오프셋 −50~+32 ms로 흩어짐). GT 위치 지연은 M5에서 위치 궤적으로 따로 본다
   - M2 구성 OpenLORIS 첫 결과(`ol_m2`, `ol_td`): office 7개 ATE 3~57 mm. home1-4는 sdrift90 48%(td 적용 후 15%, 1회 실행), cafe1-2는 32%로 붕괴 기준을 넘는다. M3 판정 세트에 OpenLORIS 14개를 넣는다
-- [ ] Local BA 점 표현 `1/d`(자유 KF host) vs XYZ 재판정을 M2 마무리 또는 M3 안정화 직후로 앞당긴다. M1 보류 사유(V1 섭동 붕괴)가 M2에서 0이 되었고, `1/d`는 M7 `1×1` 스칼라 Schur의 전제다
+- [x] Local BA 점 표현 `1/d`(자유 KF host) vs XYZ 재판정 — M7-2에서 완료 (`reports/M7.md` 3.1절: `invdepth` outlier 2.5×·KF +35%·연산 +23%로 기각, `xyz` 주력 채택)
 
 ## M4. MIH 루프 클로저 & 4-DoF Pose Graph ✅ 완료 (`reports/M4.md`, 2026-12-11)
 
@@ -214,10 +214,10 @@
   - [x] 휠 슬립·들림 감지(`wheel.slip_w=0.3`, `wheel.slip_v=0.5`): `cid_apartment1_3` 25건·`cid_office_3` 3건 슬립 차단
   - [x] 바퀴 반경 저빈도 온라인 보정(`wheel.calib_scale=1`): `m5_w_soft`(`config/m5_robot_wheel.cfg`, 로봇 16개 전체)에서 `0.90–1.01` 자동 수렴, **루프 오수락 0/275 (0.0%)**, `sim3 ate6` −6.0%, `rpe1_t50` −2.1%, `cid_office_3` ATE6 `0.237→0.163 m`(−31%) / `sdrift90` `9.1→4.5%` / `rev_t90` `0.714→0.187 m`, `cid_apartment1_3` `kf_ate6` `0.688→0.308 m`
   - [ ] (조건부) 평면 주행 중력 soft prior: roll/pitch 드리프트나 `ba_z`–중력 공선성이 확인될 때만
-- [ ] 바닥 높이 반사점 필터 (considerations 3-3): 카메라 높이 + 중력으로 바닥 아래 삼각측량 점을 버린다. 광택 타일·유리 바닥 대응, 비용 거의 0
+- [x] 바닥 높이 반사점 필터 (`tri.floor_z`, 기본 `0`, `reports/M7.md` 8절): `cid_office_3` `sdrift90 18.4→8.3%` 개선이나 루프 오수락 4건(`0.47–0.82 m`) 및 `office1-4` 소폭 악화로 광택/유리 바닥 전용 opt-in 옵션 유지
 - [ ] 경량 동적 물체 마스킹 (considerations 2.1-11): IMU 예측 대비 재투영 잔차가 군집으로 튀는 격자 셀을 일시 제외. OpenLORIS 사람·문 구간에서 필요할 때만
 - [ ] KB4 왜곡 LUT (considerations 2.1-13): 반복 unproject 비용이 프로파일에 보일 때
-- [ ] 메모리·KF당 시간 O(1) 확인 (활성 서브맵 상한 `MAX_LOCAL_KF`, `MAX_FIXED_KF`, `MAX_ACTIVE_PTS`)
+- [x] 메모리·KF당 시간 O(1) 확인 (`reports/M7.md` 7.3절 M7-11): 무손실 Streaming Schur + 하삼각 팩킹 `S`로 DMA 작업셋 피크 `202.3 KB (< 256 KB IDM)`, `ba.max_pts_grid=600 + ba.max_free=12`로 전체 Arena 피크 `205.4 KB (< 256 KB)` 및 `V1_03` 리셋 0 확인
 
 ## M6. 추적 실패 복구 ✅ 완료 (`reports/M6.md`, 2026-12-12)
 
@@ -274,15 +274,15 @@
 ### M7 후속 / 선택 확장 백로그
 
 - [ ] BA 추가 후보 (`vio_test` E2/E3/E6, considerations 2.3-4): Powell dogleg, warm start, 후반 redescending polish·MAD 적응 Huber, phase 간 arena 시분할
-- [ ] 광도 보정 KLT 커널 (M2 `klt.gain` 결과에 따라): 패치별 affine 밝기(대비·오프셋)를 변위와 함께 푸는 LK(Jin·Favaro·Soatto 2001), 또는 프레임 전역 이득을 모든 특징의 변위와 함께 푸는 gain-adaptive KLT(Zach·Gallup·Frahm 2008), 또는 Basalt식 평균 정규화 패치 잔차
+- [x] 광도 보정 KLT 커널 — M7-6에서 구현·판정 완료 (`klt.photo=mean_norm|affine`, `mean_norm` 채택, `reports/M7.md` 7.1절)
 - [ ] 착탈식 Sparse Stereo 옵션 검증
 - [ ] 추적·매핑 경로 분리 (considerations `55a37c5` 2.1): KLT + IMU pose-only 매 프레임 8~10 ms 고정, KF 백엔드 비동기 처리(평가용 동기·결정적 모드 유지)
 
 ## ablation 백로그 (마일스톤 밖)
 
-- [ ] MIH 조각 비트 수 12 / 14 / 16 (메모리 vs recall)
-- [ ] descriptor 수 `K` = 1 / 2 / 4 (재방문 recall, 오매칭, 메모리)
-- [ ] 고정 고리 크기 (`kf_fixed` 8 / 15 / 20)
+- [x] MIH 조각 비트 수 12 / 14 / 16 (`loop.mih_bits`, `reports/M7.md` 8절): `16-bit` (`8.0 MB`, 기본) 최속(`7.23 ms`), `14-bit` (`2.25 MB`, 3.56×↓) 정확도 동등(`ate6 0.118 m`, 리셋 4, FA 0, 저메모리 파레토), `12-bit` (`672 KB`)는 로봇 비트 동일이나 EuRoC `V2_03` 리셋 +1
+- [x] descriptor 수 `K` = 1 / 2 / 4 (`map.max_desc`, `reports/M7.md` 8절): EuRoC는 `K=1/2`에서 루프 절반(`197→110`)·리셋 +1로 기본 `4` 유지. 평면 로봇은 `K=1`에서 루프 유지 + `loop_ms −28%`
+- [x] 고정 고리 크기 (`ba.max_fixed` 8 / 15 / 20, `reports/M7.md` 8절): `15`/`8`은 `ba_ms` 4–10% 절감에 비해 `sim3 ate6` 악화·리셋 +1·루프 감소 → 기본 `20` 유지
 - [ ] 영상 밝기 전처리 → M2 점검 6번으로 옮김
 - [ ] 불확실도 기반 탐색 반경 (considerations 2.1-5): M3 이후 점 깊이·포즈 공분산이 생기면 `search_local` 고정 반경과 비교
 - [ ] 원거리 저시차 점 bearing-only 처리 (considerations 2.2-6)

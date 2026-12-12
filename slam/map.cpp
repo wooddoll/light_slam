@@ -125,7 +125,7 @@ void Map::set_bad(KeyFrame *k)
     k->ordered.clear();
 }
 
-void Map::replace(MapPoint *p, MapPoint *by)
+void Map::replace(MapPoint *p, MapPoint *by, const Pyramid *pyr)
 {
     if (p == by || p->bad || by->bad) return;
     for (auto &o : p->sorted_obs()) {
@@ -139,8 +139,37 @@ void Map::replace(MapPoint *p, MapPoint *by)
     }
     by->n_visible += p->n_visible;
     by->n_found += p->n_found;
-    for (const auto &d : p->descs)
-        if ((int)by->descs.size() < params.max_desc) by->descs.push_back(d);
+    if (params.replace_clean) {
+        const double cmin = std::cos(params.desc_angle_deg * M_PI / 180.0);
+        for (const auto &d : p->descs) {
+            if (by->descs.empty()) {
+                by->descs.push_back(d);
+                continue;
+            }
+            bool new_view = true;
+            int dmin = 256;
+            for (const auto &x : by->descs) {
+                if (x.n.dot(d.n) >= cmin) new_view = false;
+                dmin = std::min(dmin, hamming(x.d, d.d));
+            }
+            if (!(new_view || dmin > params.desc_hamming)) continue;
+            if ((int)by->descs.size() < params.max_desc) {
+                by->descs.push_back(d);
+            } else {
+                int worst = -1;
+                double cbest = -2;
+                for (int i = 0; i < (int)by->descs.size(); i++)
+                    for (int j = 0; j < (int)by->descs.size(); j++)
+                        if (i != j && by->descs[i].n.dot(by->descs[j].n) > cbest)
+                            cbest = by->descs[i].n.dot(by->descs[j].n), worst = i;
+                if (worst >= 0 && cbest > d.n.dot(by->descs[worst].n)) by->descs[worst] = d;
+            }
+        }
+        if (pyr) update_normal_depth(by, *pyr);
+    } else {
+        for (const auto &d : p->descs)
+            if ((int)by->descs.size() < params.max_desc) by->descs.push_back(d);
+    }
     p->obs.clear();
     p->bad = true;
     p->replaced = by;
