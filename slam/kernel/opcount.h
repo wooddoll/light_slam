@@ -17,6 +17,8 @@ enum Phase {
     PH_BA_BACKSUB,     // point back-substitution and state updates
     PH_BA_EVAL,        // cost of a candidate step
     PH_BA_IMU,         // IMU / ZUPT / wheel factors: residual, Jacobian, accumulation, cost
+    PH_KLT_PYR,        // M7-6: image pyramid downsample
+    PH_KLT_TRACK,      // M7-6: IC-LK forward/backward tracking
     PH_COUNT
 };
 

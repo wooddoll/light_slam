@@ -20,6 +20,7 @@
 #include "config.h"
 #include "dataset.h"
 #include "frame.h"
+#include "kernel/klt_kernel.h"
 #include "map.h"
 #include "matcher.h"
 #include "mih.h"
@@ -184,6 +185,10 @@ struct SystemParams {
     std::string map_save;
     std::string map_load;
     std::string pose_kernel = "ceres";  // M7 track.pose_kernel
+    // M7-6: own float32 KLT + photometric invariance kernel (default opencv)
+    std::string klt_kernel = "opencv";  // opencv | own
+    std::string klt_photo = "none";     // none | mean_norm | affine
+    int klt_own_win = 11;
     // M5: ground-robot wheel odometry weak coupling (default off)
     bool wheel_enable = false;
     double wheel_sigma_v = 0.05;
@@ -334,6 +339,7 @@ private:
     bool track_seeded(const std::vector<MapPoint *> &seeds);  // ORB frame: search around the KLT pose
     void klt_seed(bool fresh);  // tracks from cur_'s inliers (fresh: an ORB frame, new seed count)
     std::vector<cv::Mat> klt_pyr_;
+    kern::KltPyr klt_own_pyr_, klt_cur_own_pyr_;  // M7-6 own pyramid (ping-pong buffers)
     cv::Mat klt_img_, klt_cur_img_;  // klt.gain: previous / current images
     cv::Mat normalize_brightness(const cv::Mat &in);
     float eq_hist_[256] = {};

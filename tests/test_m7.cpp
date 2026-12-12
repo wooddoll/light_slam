@@ -14,6 +14,7 @@
 #include "imu.h"
 #include "kernel/arena.h"
 #include "kernel/ba_kernel.h"
+#include "kernel/klt_kernel.h"
 #include "kernel/opcount.h"
 #include "kernel/real.h"
 
@@ -959,6 +960,160 @@ void test_arena()
     std::printf("6 arena: cap=%zu u1=%zu peak=%zu used_after_rel=%zu\n", a.capacity, u1, a.peak, a.used);
 }
 
+// ----------------------------------------------------------------------------
+// 7. klt_kernel (subpixel translation, photometric invariance, FB rejection)
+// ----------------------------------------------------------------------------
+void test_klt()
+{
+    constexpr int W = 320, H = 240;
+    constexpr float dx_true = 3.35f, dy_true = -2.65f;
+
+    auto eval_tex = [](float x, float y) -> float {
+        float v = 80.0f + 20.0f * std::sin(0.11f * x + 0.04f * y) + 18.0f * std::cos(0.03f * x - 0.12f * y) +
+                  11.0f * std::sin(0.29f * x - 0.17f * y) + 9.0f * std::cos(0.19f * x + 0.31f * y);
+        for (int gy = 0; gy < 4; gy++) {
+            for (int gx = 0; gx < 4; gx++) {
+                const float cx = 65.0f + (float)gx * 60.0f;
+                const float cy = 55.0f + (float)gy * 42.0f;
+                const float dx = x - cx, dy = y - cy;
+                const float amp = ((gx + gy) & 1) ? 10.0f : -10.0f;
+                v += amp * std::exp(-(dx * dx + dy * dy) / (2.0f * 9.0f * 9.0f));
+            }
+        }
+        return v;
+    };
+    auto clamp_u8 = [](float v) -> uint8_t {
+        const int iv = (int)std::lround(v);
+        return (uint8_t)std::max(0, std::min(255, iv));
+    };
+
+    std::vector<uint8_t> img0((size_t)W * H), img1((size_t)W * H);
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            img0[(size_t)y * W + x] = clamp_u8(eval_tex((float)x, (float)y));
+            img1[(size_t)y * W + x] = clamp_u8(eval_tex((float)x - dx_true, (float)y - dy_true));
+        }
+    }
+
+    std::vector<kern::KltPt> pts0;
+    pts0.reserve(16);
+    for (int gy = 0; gy < 4; gy++) {
+        for (int gx = 0; gx < 4; gx++) {
+            pts0.push_back({75.0f + (float)gx * 55.0f, 65.0f + (float)gy * 36.0f});
+        }
+    }
+
+    auto eval_track = [&](const kern::KltPyr &p0, const kern::KltPyr &p1, const kern::KltOptions &opt, int *out_ok,
+                          double *out_max_err, double *out_med_err) {
+        std::vector<kern::KltPt> pts1(pts0.size());
+        std::vector<uint8_t> st(pts0.size(), 0);
+        kern::klt_track_fb(p0, p1, pts0.data(), pts1.data(), st.data(), (int)pts0.size(), false, opt, 0.5f);
+        std::vector<double> errs;
+        errs.reserve(pts0.size());
+        double max_e = 0.0;
+        for (size_t i = 0; i < pts0.size(); i++) {
+            if (st[i] != 1) continue;
+            const double ex = (double)pts1[i].x - ((double)pts0[i].x + (double)dx_true);
+            const double ey = (double)pts1[i].y - ((double)pts0[i].y + (double)dy_true);
+            const double e = std::hypot(ex, ey);
+            errs.push_back(e);
+            max_e = std::max(max_e, e);
+        }
+        *out_ok = (int)errs.size();
+        *out_max_err = max_e;
+        if (errs.empty()) {
+            *out_med_err = 1e9;
+        } else {
+            std::sort(errs.begin(), errs.end());
+            const size_t m = errs.size() / 2;
+            *out_med_err = (errs.size() % 2 == 1) ? errs[m] : 0.5 * (errs[m - 1] + errs[m]);
+        }
+    };
+
+    kern::opcount_reset();
+    kern::KltPyr pyr0, pyr1;
+    kern::klt_build_pyr(img0.data(), W, H, W, 3, &pyr0, true);
+    kern::klt_build_pyr(img1.data(), W, H, W, 3, &pyr1, true);
+
+    kern::KltOptions opt;
+    opt.win = 11;
+    opt.max_level = 3;
+    opt.max_iters = 30;
+    opt.count_ops = true;
+
+    int ok_none = 0, ok_mn = 0, ok_aff = 0;
+    double max_none = 0.0, max_mn = 0.0, max_aff = 0.0, med_tmp = 0.0;
+
+    opt.photo = kern::KltPhoto::None;
+    eval_track(pyr0, pyr1, opt, &ok_none, &max_none, &med_tmp);
+    opt.photo = kern::KltPhoto::MeanNorm;
+    eval_track(pyr0, pyr1, opt, &ok_mn, &max_mn, &med_tmp);
+    opt.photo = kern::KltPhoto::Affine;
+    eval_track(pyr0, pyr1, opt, &ok_aff, &max_aff, &med_tmp);
+
+    const unsigned long long pyr_ops = kern::g_ops[kern::PH_KLT_PYR].total();
+    const unsigned long long track_ops = kern::g_ops[kern::PH_KLT_TRACK].total();
+
+    EXPECT(ok_none == 16 && max_none < 0.15);
+    EXPECT(ok_mn == 16 && max_mn < 0.15);
+    EXPECT(ok_aff == 16 && max_aff < 0.15);
+    EXPECT(pyr_ops > 0 && track_ops > 0);
+
+    // 3. Multiplicative exposure jump: img1_exp = clamp(1.7 * img1)
+    std::vector<uint8_t> img1_exp((size_t)W * H);
+    for (size_t i = 0; i < img1.size(); i++) img1_exp[i] = clamp_u8(1.7f * (float)img1[i]);
+    kern::KltPyr pyr1_exp;
+    kern::klt_build_pyr(img1_exp.data(), W, H, W, 3, &pyr1_exp, false);
+
+    opt.count_ops = false;
+    int ok_exp_mn = 0, ok_exp_aff = 0;
+    double med_exp_mn = 0.0, med_exp_aff = 0.0, max_tmp = 0.0;
+
+    opt.photo = kern::KltPhoto::MeanNorm;
+    eval_track(pyr0, pyr1_exp, opt, &ok_exp_mn, &max_tmp, &med_exp_mn);
+    opt.photo = kern::KltPhoto::Affine;
+    eval_track(pyr0, pyr1_exp, opt, &ok_exp_aff, &max_tmp, &med_exp_aff);
+
+    EXPECT(ok_exp_mn >= 14 && med_exp_mn < 0.15);
+    EXPECT(ok_exp_aff >= 14 && med_exp_aff < 0.15);
+
+    // 4. Affine contrast + brightness offset: img1_aff = clamp(1.3 * img1 + 30)
+    std::vector<uint8_t> img1_aff((size_t)W * H);
+    for (size_t i = 0; i < img1.size(); i++) img1_aff[i] = clamp_u8(1.3f * (float)img1[i] + 30.0f);
+    kern::KltPyr pyr1_aff;
+    kern::klt_build_pyr(img1_aff.data(), W, H, W, 3, &pyr1_aff, false);
+
+    int ok_aff2 = 0;
+    double med_aff2 = 0.0;
+    opt.photo = kern::KltPhoto::Affine;
+    eval_track(pyr0, pyr1_aff, opt, &ok_aff2, &max_tmp, &med_aff2);
+    EXPECT(ok_aff2 >= 14 && med_aff2 < 0.2);
+
+    // 5. FB outlier rejection: corrupt a 25x25 patch around 1 target point in img1
+    std::vector<uint8_t> img1_corrupt = img1;
+    const int target = 5;
+    const int tx = (int)std::lround(pts0[target].x + dx_true);
+    const int ty = (int)std::lround(pts0[target].y + dy_true);
+    for (int py = ty - 12; py <= ty + 12; py++) {
+        for (int px = tx - 12; px <= tx + 12; px++) {
+            if (px >= 0 && px < W && py >= 0 && py < H) img1_corrupt[(size_t)py * W + px] = 0;
+        }
+    }
+    kern::KltPyr pyr1_corrupt;
+    kern::klt_build_pyr(img1_corrupt.data(), W, H, W, 3, &pyr1_corrupt, false);
+
+    std::vector<kern::KltPt> pts1_fb(pts0.size());
+    std::vector<uint8_t> st_fb(pts0.size(), 0);
+    opt.photo = kern::KltPhoto::None;
+    kern::klt_track_fb(pyr0, pyr1_corrupt, pts0.data(), pts1_fb.data(), st_fb.data(), (int)pts0.size(), false, opt, 0.5f);
+    EXPECT(st_fb[target] == 0);
+
+    std::printf("7 klt_kernel: max_err(none=%.3f, mn=%.3f, aff=%.3f), exp_mn=%d/16(med=%.3f), "
+                "exp_aff=%d/16(med=%.3f), aff=%d/16(med=%.3f), fb_rej=%d, ops=%llu/%llu\n",
+                max_none, max_mn, max_aff, ok_exp_mn, med_exp_mn, ok_exp_aff, med_exp_aff, ok_aff2, med_aff2,
+                (int)(st_fb[target] == 0), pyr_ops, track_ops);
+}
+
 }  // namespace
 
 int main()
@@ -969,6 +1124,7 @@ int main()
     test_ba_invdepth();
     test_ba_vi();
     test_arena();
+    test_klt();
     std::printf("%s (%d failures)\n", fails ? "FAILED" : "OK", fails);
     return fails ? 1 : 0;
 }

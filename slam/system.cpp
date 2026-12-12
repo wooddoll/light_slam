@@ -40,6 +40,9 @@ void SystemParams::declare(Config *c)
     c->declare("ba.model_stop", "0", "M7-4 own kernel early stop: stop LM when predicted decrease <= model_stop * cost (0 = off)");
     c->declare("ba.max_ops", "0", "M7-4 own kernel op budget per BA pass (0 = off)");
     c->declare("track.pose_kernel", "ceres", "M7 pose-only solver: ceres | f64 | f32 | f32c (own kernel)");
+    c->declare("klt.kernel", "opencv", "M7-6 KLT tracker: opencv | own (float32 IC-LK + Arena)");
+    c->declare("klt.photo", "none", "M7-6 own KLT photometric invariance: none | mean_norm | affine");
+    c->declare("klt.own_win", "11", "M7-6 own KLT odd patch width (5..21, default 11)");
     c->declare("init.min_matches", "100", "initialization: minimum matches");
     c->declare("init.min_tri", "50", "initialization: minimum triangulated points");
     c->declare("init.gyro_gate_deg", "0", "initialization: reject the two-view solution if its rotation differs from the gyro by more than this (deg, 0 = off)");
@@ -240,6 +243,11 @@ SystemParams SystemParams::from(const Config &c)
     p.pose_kernel = c.str("track.pose_kernel");
     for (const std::string *k : {&p.ba.kernel, &p.pose_kernel})
         if (*k != "ceres" && *k != "f64" && *k != "f32" && *k != "f32c") throw std::runtime_error("ba.kernel / track.pose_kernel: ceres | f64 | f32 | f32c");
+    p.klt_kernel = c.str("klt.kernel");
+    p.klt_photo = c.str("klt.photo");
+    p.klt_own_win = c.integer("klt.own_win");
+    if (p.klt_kernel != "opencv" && p.klt_kernel != "own") throw std::runtime_error("klt.kernel: opencv | own");
+    if (p.klt_photo != "none" && p.klt_photo != "mean_norm" && p.klt_photo != "affine") throw std::runtime_error("klt.photo: none | mean_norm | affine");
     p.init_min_matches = c.integer("init.min_matches");
     p.init_min_tri = c.integer("init.min_tri");
     p.init_min_parallax_deg = c.num("init.min_parallax_deg");
@@ -431,12 +439,12 @@ SystemParams SystemParams::from(const Config &c)
 std::vector<std::string> System::timing_columns()
 {
     return {"orb_ms", "track_ms", "lm_ms", "tri_ms", "fuse_ms", "ba_ms", "kfcull_ms", "n_kp", "n_inliers", "n_local_kf", "n_local_mp", "n_new_mp", "ba_free", "ba_fixed",
-            "ba_pts", "ba_obs", "ba_outliers", "ba_reject", "ba_scale", "new_depth_ratio", "new_near_frac", "n_kfs", "track_path", "lkf_age_med", "lkf_age_max", "ref_age", "tri_starved", "suspect", "gyro_err_deg", "gyro_bias_dps", "klt_gain", "klt", "klt_ms", "n_klt", "n_klt_inl", "n_seed", "n_seed_m", "lk_ms", "pyr_ms", "n_carry", "n_klt_all", "vi_ms", "ba_imu", "flow_med", "flow_p90", "still", "loop_ms", "pg_ms", "ba_iters", "ba_dim", "ba_arena_kb", "pose_iters", "pose_calls", "ops_pose", "ops_ba_lin", "ops_ba_schur", "ops_ba_solve", "ops_ba_backsub", "ops_ba_eval", "ops_ba_imu"};
+            "ba_pts", "ba_obs", "ba_outliers", "ba_reject", "ba_scale", "new_depth_ratio", "new_near_frac", "n_kfs", "track_path", "lkf_age_med", "lkf_age_max", "ref_age", "tri_starved", "suspect", "gyro_err_deg", "gyro_bias_dps", "klt_gain", "klt", "klt_ms", "n_klt", "n_klt_inl", "n_seed", "n_seed_m", "lk_ms", "pyr_ms", "n_carry", "n_klt_all", "vi_ms", "ba_imu", "flow_med", "flow_p90", "still", "loop_ms", "pg_ms", "ba_iters", "ba_dim", "ba_arena_kb", "pose_iters", "pose_calls", "ops_pose", "ops_ba_lin", "ops_ba_schur", "ops_ba_solve", "ops_ba_backsub", "ops_ba_eval", "ops_ba_imu", "ops_klt_pyr", "ops_klt_track"};
 }
 
 void System::kernel_report()
 {
-    if (p_.ba.kernel == "ceres" && p_.pose_kernel == "ceres") return;
+    if (p_.ba.kernel == "ceres" && p_.pose_kernel == "ceres" && p_.klt_kernel == "opencv") return;
     KernelStats &ks = kernel_stats();
     out_->value("ba_iters", (double)ks.ba_iters);
     out_->value("ba_dim", ks.ba_dim);
@@ -446,7 +454,7 @@ void System::kernel_report()
     ks = KernelStats();
     if (p_.ba.kernel == "f32c" || p_.pose_kernel == "f32c") {
         using namespace kern;
-        const char *cols[PH_COUNT] = {nullptr, "ops_pose", "ops_ba_lin", "ops_ba_schur", "ops_ba_solve", "ops_ba_backsub", "ops_ba_eval", "ops_ba_imu"};
+        const char *cols[PH_COUNT] = {nullptr, "ops_pose", "ops_ba_lin", "ops_ba_schur", "ops_ba_solve", "ops_ba_backsub", "ops_ba_eval", "ops_ba_imu", "ops_klt_pyr", "ops_klt_track"};
         for (int ph = 1; ph < PH_COUNT; ph++) out_->value(cols[ph], (double)g_ops[ph].total());
         opcount_reset();
     }
@@ -693,7 +701,12 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     std::vector<MapPoint *> seeds;
     if (p_.klt) {
         const auto tp = std::chrono::steady_clock::now();
-        cv::buildOpticalFlowPyramid(img, pyr, cv::Size(p_.klt_win, p_.klt_win), p_.klt_levels);
+        if (p_.klt_kernel == "own") {
+            const bool count_ops = (p_.ba.kernel == "f32c" || p_.pose_kernel == "f32c");
+            kern::klt_build_pyr(img.data, img.cols, img.rows, (int)img.step, p_.klt_levels, &klt_cur_own_pyr_, count_ops);
+        } else {
+            cv::buildOpticalFlowPyramid(img, pyr, cv::Size(p_.klt_win, p_.klt_win), p_.klt_levels);
+        }
         klt_cur_img_ = img;
         out_->value("pyr_ms", ms_since(tp));
         if (state_ == State::Ok && !klt_pts_.empty() && have_last_) klt = klt_track(pyr);
@@ -766,7 +779,11 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         if (ok) {
             *T_wb = cur_.T_cw.inv() * cam_.T_bc.inv();
             last_ = cur_, have_last_ = true;
-            if (p_.klt) klt_pyr_ = pyr, klt_img_ = img, klt_seed(true);
+            if (p_.klt) {
+        if (p_.klt_kernel == "own") std::swap(klt_own_pyr_, klt_cur_own_pyr_);
+        else klt_pyr_ = pyr;
+        klt_img_ = img, klt_seed(true);
+    }
         }
         if (p_.out_state) {
             if (ok) {
@@ -1048,7 +1065,11 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         for (size_t i = 0; i < cur_.mps.size(); i++)
             if (cur_.outlier[i]) cur_.mps[i] = nullptr;
         last_ = cur_, have_last_ = true;
-        if (p_.klt) klt_pyr_ = pyr, klt_img_ = img, klt_seed(klt != 2);
+        if (p_.klt) {
+            if (p_.klt_kernel == "own") std::swap(klt_own_pyr_, klt_cur_own_pyr_);
+            else klt_pyr_ = pyr;
+            klt_img_ = img, klt_seed(klt != 2);
+        }
         *T_wb = cur_.T_cw.inv() * cam_.T_bc.inv();
         ok = true;
     } else {
@@ -1378,34 +1399,65 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
     const cv::TermCriteria crit(cv::TermCriteria::COUNT | cv::TermCriteria::EPS, p_.klt_iters, 0.01);
     std::vector<uchar> st, st2;
     std::vector<float> err;
-    // klt.gain: LK assumes constant brightness; an exposure step between the two frames is
-    // removed by scaling the previous image to the current mean
-    const std::vector<cv::Mat> *prev = &klt_pyr_;
-    std::vector<cv::Mat> gain_pyr;
-    if (p_.klt_gain && !klt_img_.empty() && klt_img_.type() == CV_8UC1 && klt_cur_img_.size() == klt_img_.size()) {
-        auto mean4 = [](const cv::Mat &m) {
-            double s = 0;
-            int n = 0;
-            for (int y = 0; y < m.rows; y += 4)
-                for (int x = 0; x < m.cols; x += 4) s += m.ptr<uint8_t>(y)[x], n++;
-            return n ? s / n : 0.0;
-        };
-        const double mp = mean4(klt_img_), mc = mean4(klt_cur_img_);
-        const double g = mp > 1.0 ? mc / mp : 1.0;
-        out_->value("klt_gain", g);
-        if (std::abs(g - 1.0) > 0.03 && g > 0.25 && g < 4.0 && (p_.klt_gain_max <= 0 || std::abs(g - 1.0) <= p_.klt_gain_max)) {
-            cv::Mat sc;
-            klt_img_.convertTo(sc, -1, g);
-            cv::buildOpticalFlowPyramid(sc, gain_pyr, cv::Size(p_.klt_win, p_.klt_win), p_.klt_levels);
-            prev = &gain_pyr;
-        }
-    }
-    cv::calcOpticalFlowPyrLK(*prev, pyr, klt_pts_, p1, st, err, win, p_.klt_levels, crit, flags);
     std::vector<cv::Point2f> p0 = klt_pts_;
-    // backward pass from the forward result (a 1-level check is cheap: the motion is undone already)
     const int fbl = p_.klt_fb_levels >= 0 ? std::min(p_.klt_fb_levels, p_.klt_levels) : p_.klt_levels;
-    if (p_.klt_fb > 0) cv::calcOpticalFlowPyrLK(pyr, *prev, p1, p0, st2, err, win, fbl, crit, cv::OPTFLOW_USE_INITIAL_FLOW);
-    else st2.assign(p1.size(), 1);
+    if (p_.klt_kernel == "own") {
+        kern::KltOptions ko;
+        ko.win = p_.klt_own_win;
+        ko.max_level = p_.klt_levels;
+        ko.max_iters = p_.klt_iters;
+        ko.count_ops = (p_.ba.kernel == "f32c" || p_.pose_kernel == "f32c");
+        if (p_.klt_photo == "mean_norm") ko.photo = kern::KltPhoto::MeanNorm;
+        else if (p_.klt_photo == "affine") ko.photo = kern::KltPhoto::Affine;
+        else {
+            ko.photo = kern::KltPhoto::None;
+            if (p_.klt_gain && !klt_img_.empty() && klt_img_.type() == CV_8UC1 && klt_cur_img_.size() == klt_img_.size()) {
+                double sp = 0, sc = 0;
+                int n = 0;
+                for (int y = 0; y < klt_img_.rows; y += 4)
+                    for (int x = 0; x < klt_img_.cols; x += 4)
+                        sp += klt_img_.ptr<uint8_t>(y)[x], sc += klt_cur_img_.ptr<uint8_t>(y)[x], n++;
+                const double g = (n && sp > n) ? (sc / sp) : 1.0;
+                out_->value("klt_gain", g);
+                if (std::abs(g - 1.0) > 0.03 && g > 0.25 && g < 4.0 && (p_.klt_gain_max <= 0 || std::abs(g - 1.0) <= p_.klt_gain_max))
+                    ko.gain = (float)g;
+            }
+        }
+        const int np_k = (int)klt_pts_.size();
+        std::vector<kern::KltPt> k0(np_k), k1(np_k);
+        for (int i = 0; i < np_k; i++) k0[i] = {klt_pts_[i].x, klt_pts_[i].y}, k1[i] = {p1[i].x, p1[i].y};
+        st.assign(np_k, 0);
+        st2.assign(np_k, 1);
+        kern::klt_track_fb(klt_own_pyr_, klt_cur_own_pyr_, k0.data(), k1.data(), st.data(), np_k, flags != 0, ko, (float)p_.klt_fb, fbl);
+        for (int i = 0; i < np_k; i++) p1[i] = cv::Point2f(k1[i].x, k1[i].y);
+    } else {
+        // klt.gain: LK assumes constant brightness; an exposure step between the two frames is
+        // removed by scaling the previous image to the current mean
+        const std::vector<cv::Mat> *prev = &klt_pyr_;
+        std::vector<cv::Mat> gain_pyr;
+        if (p_.klt_gain && !klt_img_.empty() && klt_img_.type() == CV_8UC1 && klt_cur_img_.size() == klt_img_.size()) {
+            auto mean4 = [](const cv::Mat &m) {
+                double s = 0;
+                int n = 0;
+                for (int y = 0; y < m.rows; y += 4)
+                    for (int x = 0; x < m.cols; x += 4) s += m.ptr<uint8_t>(y)[x], n++;
+                return n ? s / n : 0.0;
+            };
+            const double mp = mean4(klt_img_), mc = mean4(klt_cur_img_);
+            const double g = mp > 1.0 ? mc / mp : 1.0;
+            out_->value("klt_gain", g);
+            if (std::abs(g - 1.0) > 0.03 && g > 0.25 && g < 4.0 && (p_.klt_gain_max <= 0 || std::abs(g - 1.0) <= p_.klt_gain_max)) {
+                cv::Mat sc;
+                klt_img_.convertTo(sc, -1, g);
+                cv::buildOpticalFlowPyramid(sc, gain_pyr, cv::Size(p_.klt_win, p_.klt_win), p_.klt_levels);
+                prev = &gain_pyr;
+            }
+        }
+        cv::calcOpticalFlowPyrLK(*prev, pyr, klt_pts_, p1, st, err, win, p_.klt_levels, crit, flags);
+        // backward pass from the forward result (a 1-level check is cheap: the motion is undone already)
+        if (p_.klt_fb > 0) cv::calcOpticalFlowPyrLK(pyr, *prev, p1, p0, st2, err, win, fbl, crit, cv::OPTFLOW_USE_INITIAL_FLOW);
+        else st2.assign(p1.size(), 1);
+    }
     out_->value("lk_ms", ms_since(t0));
     auto f = std::make_shared<Features>();
     std::vector<MapPoint *> mps;
@@ -2650,7 +2702,11 @@ void System::finish_reloc_prev(const std::vector<cv::Mat> &pyr, const cv::Mat &i
     for (size_t i = 0; i < cur_.mps.size(); i++)
         if (cur_.outlier[i]) cur_.mps[i] = nullptr;
     last_ = cur_, have_last_ = true;
-    if (p_.klt) klt_pyr_ = pyr, klt_img_ = img, klt_seed(true);
+    if (p_.klt) {
+        if (p_.klt_kernel == "own") std::swap(klt_own_pyr_, klt_cur_own_pyr_);
+        else klt_pyr_ = pyr;
+        klt_img_ = img, klt_seed(true);
+    }
     *T_wb = cur_.T_cw.inv() * cam_.T_bc.inv();
     out_->value("n_inliers", n_inliers_);
     out_->value("n_kfs", (double)map_.n_keyframes());
@@ -2781,7 +2837,7 @@ void System::reset(const std::string &reason)
     }
     recent_kff_.clear();
     last_ = Frame();
-    klt_pts_.clear(), klt_mps_.clear(), klt_kpu_.clear(), klt_pyr_.clear(), klt_img_.release();
+    klt_pts_.clear(), klt_mps_.clear(), klt_kpu_.clear(), klt_pyr_.clear(), klt_own_pyr_.clear(), klt_cur_own_pyr_.clear(), klt_img_.release();
 }
 
 // vi.init (M3 step 3b): visual-inertial alignment of the current map's keyframes once the map is

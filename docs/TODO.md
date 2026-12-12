@@ -230,9 +230,9 @@
 - [x] 서브맵 분할·병합 (Atlas식, `submap.max_count=4`, `submap.max_kfs=400`, `submap.merge=1`, `Map::transform`/`Map::merge_from`, `PoseGraph::add_node` `seq_break` + 병합 루프 엣지): `kid08`/`kid15` 병합 3건, 실주행 `cid_apartment1_3` 동결 14회 · 상한 퇴출 5회 · 재위치 4회 · 병합 4회 검증
 - [x] 시나리오: kidnapped(`--gap 30,8`, `--gap 30,15`), 암전 0.5 s / 3.0 s (`--blackout 30,0.5`, `--blackout 30,3.0`, `scripts/run_m6_scenarios.sh`, `tools/m6_summary.py`): M6 24회 침묵 붕괴 **0**, 클린 27개 루프 GT 오수락 **0/473 (0.0%)**
 
-## M7. 자체 커널 치환 & DSP 프로파일링 ✅ 완료 (`reports/M7.md`, 2026-12-12)
+## M7. 자체 커널 치환 & DSP 프로파일링 (진행 중 — 1차 BA/Pose-only 완료, 2차 OpenCV 프론트엔드 치환 진행)
 
-### M7 세부 계획 (2026-12-12 수립 · 완료)
+### M7 1차: Ceres → `float32` / Arena BA & Pose-Only ✅ (`reports/M7.md`, 2026-12-12)
 
 1. **M7-1. 핵심 커널 기반 마무리 및 단위 테스트·바이트 동일성 검증** ✅ (2026-12-12, `297c222`, `run_seq_g58`)
    - [x] `slam/kernel/` (`arena.h`, `real.h`, `opcount.h`, `small.h`, `ba_kernel.{h,cpp}`) + `optimizer.{h,cpp}` (`ba.kernel`, `track.pose_kernel`: `ceres|f64|f32|f32c`) 정리 및 `test_m7` 포함 `ctest` 7/7 통과
@@ -251,9 +251,24 @@
    - [x] `config/m7_euroc.cfg`, `config/m7_robot.cfg`, `config/m7_robot_wheel.cfg` 최종 판정: 클린 EuRoC 11(붕괴 0, 리셋 9→7, `ate6 +1.4%`, `sim3 ate6 −10.5%`, 루프 오수락 0/261), 로봇 16(리셋 44→36, cov +1.4%, `sim3 ate6 −6.6%`, 루프 오수락 0/332), 섭동 100회(리셋 153 / 70실행, 루프 오수락 1/3,313, 실제 SLAM 붕괴 0)
    - [x] `reports/M7.md`, `results/M7/`, `docs/handoff.md`, `docs/TODO.md` 갱신 및 커밋·푸시
 
-### M7 후속 / 확장 백로그 (핵심 커널 치환 이후)
+### M7 2차: OpenCV 프론트엔드 자체 커널 치환 & 마무리 (2026-12-12 추가)
 
-- [ ] **M6 `track.coast_output` 속도 가드 보강 (`slam/system.cpp:1061`):** `m7_clean.p` `MH_05_difficult` 2건(`o0_s1`, `o3_s4`)에서 추적 상실 직전 오염된 속도(9~42 m/s)가 `coast` 적분되어 `sdrift90` 급등 유발 → `fr_v_.norm() <= health.max_vel` 및 급가속 가드 추가 후 `MH_05` 섭동 재검증
+6. **M7-6. 자체 KLT + 광도 보정 커널 (`cv::calcOpticalFlowPyrLK` / `buildOpticalFlowPyramid` 치환)** ✅ (2026-12-12, `run_seq_g61`)
+   - [x] `slam/kernel/klt_kernel.{h,cpp}` (`float32` + Arena, 2×2 box 피라미드 + IC-LK + 사전계산 이중선형 가중치 + FB 체크 + 광도 보정 `klt.photo = none | mean_norm | affine`, `opcount` `PH_KLT_PYR`/`PH_KLT_TRACK`)
+   - [x] `klt.kernel = opencv | own` (기본 `opencv`, `KLT_BYTE_IDENTICAL` 통과), `ctest` 7/7 통과(`test_m7` 서브픽셀 `0.05–0.06 px`, 1.7× 노출 점프 `mean_norm 0.022 px` / `affine 0.034 px`, FB 차단). A/B 판정: **`klt.photo=mean_norm`, `klt.own_win=15` 채택** — OpenCV 대비 `pyr_ms` **8× 단축**(`0.574→0.073 ms`), `lk_ms` **13–23% 단축**(`V1_01` `12.88→9.87 ms`, `V1_03` `7.81→6.17 ms`), EuRoC 4개 `ate6` `0.137→0.136 m` / `sim3 ate6` `0.086→0.075 m (−13%)`
+7. **M7-7. 자체 GFTT + upright BRIEF 커널 (`cv::goodFeaturesToTrack`, `cv::ORB::compute` 치환)**
+   - [ ] `slam/kernel/feat_kernel.{h,cpp}` (Shi-Tomasi $\lambda_{\min}$ + 격자 NMS + upright 256-bit BRIEF + KLT 피라미드 재사용, `opcount` `PH_FEAT_DETECT`/`PH_FEAT_DESC`)
+   - [ ] `front.feat_kernel = opencv | own` (기본 `opencv`), 재방문 재현율(`revisit_recall.py`) 및 속도(GFTT 19~21 ms 병목 해소)·정확도 A/B 판정
+8. **M7-8. 자체 카메라 왜곡 보정 · P3P 기하 커널 (`cv::undistortPoints`, `cv::fisheye`, `cv::solvePnPRansac` 치환)**
+   - [ ] `vio_test/core/camera_impl.h` (RADTAN/KB4) 및 `vio_test/core/pnp.cpp` (Lambda Twist P3P) 이식 (`cam.kernel`, `reloc.pnp_kernel` 기본 `opencv`)
+   - [ ] hot path OpenCV 호출 0 달성 확인 및 단위 테스트
+9. **M7-9. Schur 점 불확실도 `σ` culling 연결 & M6 `coast_output` 속도 가드 수정**
+   - [ ] `ba.cull_sigma` (기본 `0` = off): `ba_kernel` 출력 `sigma = sqrt(tr(Hpp⁻¹))` 기반 점 성숙·culling A/B
+   - [ ] `slam/system.cpp:1061` `coast_output` 전 `fr_v_.norm() <= health.max_vel` 가드 추가 및 `MH_05` 섭동 2건(`o0_s1`, `o3_s4`) 붕괴 0 검증
+10. **M7-10. 전체 자체 커널 통합 판정 & `reports/M7.md` 최종 갱신**
+    - [ ] EuRoC 11 + 로봇 16 + 섭동 100회 + 단독 idle/전체 프론트엔드+백엔드 DSP 프로파일 집계 및 `config/m7_*.cfg` 최종 반영
+
+### M7 후속 / 선택 확장 백로그
 
 - [ ] BA 추가 후보 (`vio_test` E2/E3/E6, considerations 2.3-4): Powell dogleg, warm start, 후반 redescending polish·MAD 적응 Huber, phase 간 arena 시분할
 - [ ] 광도 보정 KLT 커널 (M2 `klt.gain` 결과에 따라): 패치별 affine 밝기(대비·오프셋)를 변위와 함께 푸는 LK(Jin·Favaro·Soatto 2001), 또는 프레임 전역 이득을 모든 특징의 변위와 함께 푸는 gain-adaptive KLT(Zach·Gallup·Frahm 2008), 또는 Basalt식 평균 정규화 패치 잔차

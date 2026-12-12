@@ -12,6 +12,7 @@ add_library(light_slam
   pose_graph.cpp
   optimizer.cpp
   kernel/ba_kernel.cpp
+  kernel/klt_kernel.cpp
   kernel/kernel_common.cpp
   output.cpp
   system.cpp
