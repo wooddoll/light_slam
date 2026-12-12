@@ -47,6 +47,8 @@ struct BaParams {
     long long max_ops = 0;
     // M7-9: cull low-obs points whose Schur uncertainty sqrt(tr(Hpp^-1)) exceeds this (m, 0 = off)
     double cull_sigma = 0.0;
+    // M7-11b: spatially balanced 8x6 grid cap on BA points (0 = off)
+    int max_pts_grid = 0;
 };
 
 // IMU factors in the local BA (M3 step 4, after the visual-inertial alignment): every free
@@ -96,7 +98,7 @@ void set_pose_kernel(const std::string &k);
 struct KernelStats {
     long ba_iters = 0, pose_iters = 0, pose_calls = 0;
     int ba_dim = 0;
-    size_t ba_arena = 0;
+    size_t ba_arena = 0, ba_idm = 0;
 };
 KernelStats &kernel_stats();
 

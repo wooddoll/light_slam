@@ -224,6 +224,57 @@ inline void ldlt_solve_env(int n, const T *A, const int *env, const T *inv_d, T 
     }
 }
 
+// Packed lower-triangle (row-major: idx(i, j) = i*(i+1)/2 + j for 0 <= j <= i) envelope LDL^T.
+// Uses N*(N+1)/2 elements instead of N*N (halves S memory for 256 KB DSP IDM).
+inline size_t pack_idx(int i, int j) { return (size_t)i * (size_t)(i + 1) / 2 + (size_t)j; }
+
+template <class T>
+inline int ldlt_factor_env_packed(int n, T *A, const int *env, T *inv_d, T *tmp, T *d)
+{
+    for (int j = 0; j < n; j++) {
+        const size_t rj = (size_t)j * (size_t)(j + 1) / 2;
+        T dj = A[rj + j];
+        const int ej = env[j];
+        for (int k = ej; k < j; k++) {
+            const T ljk = A[rj + k];
+            const T t = ljk * d[k];
+            tmp[k] = t;
+            dj -= ljk * t;
+        }
+        if (!(dj > T(0.0)) || !is_finite(dj)) return -1;
+        const T id = T(1.0) / dj;
+        d[j] = dj;
+        inv_d[j] = id;
+        for (int i = j + 1; i < n; i++) {
+            const int ei = env[i];
+            if (j < ei) continue;
+            const size_t ri = (size_t)i * (size_t)(i + 1) / 2;
+            T s = A[ri + j];
+            const int k0 = ei > ej ? ei : ej;
+            for (int k = k0; k < j; k++) s -= A[ri + k] * tmp[k];
+            A[ri + j] = s * id;
+        }
+    }
+    return 0;
+}
+template <class T>
+inline void ldlt_solve_env_packed(int n, const T *A, const int *env, const T *inv_d, T *b)
+{
+    for (int i = 0; i < n; i++) {
+        const size_t ri = (size_t)i * (size_t)(i + 1) / 2;
+        T s = b[i];
+        for (int k = env[i]; k < i; k++) s -= A[ri + k] * b[k];
+        b[i] = s;
+    }
+    for (int i = 0; i < n; i++) b[i] = b[i] * inv_d[i];
+    for (int i = n - 1; i >= 0; i--) {
+        T s = b[i];
+        for (int k = i + 1; k < n; k++)
+            if (i >= env[k]) s -= A[(size_t)k * (size_t)(k + 1) / 2 + i] * b[k];
+        b[i] = s;
+    }
+}
+
 // symmetric 3x3 inverse via cofactors; false if not positive definite
 template <class T>
 inline bool inv3_spd(const T *A, T *Ai)

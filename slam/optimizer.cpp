@@ -545,6 +545,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
     KernelStats &ks = kernel_stats();
     ks.ba_iters += r1.iterations, ks.ba_dim = std::max(ks.ba_dim, r1.n_dim);
     ks.ba_arena = std::max(ks.ba_arena, r1.arena_bytes);
+    ks.ba_idm = std::max(ks.ba_idm, r1.idm_bytes);
     if (std::getenv("LS_BA_DEBUG"))
         std::fprintf(stderr, "kern ba pass1: %s it %d ok %d inv %d cost %g -> %g dim %d arena %zu\n", r1.message, r1.iterations, r1.successful,
                      r1.invalid, r1.cost0, r1.cost1, r1.n_dim, r1.arena_bytes);
@@ -561,6 +562,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
         r = kern_ba(code, P, ko);
         ks.ba_iters += r.iterations, ks.ba_dim = std::max(ks.ba_dim, r.n_dim);
         ks.ba_arena = std::max(ks.ba_arena, r.arena_bytes);
+        ks.ba_idm = std::max(ks.ba_idm, r.idm_bytes);
         if (std::getenv("LS_BA_DEBUG"))
             std::fprintf(stderr, "kern ba pass2: %s it %d ok %d inv %d cost %g -> %g\n", r.message, r.iterations, r.successful, r.invalid, r.cost0,
                          r.cost1);
@@ -835,6 +837,61 @@ BaStats local_ba(Map &map, KeyFrame *kf, const PinholeCamera &cam, const Pyramid
         });
         pts.resize(p.max_pts);
         for (int i = 0; i < p.max_pts; i++) pts[i] = ranked[i].second;
+        std::sort(pts.begin(), pts.end(), [](MapPoint *a, MapPoint *b) { return a->id < b->id; });
+    } else if (p.max_pts_grid > 0 && (int)pts.size() > p.max_pts_grid) {
+        // M7-11b: spatially balanced 8x6 grid selection in the newest KF + round-robin fill,
+        // preventing points from clustering on one wall in difficult sequences (e.g. V1_03).
+        constexpr int GX = 8, GY = 6, NC = GX * GY;
+        std::vector<std::vector<std::pair<int, MapPoint *>>> cells(NC + 1);  // cell NC = not in cur KF
+        const double w = std::max(1.0, (double)cam.width), h = std::max(1.0, (double)cam.height);
+        for (MapPoint *mp : pts) {
+            int fobs = 0;
+            for (const auto &o : mp->obs)
+                if (o.first->local_ba_for == kf->id) fobs++;
+            const int score = fobs * 1000 + (int)mp->obs.size();
+            auto it = mp->obs.find(kf);
+            if (it != mp->obs.end() && kf->f && it->second < (int)kf->f->kps.size()) {
+                const auto &pt = kf->f->kps[it->second].pt;
+                const int cx = std::max(0, std::min(GX - 1, (int)(pt.x * GX / w)));
+                const int cy = std::max(0, std::min(GY - 1, (int)(pt.y * GY / h)));
+                cells[cy * GX + cx].push_back({score, mp});
+            } else {
+                cells[NC].push_back({score, mp});
+            }
+        }
+        for (auto &c : cells)
+            std::sort(c.begin(), c.end(), [](const auto &a, const auto &b) {
+                return a.first != b.first ? a.first > b.first : a.second->id > b.second->id;
+            });
+        std::vector<MapPoint *> sel;
+        sel.reserve((size_t)p.max_pts_grid);
+        // Reserve ~65% of budget for spatially uniform cur-KF cells (round-robin), rest for best covis points
+        const int cur_budget = (p.max_pts_grid * 2) / 3;
+        std::vector<size_t> pos(NC + 1, 0);
+        while ((int)sel.size() < cur_budget) {
+            bool any = false;
+            for (int ci = 0; ci < NC && (int)sel.size() < cur_budget; ci++) {
+                if (pos[ci] < cells[ci].size()) {
+                    sel.push_back(cells[ci][pos[ci]++].second);
+                    any = true;
+                }
+            }
+            if (!any) break;
+        }
+        // Fill remaining budget from non-cur-KF covis points first, then any leftover cur-KF cells
+        while ((int)sel.size() < p.max_pts_grid && pos[NC] < cells[NC].size())
+            sel.push_back(cells[NC][pos[NC]++].second);
+        while ((int)sel.size() < p.max_pts_grid) {
+            bool any = false;
+            for (int ci = 0; ci < NC && (int)sel.size() < p.max_pts_grid; ci++) {
+                if (pos[ci] < cells[ci].size()) {
+                    sel.push_back(cells[ci][pos[ci]++].second);
+                    any = true;
+                }
+            }
+            if (!any) break;
+        }
+        pts = std::move(sel);
         std::sort(pts.begin(), pts.end(), [](MapPoint *a, MapPoint *b) { return a->id < b->id; });
     }
     // fixed ring: other keyframes observing local points, by shared count

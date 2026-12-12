@@ -267,6 +267,9 @@
    - [x] `slam/system.cpp:1095` `coast_output` 속도(`fr_v_ <= health.max_vel`)·변위(`<= health.max_dp`) 가드 추가 → `MH_05` 섭동 2건 `o0_s1` `102.0%→27.0%`, `o3_s4` `346.8%→4.1%` (**붕괴 0/100**)
 10. **M7-10. 전체 자체 커널 통합 판정 & `reports/M7.md` 최종 갱신** ✅ (2026-12-12, `run_seq_g65`, `reports/M7.md` 7.2절)
     - [x] `config/m7_{euroc,robot,robot_wheel}.cfg` 100% 자체 커널 풀스택 27개 회귀 검증 완료: EuRoC 11(붕괴 0, `sim3 ate6 −12.0%`, `pyr 8.0×`, `orb 1.8×`, `ba 2.2×`), 로봇 16(`office1-3`까지 16/16 완주, `sim3 ate6 −16.6%`, `pyr 7.9×`, `orb 1.9×`, `ba 2.6×`), 전체 파이프라인 연산 수 **`1,319 MOPS` (1.32 GOPS)** 확정
+11. **M7-11. 256 KB IDM 타깃 DSP 최적화 (Streaming Schur + Packed `S` + 격자 균형 점 상한)** ✅ (2026-12-13, `run_seq_g66`, `reports/M7.md` 7.3절)
+    - [x] M7-11a 무손실 Streaming Schur + 하삼각 팩킹 `S` (`ldlt_factor_env_packed`): 전체 Arena 피크 `1,870 → 388.5 KB` (**4.8×↓**), DMA 작업셋 피크 **`202.3 KB` (< 256 KB IDM, 점 상한 0)**, `ba_ms` p50/p90 **−26%/−35%** 추가 단축, 붕괴 0 / 리셋 동일
+    - [x] M7-11b 공간 균형 8×6 격자 점 상한 `ba.max_pts_grid` (기본 `0` = 꺼짐): `grid=800` 작업셋 피크 `152.1 KB` · `ba_ms` −44/−49% · `V1_03` 리셋 0, `grid=600 + free=12` 전체 Arena 피크 **`205.4 KB` (< 256 KB 완전 상주)** · `V1_03` 리셋 0
 
 ### M7 후속 / 선택 확장 백로그
 

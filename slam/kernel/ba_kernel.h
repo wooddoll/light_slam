@@ -94,7 +94,8 @@ struct KResult {
     int iterations = 0, successful = 0, invalid = 0;
     bool usable = false;
     const char *message = "";
-    size_t arena_bytes = 0;  // peak arena use of this call
+    size_t arena_bytes = 0;  // peak total arena use of this call (including obs)
+    size_t idm_bytes = 0;    // peak IDM working set excluding read-only obs (DMA-streamed obs)
     int n_dim = 0;           // reduced system size
 };
 

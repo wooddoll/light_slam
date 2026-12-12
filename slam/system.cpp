@@ -40,6 +40,7 @@ void SystemParams::declare(Config *c)
     c->declare("ba.model_stop", "0", "M7-4 own kernel early stop: stop LM when predicted decrease <= model_stop * cost (0 = off)");
     c->declare("ba.max_ops", "0", "M7-4 own kernel op budget per BA pass (0 = off)");
     c->declare("ba.cull_sigma", "0", "M7-9 own kernel: cull <=3-obs points with Schur sigma = sqrt(tr(Hpp^-1)) > this (m, 0 = off)");
+    c->declare("ba.max_pts_grid", "0", "M7-11b: spatially balanced 8x6 grid cap on local BA points (0 = off)");
     c->declare("track.pose_kernel", "ceres", "M7 pose-only solver: ceres | f64 | f32 | f32c (own kernel)");
     c->declare("klt.kernel", "opencv", "M7-6 KLT tracker: opencv | own (float32 IC-LK + Arena)");
     c->declare("klt.photo", "none", "M7-6 own KLT photometric invariance: none | mean_norm | affine");
@@ -245,6 +246,7 @@ SystemParams SystemParams::from(const Config &c)
     p.ba.model_stop = c.num("ba.model_stop");
     p.ba.max_ops = (long long)c.integer("ba.max_ops");
     p.ba.cull_sigma = c.num("ba.cull_sigma");
+    p.ba.max_pts_grid = c.integer("ba.max_pts_grid");
     p.pose_kernel = c.str("track.pose_kernel");
     for (const std::string *k : {&p.ba.kernel, &p.pose_kernel})
         if (*k != "ceres" && *k != "f64" && *k != "f32" && *k != "f32c") throw std::runtime_error("ba.kernel / track.pose_kernel: ceres | f64 | f32 | f32c");
@@ -451,7 +453,7 @@ SystemParams SystemParams::from(const Config &c)
 std::vector<std::string> System::timing_columns()
 {
     return {"orb_ms", "track_ms", "lm_ms", "tri_ms", "fuse_ms", "ba_ms", "kfcull_ms", "n_kp", "n_inliers", "n_local_kf", "n_local_mp", "n_new_mp", "ba_free", "ba_fixed",
-            "ba_pts", "ba_obs", "ba_outliers", "ba_reject", "ba_scale", "new_depth_ratio", "new_near_frac", "n_kfs", "track_path", "lkf_age_med", "lkf_age_max", "ref_age", "tri_starved", "suspect", "gyro_err_deg", "gyro_bias_dps", "klt_gain", "klt", "klt_ms", "n_klt", "n_klt_inl", "n_seed", "n_seed_m", "lk_ms", "pyr_ms", "n_carry", "n_klt_all", "vi_ms", "ba_imu", "flow_med", "flow_p90", "still", "loop_ms", "pg_ms", "ba_iters", "ba_dim", "ba_arena_kb", "pose_iters", "pose_calls", "ops_pose", "ops_ba_lin", "ops_ba_schur", "ops_ba_solve", "ops_ba_backsub", "ops_ba_eval", "ops_ba_imu", "ops_klt_pyr", "ops_klt_track", "ops_feat_det", "ops_feat_desc"};
+            "ba_pts", "ba_obs", "ba_outliers", "ba_reject", "ba_scale", "new_depth_ratio", "new_near_frac", "n_kfs", "track_path", "lkf_age_med", "lkf_age_max", "ref_age", "tri_starved", "suspect", "gyro_err_deg", "gyro_bias_dps", "klt_gain", "klt", "klt_ms", "n_klt", "n_klt_inl", "n_seed", "n_seed_m", "lk_ms", "pyr_ms", "n_carry", "n_klt_all", "vi_ms", "ba_imu", "flow_med", "flow_p90", "still", "loop_ms", "pg_ms", "ba_iters", "ba_dim", "ba_arena_kb", "ba_idm_kb", "pose_iters", "pose_calls", "ops_pose", "ops_ba_lin", "ops_ba_schur", "ops_ba_solve", "ops_ba_backsub", "ops_ba_eval", "ops_ba_imu", "ops_klt_pyr", "ops_klt_track", "ops_feat_det", "ops_feat_desc"};
 }
 
 void System::kernel_report()
@@ -461,6 +463,7 @@ void System::kernel_report()
     out_->value("ba_iters", (double)ks.ba_iters);
     out_->value("ba_dim", ks.ba_dim);
     out_->value("ba_arena_kb", ks.ba_arena / 1024.0);
+    out_->value("ba_idm_kb", ks.ba_idm / 1024.0);
     out_->value("pose_iters", (double)ks.pose_iters);
     out_->value("pose_calls", (double)ks.pose_calls);
     ks = KernelStats();

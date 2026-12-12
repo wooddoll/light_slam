@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <limits>
 #include <utility>
@@ -31,21 +32,36 @@ inline T clampd(T x)
     return x;
 }
 
-// J (m x da, row stride sa) ^T  J (m x db, row stride sb) added into H at (ca, cb), N columns
+// J (m x da, row stride sa) ^T  J (m x db, row stride sb) added into packed lower-triangle L
+// (ca >= cb, idx(r, c) = r*(r+1)/2 + c). Also accumulates Hcc diagonal into Dc when ca == cb.
 template <class T>
-inline void add_jtj(T *H, int N, int m, int ca, int da, const T *Ja, int sa, int cb, int db, const T *Jb, int sb)
+inline void add_jtj_packed(T *L, T *Dc, int m, int ca, int da, const T *Ja, int sa, int cb, int db, const T *Jb, int sb)
 {
-    for (int i = 0; i < da; i++)
-        for (int k = 0; k < db; k++) {
-            T s = T(0.0);
-            for (int r = 0; r < m; r++) s += Ja[r * sa + i] * Jb[r * sb + k];
-            H[(ca + i) * N + cb + k] += s;
+    if (ca == cb) {
+        for (int i = 0; i < da; i++) {
+            const size_t ri = (size_t)(ca + i) * (size_t)(ca + i + 1) / 2 + (size_t)cb;
+            for (int k = 0; k <= i; k++) {
+                T s = T(0.0);
+                for (int r = 0; r < m; r++) s += Ja[r * sa + i] * Jb[r * sb + k];
+                L[ri + k] += s;
+                if (i == k && Dc) Dc[ca + i] += s;
+            }
         }
+    } else {
+        for (int i = 0; i < da; i++) {
+            const size_t ri = (size_t)(ca + i) * (size_t)(ca + i + 1) / 2 + (size_t)cb;
+            for (int k = 0; k < db; k++) {
+                T s = T(0.0);
+                for (int r = 0; r < m; r++) s += Ja[r * sa + i] * Jb[r * sb + k];
+                L[ri + k] += s;
+            }
+        }
+    }
 }
 
-// generic residual with up to 4 parameter blocks (col < 0: constant) into (H, g)
+// generic residual with up to 4 parameter blocks (col < 0: constant) into packed lower-triangle (L, Dc, g)
 template <class T>
-inline void acc_res(T *H, T *g, int N, int m, const T *r, int nb, const int *col, const int *dim, const T *const *J, const int *stride)
+inline void acc_res_packed(T *L, T *Dc, T *g, int m, const T *r, int nb, const int *col, const int *dim, const T *const *J, const int *stride)
 {
     for (int a = 0; a < nb; a++) {
         if (col[a] < 0) continue;
@@ -56,8 +72,8 @@ inline void acc_res(T *H, T *g, int N, int m, const T *r, int nb, const int *col
         }
         for (int b = a; b < nb; b++) {
             if (col[b] < 0) continue;
-            if (col[a] <= col[b]) add_jtj(H, N, m, col[a], dim[a], J[a], stride[a], col[b], dim[b], J[b], stride[b]);
-            else add_jtj(H, N, m, col[b], dim[b], J[b], stride[b], col[a], dim[a], J[a], stride[a]);
+            if (col[a] >= col[b]) add_jtj_packed(L, Dc, m, col[a], dim[a], J[a], stride[a], col[b], dim[b], J[b], stride[b]);
+            else add_jtj_packed(L, Dc, m, col[b], dim[b], J[b], stride[b], col[a], dim[a], J[a], stride[a]);
         }
     }
 }
@@ -73,30 +89,33 @@ struct Ba {
     int nc, nv, np, no, pd, N = 0;
     T fx, fy, cx, cy, delta, rho_min;
     double o[3] = {0, 0, 0};  // local origin (world)
-    // obs SoA
-    int *ocam, *opt, *owt;
-    T *ou, *ov, *os;
-    unsigned char *oact;
+    // compact obs SoA (M7-11a: 2 B cam + 1 B active/oct-LUT + 2*T u,v; no opt/owt/os arrays)
+    uint16_t *ocam;
+    uint8_t *oact_oct;  // bit 7: active, bits 0..6: index into os_lut
+    T *ou, *ov;
+    T os_lut[64];
+    int n_os_lut = 0;
     int *pbeg, *phost;
     T *pb;  // host bearings (invdepth only)
     int *pose_col, *vb_col, *env;
     St<T> cur, cand;
-    // linearization
-    T *Hcc, *gc, *Dc, *Hpp, *gp, *Dp, *Wh, *Wt;
-    // solve
-    T *S, *rhs, *sc, *ftmp, *fd, *finv, *Hinv, *dc, *dp;
+    // M7-11a streaming Schur: packed lower-triangle S (N*(N+1)/2), no Hcc/Wt/Hpp/Hinv/gp/Dp/Wh/dp!
+    T *S, *gc, *Dc, *rhs, *sc, *ftmp, *fd, *finv, *dc;
     int *lcol;
-    T **lw;
+    T *wtmp;  // 1-point streaming scratch: (max_pobs + 1) * 6 * pd (~2.5 KB)
     int no_free = 0;
     bool solved_once = false;
 
     explicit Ba(const KProblem &p) : P(p) {}
 
+    inline bool obs_active(int j) const { return (oact_oct[j] & 0x80u) != 0; }
+    inline T obs_scale(int j) const { return os_lut[oact_oct[j] & 0x7Fu]; }
+
     // ---- visual residual -------------------------------------------------------------
     // r[2]; Jt (2x6, target pose), Jh (2x6, host pose, invdepth), Jp (2 x pd). false: behind.
-    bool vis(const St<T> &s, int j, T *r, T *Jt, T *Jh, T *Jp) const
+    bool vis(const St<T> &s, int p, int j, T *r, T *Jt, T *Jh, T *Jp) const
     {
-        const int c = ocam[j], p = opt[j];
+        const int c = (int)ocam[j];
         const T *R = s.R + 9 * c, *t = s.t + 3 * c;
         T Xw[3], Xc[3], A[9] = {};  // A = R Rh^T (invdepth)
         T bq[3] = {};
@@ -116,7 +135,7 @@ struct Ba {
         for (int k = 0; k < 3; k++) Xc[k] = Xc[k] + t[k];
         if (!(Xc[2] > T(1e-9))) return false;
         const T iz = T(1.0) / Xc[2];
-        const T sc_ = os[j];
+        const T sc_ = obs_scale(j);
         r[0] = (fx * Xc[0] * iz + cx - ou[j]) * sc_;
         r[1] = (fy * Xc[1] * iz + cy - ov[j]) * sc_;
         if (!Jt) return true;
@@ -321,9 +340,9 @@ struct Ba {
         for (int p = 0; p < np; p++) {
             T part = T(0.0);
             for (int j = pbeg[p]; j < pbeg[p + 1]; j++) {
-                if (!oact[j]) continue;
+                if (!obs_active(j)) continue;
                 T r[2];
-                if (!vis(s, j, r, nullptr, nullptr, nullptr)) return false;
+                if (!vis(s, p, j, r, nullptr, nullptr, nullptr)) return false;
                 part += huber_rho(r[0] * r[0] + r[1] * r[1], delta);
             }
             total += part;
@@ -351,27 +370,34 @@ struct Ba {
         return is_finite(*out);
     }
 
-    // ---- linearization at cur ----------------------------------------------------------
-    void linearize()
+    // ---- M7-11a Streaming Schur + Packed Lower-Triangle S + On-the-Fly Backsub ---------
+    // Eliminates Hcc, Wt, Hpp, Hinv, gp, Dp, Wh, dp arrays (~894 KB saved for 256 KB IDM).
+    // Returns false on linear solve / non-finite step failure.
+    bool solve_streaming(T radius, KProblem &Pout, T *model, T *gmax_out, T *step_norm, T *x_norm)
     {
+        const T mu = T(1.0) / radius;
+        const size_t n_pack = (size_t)N * (size_t)(N + 1) / 2;
+        T gmax = T(0.0);
+
+        // Pass 1: Linearize + Streaming Point Schur directly into packed lower-triangle S
         {
             PhaseScope ph(PH_BA_LINEARIZE);
-            for (int i = 0; i < N * N; i++) Hcc[i] = T(0.0);
-            for (int i = 0; i < N; i++) gc[i] = T(0.0);
-            for (int i = 0; i < np * pd * pd; i++) Hpp[i] = T(0.0);
-            for (int i = 0; i < np * pd; i++) gp[i] = T(0.0);
-            if (pd == 1)
-                for (int i = 0; i < np * 6; i++) Wh[i] = T(0.0);
+            for (size_t i = 0; i < n_pack; i++) S[i] = T(0.0);
+            for (int i = 0; i < N; i++) gc[i] = T(0.0), Dc[i] = T(0.0), rhs[i] = T(0.0);
+
             for (int p = 0; p < np; p++) {
+                T Hpp_p[9] = {}, gp_p[3] = {}, Dp_p[3] = {}, Hi_p[9] = {};
                 const int hc = pd == 1 ? pose_col[phost[p]] : -1;
+                int nl = 0;
+                if (hc >= 0) {
+                    lcol[0] = hc;
+                    for (int k = 0; k < 6 * pd; k++) wtmp[k] = T(0.0);
+                    nl = 1;
+                }
                 for (int j = pbeg[p]; j < pbeg[p + 1]; j++) {
-                    const int wi = owt[j];
-                    T *Wt_ = wi >= 0 ? Wt + (size_t)wi * 6 * pd : nullptr;
-                    if (Wt_)
-                        for (int k = 0; k < 6 * pd; k++) Wt_[k] = T(0.0);
-                    if (!oact[j]) continue;
+                    if (!obs_active(j)) continue;
                     T r[2], Jt[12], Jh[12], Jp[6];
-                    if (!vis(cur, j, r, Jt, pd == 1 ? Jh : nullptr, Jp)) continue;  // cannot happen at an evaluated point
+                    if (!vis(cur, p, j, r, Jt, pd == 1 ? Jh : nullptr, Jp)) continue;
                     const T w = huber_sqrt_w(r[0] * r[0] + r[1] * r[1], delta);
                     if (w < T(1.0)) {
                         r[0] = r[0] * w, r[1] = r[1] * w;
@@ -381,26 +407,71 @@ struct Ba {
                         for (int k = 0; k < 2 * pd; k++) Jp[k] = Jp[k] * w;
                     }
                     const int tc = pose_col[ocam[j]];
-                    // pose-pose
                     {
                         PhaseScope ph2(PH_BA_SCHUR);
                         const int cols[2] = {hc, tc}, dims[2] = {6, 6}, strides[2] = {6, 6};
                         const T *Js[2] = {Jh, Jt};
-                        if (pd == 1) acc_res(Hcc, gc, N, 2, r, 2, cols, dims, Js, strides);
-                        else acc_res(Hcc, gc, N, 2, r, 1, cols + 1, dims, Js + 1, strides);
-                        // point blocks
-                        T *H = Hpp + (size_t)p * pd * pd, *g = gp + (size_t)p * pd;
+                        if (pd == 1) acc_res_packed(S, Dc, gc, 2, r, 2, cols, dims, Js, strides);
+                        else acc_res_packed(S, Dc, gc, 2, r, 1, cols + 1, dims, Js + 1, strides);
                         for (int a = 0; a < pd; a++) {
-                            g[a] += Jp[a] * r[0] + Jp[pd + a] * r[1];
-                            for (int b = 0; b < pd; b++) H[a * pd + b] += Jp[a] * Jp[b] + Jp[pd + a] * Jp[pd + b];
+                            gp_p[a] += Jp[a] * r[0] + Jp[pd + a] * r[1];
+                            for (int b = 0; b < pd; b++) Hpp_p[a * pd + b] += Jp[a] * Jp[b] + Jp[pd + a] * Jp[pd + b];
                         }
-                        if (Wt_)
+                        if (tc >= 0) {
+                            T *Wt_ = wtmp + (size_t)nl * 6 * pd;
                             for (int a = 0; a < 6; a++)
                                 for (int b = 0; b < pd; b++) Wt_[a * pd + b] = Jt[a] * Jp[b] + Jt[6 + a] * Jp[pd + b];
+                            lcol[nl++] = tc;
+                        }
                         if (hc >= 0) {
-                            T *W = Wh + (size_t)p * 6 * pd;
+                            T *Wh_ = wtmp;
                             for (int a = 0; a < 6; a++)
-                                for (int b = 0; b < pd; b++) W[a * pd + b] += Jh[a] * Jp[b] + Jh[6 + a] * Jp[pd + b];
+                                for (int b = 0; b < pd; b++) Wh_[a * pd + b] += Jh[a] * Jp[b] + Jh[6 + a] * Jp[pd + b];
+                        }
+                    }
+                }
+                for (int a = 0; a < pd; a++) {
+                    gmax = vmax(gmax, vabs(gp_p[a]));
+                    Dp_p[a] = clampd(Hpp_p[a * pd + a]);
+                }
+                {
+                    PhaseScope ph2(PH_BA_SCHUR);
+                    if (pd == 1) {
+                        const T h = Hpp_p[0] + Dp_p[0] * mu;
+                        if (!(h > T(0.0))) return false;
+                        Hi_p[0] = T(1.0) / h;
+                    } else {
+                        for (int a = 0; a < 3; a++) Hpp_p[4 * a] += Dp_p[a] * mu;
+                        if (!inv3_spd(Hpp_p, Hi_p)) return false;
+                    }
+                    if (nl == 0) continue;
+                    for (int a = 0; a < nl; a++) {
+                        T V[18];
+                        const T *Wa = wtmp + (size_t)a * 6 * pd;
+                        for (int i = 0; i < 6; i++)
+                            for (int k = 0; k < pd; k++) {
+                                T s_ = T(0.0);
+                                for (int q = 0; q < pd; q++) s_ += Wa[i * pd + q] * Hi_p[q * pd + k];
+                                V[i * pd + k] = s_;
+                            }
+                        for (int i = 0; i < 6; i++) {
+                            T s_ = T(0.0);
+                            for (int k = 0; k < pd; k++) s_ += V[i * pd + k] * gp_p[k];
+                            rhs[lcol[a] + i] += s_;
+                        }
+                        for (int b = 0; b < nl; b++) {
+                            if (lcol[a] < lcol[b]) continue;  // packed lower triangle: lcol[a] >= lcol[b]
+                            const T *Wb = wtmp + (size_t)b * 6 * pd;
+                            const bool diag = (lcol[a] == lcol[b]);
+                            for (int i = 0; i < 6; i++) {
+                                const size_t ri = (size_t)(lcol[a] + i) * (size_t)(lcol[a] + i + 1) / 2 + (size_t)lcol[b];
+                                const int kend = diag ? (i + 1) : 6;
+                                for (int k = 0; k < kend; k++) {
+                                    T s_ = T(0.0);
+                                    for (int q = 0; q < pd; q++) s_ += V[i * pd + q] * Wb[k * pd + q];
+                                    S[ri + k] -= s_;
+                                }
+                            }
                         }
                     }
                 }
@@ -414,7 +485,7 @@ struct Ba {
                 const int cols[4] = {pose_col[f.ci], vb_col[f.vi], pose_col[f.cj], vb_col[f.vj]};
                 const int dims[4] = {6, 9, 6, 9};
                 const T *Js[4] = {Jpi, Jvi, Jpj, Jvj};
-                acc_res(Hcc, gc, N, 15, r, 4, cols, dims, Js, dims);
+                acc_res_packed(S, Dc, gc, 15, r, 4, cols, dims, Js, dims);
             }
             for (const KZupt &z : P.zupts) {
                 const T *v = cur.vb + 9 * z.vb;
@@ -428,7 +499,7 @@ struct Ba {
                 for (int k = 0; k < 27; k++) J[k] = J[k] * sw;
                 const int cols[1] = {vb_col[z.vb]}, dims[1] = {9};
                 const T *Js[1] = {J};
-                acc_res(Hcc, gc, N, 3, r, 1, cols, dims, Js, dims);
+                acc_res_packed(S, Dc, gc, 3, r, 1, cols, dims, Js, dims);
             }
             for (const KWheel &f : P.wheels) {
                 T r[3], Jp[18], Jv[27];
@@ -439,177 +510,146 @@ struct Ba {
                 for (int k = 0; k < 27; k++) Jv[k] = Jv[k] * sw;
                 const int cols[2] = {pose_col[f.cam], vb_col[f.vb]}, dims[2] = {6, 9};
                 const T *Js[2] = {Jp, Jv};
-                acc_res(Hcc, gc, N, 3, r, 2, cols, dims, Js, dims);
+                acc_res_packed(S, Dc, gc, 3, r, 2, cols, dims, Js, dims);
             }
         }
-        for (int i = 0; i < N; i++) Dc[i] = clampd(Hcc[i * N + i]);
-        for (int p = 0; p < np; p++)
-            for (int a = 0; a < pd; a++) Dp[p * pd + a] = clampd(Hpp[(size_t)p * pd * pd + a * pd + a]);
-    }
-
-    T grad_max() const
-    {
-        T m = T(0.0);
-        for (int i = 0; i < N; i++) m = vmax(m, vabs(gc[i]));
-        for (int i = 0; i < np * pd; i++) m = vmax(m, vabs(gp[i]));
-        return m;
-    }
-
-    // damped reduced system, solve, back-substitution; false = linear solve failure
-    bool solve(T radius, T *model)
-    {
-        const T mu = T(1.0) / radius;
-        {
-            PhaseScope ph(PH_BA_SCHUR);
-            for (int i = 0; i < N * N; i++) S[i] = Hcc[i];
-            for (int i = 0; i < N; i++) S[i * N + i] += Dc[i] * mu, rhs[i] = -gc[i];
-            for (int p = 0; p < np; p++) {
-                T *Hi = Hinv + (size_t)p * pd * pd;
-                const T *H = Hpp + (size_t)p * pd * pd, *g = gp + (size_t)p * pd;
-                if (pd == 1) {
-                    const T h = H[0] + Dp[p] * mu;
-                    if (!(h > T(0.0))) return false;
-                    Hi[0] = T(1.0) / h;
-                } else {
-                    T Hd[9];
-                    for (int k = 0; k < 9; k++) Hd[k] = H[k];
-                    for (int a = 0; a < 3; a++) Hd[4 * a] += Dp[3 * p + a] * mu;
-                    if (!inv3_spd(Hd, Hi)) return false;
-                }
-                // free cameras of this point
-                int nl = 0;
-                if (pd == 1 && pose_col[phost[p]] >= 0) lcol[nl] = pose_col[phost[p]], lw[nl++] = Wh + (size_t)p * 6;
-                for (int j = pbeg[p]; j < pbeg[p + 1]; j++)
-                    if (oact[j] && owt[j] >= 0) lcol[nl] = pose_col[ocam[j]], lw[nl++] = Wt + (size_t)owt[j] * 6 * pd;
-                if (nl == 0) continue;
-                for (int a = 0; a < nl; a++) {
-                    // V = W_a Hinv (6 x pd)
-                    T V[18];
-                    const T *Wa = lw[a];
-                    for (int i = 0; i < 6; i++)
-                        for (int k = 0; k < pd; k++) {
-                            T s_ = T(0.0);
-                            for (int q = 0; q < pd; q++) s_ += Wa[i * pd + q] * Hi[q * pd + k];
-                            V[i * pd + k] = s_;
-                        }
-                    for (int i = 0; i < 6; i++) {
-                        T s_ = T(0.0);
-                        for (int k = 0; k < pd; k++) s_ += V[i * pd + k] * g[k];
-                        rhs[lcol[a] + i] += s_;
-                    }
-                    for (int b = 0; b < nl; b++) {
-                        if (lcol[a] > lcol[b]) continue;
-                        const T *Wb = lw[b];
-                        T *Sab = S + (size_t)lcol[a] * N + lcol[b];
-                        const bool diag = (lcol[a] == lcol[b]);
-                        for (int i = 0; i < 6; i++)
-                            for (int k = diag ? i : 0; k < 6; k++) {
-                                T s_ = T(0.0);
-                                for (int q = 0; q < pd; q++) s_ += V[i * pd + q] * Wb[k * pd + q];
-                                Sab[i * N + k] -= s_;
-                            }
-                    }
-                }
-            }
+        for (int i = 0; i < N; i++) {
+            gmax = vmax(gmax, vabs(gc[i]));
+            Dc[i] = clampd(Dc[i]);
+            S[pack_idx(i, i)] += Dc[i] * mu;
+            rhs[i] -= gc[i];
         }
+        *gmax_out = gmax;
+
+        // Solve packed lower-triangle S with Jacobi scaling + skyline envelope LDL^T
         {
             PhaseScope ph(PH_BA_SOLVE);
             if (N > 0) {
-                // Jacobi scaling + exact skyline envelope
                 for (int i = 0; i < N; i++) {
-                    if (!(S[i * N + i] > T(0.0))) return false;
-                    sc[i] = T(1.0) / vsqrt(S[i * N + i]);
+                    const T d = S[pack_idx(i, i)];
+                    if (!(d > T(0.0))) return false;
+                    sc[i] = T(1.0) / vsqrt(d);
                 }
                 for (int i = 0; i < N; i++) {
+                    const size_t ri = (size_t)i * (size_t)(i + 1) / 2;
                     int e = i;
                     for (int j = 0; j < i; j++)
-                        if (to_d(S[j * N + i]) != 0.0) {
+                        if (to_d(S[ri + j]) != 0.0) {
                             e = j;
                             break;
                         }
                     env[i] = e;
+                    for (int j = e; j <= i; j++) S[ri + j] = S[ri + j] * sc[i] * sc[j];
                 }
-                for (int i = 0; i < N; i++)
-                    for (int k = i; k < N; k++)
-                        if (i >= env[k]) S[i * N + k] = S[i * N + k] * sc[i] * sc[k];
-                if (ldlt_factor_env(N, S, env, finv, ftmp, fd) != 0) return false;
+                if (ldlt_factor_env_packed(N, S, env, finv, ftmp, fd) != 0) return false;
                 for (int i = 0; i < N; i++) dc[i] = rhs[i] * sc[i];
-                ldlt_solve_env(N, S, env, finv, dc);
+                ldlt_solve_env_packed(N, S, env, finv, dc);
                 for (int i = 0; i < N; i++) dc[i] = dc[i] * sc[i];
             }
         }
+
+        // Pass 2: Streaming point back-substitution + apply into cand + model cost change
         {
             PhaseScope ph(PH_BA_BACKSUB);
-            for (int p = 0; p < np; p++) {
-                T b[3];
-                const T *g = gp + (size_t)p * pd;
-                for (int k = 0; k < pd; k++) b[k] = -g[k];
-                auto sub = [&](int col, const T *W) {
-                    for (int k = 0; k < pd; k++) {
-                        T s_ = T(0.0);
-                        for (int i = 0; i < 6; i++) s_ += W[i * pd + k] * dc[col + i];
-                        b[k] -= s_;
-                    }
-                };
-                if (pd == 1 && pose_col[phost[p]] >= 0) sub(pose_col[phost[p]], Wh + (size_t)p * 6);
-                for (int j = pbeg[p]; j < pbeg[p + 1]; j++)
-                    if (oact[j] && owt[j] >= 0) sub(pose_col[ocam[j]], Wt + (size_t)owt[j] * 6 * pd);
-                const T *Hi = Hinv + (size_t)p * pd * pd;
-                for (int k = 0; k < pd; k++) {
-                    T s_ = T(0.0);
-                    for (int q = 0; q < pd; q++) s_ += Hi[k * pd + q] * b[q];
-                    dp[p * pd + k] = s_;
-                }
-            }
-            // model cost change = -g.d - 0.5 d^T H d, with (H + mu D) d = -g
-            T gd = T(0.0), dd = T(0.0);
-            for (int i = 0; i < N; i++) gd += gc[i] * dc[i], dd += Dc[i] * dc[i] * dc[i];
-            for (int i = 0; i < np * pd; i++) gd += gp[i] * dp[i], dd += Dp[i] * dp[i] * dp[i];
-            *model = -T(0.5) * gd + T(0.5) * mu * dd;
             for (int i = 0; i < N; i++)
                 if (!is_finite(dc[i])) return false;
-            for (int i = 0; i < np * pd; i++)
-                if (!is_finite(dp[i])) return false;
+
+            T gd = T(0.0), dd = T(0.0), sn = T(0.0), xn = T(0.0);
+            for (int i = 0; i < N; i++) gd += gc[i] * dc[i], dd += Dc[i] * dc[i] * dc[i];
+
+            for (int c = 0; c < nc; c++) {
+                for (int k = 0; k < 9; k++) cand.R[9 * c + k] = cur.R[9 * c + k];
+                for (int k = 0; k < 3; k++) cand.t[3 * c + k] = cur.t[3 * c + k];
+                xn += T(1.0);
+                for (int k = 0; k < 3; k++) xn += cur.t[3 * c + k] * cur.t[3 * c + k];
+                const int col = pose_col[c];
+                if (col < 0) continue;
+                for (int k = 0; k < 3; k++) cand.t[3 * c + k] = cur.t[3 * c + k] + dc[col + k];
+                rotate_right(cand.R + 9 * c, dc + col + 3);
+                for (int k = 0; k < 6; k++) sn += dc[col + k] * dc[col + k];
+            }
+            for (int v = 0; v < nv; v++) {
+                const int col = vb_col[v];
+                for (int k = 0; k < 9; k++) {
+                    const T d = col >= 0 ? dc[col + k] : T(0.0);
+                    cand.vb[9 * v + k] = cur.vb[9 * v + k] + d;
+                    sn += d * d;
+                    xn += cur.vb[9 * v + k] * cur.vb[9 * v + k];
+                }
+            }
+
+            // Re-stream each point on stack to compute dp_p without storing Wt/Hpp/Hinv/gp/dp
+            for (int p = 0; p < np; p++) {
+                T Hpp_p[9] = {}, gp_p[3] = {}, b_p[3] = {}, Dp_p[3] = {}, Hi_p[9] = {}, dp_p[3] = {};
+                const int hc = pd == 1 ? pose_col[phost[p]] : -1;
+                for (int j = pbeg[p]; j < pbeg[p + 1]; j++) {
+                    if (!obs_active(j)) continue;
+                    T r[2], Jt[12], Jh[12], Jp[6];
+                    if (!vis(cur, p, j, r, Jt, pd == 1 ? Jh : nullptr, Jp)) continue;
+                    const T w = huber_sqrt_w(r[0] * r[0] + r[1] * r[1], delta);
+                    if (w < T(1.0)) {
+                        r[0] = r[0] * w, r[1] = r[1] * w;
+                        for (int k = 0; k < 12; k++) Jt[k] = Jt[k] * w;
+                        if (pd == 1)
+                            for (int k = 0; k < 12; k++) Jh[k] = Jh[k] * w;
+                        for (int k = 0; k < 2 * pd; k++) Jp[k] = Jp[k] * w;
+                    }
+                    for (int a = 0; a < pd; a++) {
+                        gp_p[a] += Jp[a] * r[0] + Jp[pd + a] * r[1];
+                        for (int b = 0; b < pd; b++) Hpp_p[a * pd + b] += Jp[a] * Jp[b] + Jp[pd + a] * Jp[pd + b];
+                    }
+                    const int tc = pose_col[ocam[j]];
+                    if (tc >= 0) {
+                        // Jt * dc_t (2-vector), then Jp^T * (Jt * dc_t)
+                        T u0 = T(0.0), u1 = T(0.0);
+                        for (int a = 0; a < 6; a++) u0 += Jt[a] * dc[tc + a], u1 += Jt[6 + a] * dc[tc + a];
+                        for (int b = 0; b < pd; b++) b_p[b] -= Jp[b] * u0 + Jp[pd + b] * u1;
+                    }
+                    if (hc >= 0) {
+                        T u0 = T(0.0), u1 = T(0.0);
+                        for (int a = 0; a < 6; a++) u0 += Jh[a] * dc[hc + a], u1 += Jh[6 + a] * dc[hc + a];
+                        for (int b = 0; b < pd; b++) b_p[b] -= Jp[b] * u0 + Jp[pd + b] * u1;
+                    }
+                }
+                for (int a = 0; a < pd; a++) {
+                    b_p[a] -= gp_p[a];
+                    Dp_p[a] = clampd(Hpp_p[a * pd + a]);
+                }
+                if (pd == 1) {
+                    const T h = Hpp_p[0] + Dp_p[0] * mu;
+                    if (!(h > T(0.0))) return false;
+                    Hi_p[0] = T(1.0) / h;
+                    dp_p[0] = Hi_p[0] * b_p[0];
+                } else {
+                    for (int a = 0; a < 3; a++) Hpp_p[4 * a] += Dp_p[a] * mu;
+                    if (!inv3_spd(Hpp_p, Hi_p)) return false;
+                    for (int k = 0; k < 3; k++) {
+                        T s_ = T(0.0);
+                        for (int q = 0; q < 3; q++) s_ += Hi_p[3 * k + q] * b_p[q];
+                        dp_p[k] = s_;
+                    }
+                }
+                double tr = 0.0;
+                for (int a = 0; a < pd; a++) {
+                    if (!is_finite(dp_p[a])) return false;
+                    gd += gp_p[a] * dp_p[a];
+                    dd += Dp_p[a] * dp_p[a] * dp_p[a];
+                    T x = cur.X[p * pd + a] + dp_p[a];
+                    if (pd == 1 && x < rho_min) x = rho_min;
+                    const T d = x - cur.X[p * pd + a];
+                    sn += d * d;
+                    xn += cur.X[p * pd + a] * cur.X[p * pd + a];
+                    cand.X[p * pd + a] = x;
+                    tr += to_d(Hi_p[a * pd + a]);
+                }
+                Pout.pts[p].sigma = tr > 0.0 ? std::sqrt(tr) : 0.0;
+            }
+            *model = -T(0.5) * gd + T(0.5) * mu * dd;
+            *step_norm = vsqrt(sn);
+            *x_norm = vsqrt(xn);
         }
         solved_once = true;
         return true;
-    }
-
-    // cand = cur (+) step; returns the step norm and the state norm
-    void apply(T *step_norm, T *x_norm)
-    {
-        PhaseScope ph(PH_BA_BACKSUB);
-        T sn = T(0.0), xn = T(0.0);
-        for (int c = 0; c < nc; c++) {
-            for (int k = 0; k < 9; k++) cand.R[9 * c + k] = cur.R[9 * c + k];
-            for (int k = 0; k < 3; k++) cand.t[3 * c + k] = cur.t[3 * c + k];
-            xn += T(1.0);
-            for (int k = 0; k < 3; k++) xn += cur.t[3 * c + k] * cur.t[3 * c + k];
-            const int col = pose_col[c];
-            if (col < 0) continue;
-            for (int k = 0; k < 3; k++) cand.t[3 * c + k] = cur.t[3 * c + k] + dc[col + k];
-            rotate_right(cand.R + 9 * c, dc + col + 3);
-            for (int k = 0; k < 6; k++) sn += dc[col + k] * dc[col + k];
-        }
-        for (int v = 0; v < nv; v++) {
-            const int col = vb_col[v];
-            for (int k = 0; k < 9; k++) {
-                const T d = col >= 0 ? dc[col + k] : T(0.0);
-                cand.vb[9 * v + k] = cur.vb[9 * v + k] + d;
-                sn += d * d;
-                xn += cur.vb[9 * v + k] * cur.vb[9 * v + k];
-            }
-        }
-        for (int i = 0; i < np * pd; i++) {
-            T x = cur.X[i] + dp[i];
-            if (pd == 1 && x < rho_min) x = rho_min;
-            const T d = x - cur.X[i];
-            sn += d * d;
-            xn += cur.X[i] * cur.X[i];
-            cand.X[i] = x;
-        }
-        *step_norm = vsqrt(sn);
-        *x_norm = vsqrt(xn);
     }
 };
 
@@ -644,25 +684,26 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
         if (P.cams[o.cam].pose_free) no_free++;
     B.no_free = no_free;
     const int max_pobs = std::min(no, nc);
-    // arena layout (sizes known up front: the dry run uses the same sequence)
+    const size_t n_pack = (size_t)N * (size_t)(N + 1) / 2;
+    size_t obs_bytes = 0;
+    // M7-11a compact streaming arena layout (no Hcc/Wt/Hpp/Hinv/gp/Dp/Wh/dp/opt/owt/os!)
     auto layout = [&](Arena &a) {
         B.cur = alloc_state<T>(a, nc, nv, np, pd);
         B.cand = alloc_state<T>(a, nc, nv, np, pd);
-        B.ocam = a.array<int>(no), B.opt = a.array<int>(no), B.owt = a.array<int>(no);
-        B.ou = a.array<T>(no), B.ov = a.array<T>(no), B.os = a.array<T>(no);
-        B.oact = a.array<unsigned char>(no);
         B.pbeg = a.array<int>(np + 1);
         B.phost = pd == 1 ? a.array<int>(np) : nullptr;
         B.pb = pd == 1 ? a.array<T>(3 * (size_t)np) : nullptr;
         B.pose_col = a.array<int>(nc), B.vb_col = a.array<int>(nv), B.env = a.array<int>(N);
-        B.Hcc = a.array<T>((size_t)N * N), B.gc = a.array<T>(N), B.Dc = a.array<T>(N);
-        B.Hpp = a.array<T>((size_t)np * pd * pd), B.gp = a.array<T>((size_t)np * pd), B.Dp = a.array<T>((size_t)np * pd);
-        B.Wh = pd == 1 ? a.array<T>((size_t)np * 6) : nullptr;
-        B.Wt = a.array<T>((size_t)no_free * 6 * pd);
-        B.S = a.array<T>((size_t)N * N), B.rhs = a.array<T>(N), B.sc = a.array<T>(N), B.ftmp = a.array<T>(N), B.fd = a.array<T>(N),
-        B.finv = a.array<T>(N), B.dc = a.array<T>(N);
-        B.Hinv = a.array<T>((size_t)np * pd * pd), B.dp = a.array<T>((size_t)np * pd);
-        B.lcol = a.array<int>(max_pobs + 1), B.lw = a.array<T *>(max_pobs + 1);
+        B.S = a.array<T>(n_pack);
+        B.gc = a.array<T>(N), B.Dc = a.array<T>(N), B.rhs = a.array<T>(N), B.sc = a.array<T>(N);
+        B.ftmp = a.array<T>(N), B.fd = a.array<T>(N), B.finv = a.array<T>(N), B.dc = a.array<T>(N);
+        B.lcol = a.array<int>(max_pobs + 1);
+        B.wtmp = a.array<T>((size_t)(max_pobs + 1) * 6 * pd);
+        const size_t before_obs = a.used;
+        B.ocam = a.array<uint16_t>(no);
+        B.oact_oct = a.array<uint8_t>(no);
+        B.ou = a.array<T>(no), B.ov = a.array<T>(no);
+        obs_bytes = a.used - before_obs;
     };
     Arena dry;
     dry.init(nullptr, std::numeric_limits<size_t>::max() / 2);
@@ -673,6 +714,7 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
     A.reset_peak();
     layout(A);
     res.arena_bytes = A.peak - mark;
+    res.idm_bytes = res.arena_bytes > obs_bytes ? (res.arena_bytes - obs_bytes) : 0;
     if (A.peak > kstats().arena_peak) kstats().arena_peak = A.peak;
     A.peak = std::max(A.peak, peak0);
 
@@ -722,11 +764,25 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
     for (int p = 0; p <= np; p++) B.pbeg[p] = 0;
     for (const KObs &o : P.obs) B.pbeg[o.pt + 1]++;
     for (int p = 0; p < np; p++) B.pbeg[p + 1] += B.pbeg[p];
-    int wt_cur = 0;
+    double os_lut_d[64];
+    B.n_os_lut = 0;
     for (int j = 0; j < no; j++) {
         const KObs &o = P.obs[j];
-        B.ocam[j] = o.cam, B.opt[j] = o.pt, B.ou[j] = T(o.u), B.ov[j] = T(o.v), B.os[j] = T(o.inv_s), B.oact[j] = (unsigned char)(o.active != 0);
-        B.owt[j] = B.pose_col[o.cam] >= 0 ? wt_cur++ : -1;
+        B.ocam[j] = (uint16_t)o.cam;
+        B.ou[j] = T(o.u), B.ov[j] = T(o.v);
+        int oi = -1;
+        for (int k = 0; k < B.n_os_lut; k++)
+            if (std::abs(os_lut_d[k] - o.inv_s) <= 1e-12) {
+                oi = k;
+                break;
+            }
+        if (oi < 0 && B.n_os_lut < 64) {
+            oi = B.n_os_lut++;
+            os_lut_d[oi] = o.inv_s;
+            B.os_lut[oi] = T(o.inv_s);
+        }
+        if (oi < 0) oi = 0;
+        B.oact_oct[j] = (uint8_t)((o.active ? 0x80u : 0x00u) | (uint8_t)oi);
     }
 
     T cost;
@@ -736,16 +792,14 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
         return res;
     }
     res.cost0 = to_d(cost);
-    B.linearize();
     T radius = T(opt.initial_radius), decrease = T(2.0);
     int invalid_run = 0;
     res.usable = true;
     res.message = "max iterations";
     // Closed-form op estimate per iteration for max_ops budget (matches f32/f64/f32c identically)
     const long long ops_per_iter =
-        (long long)no * (pd == 3 ? 250 : 320) + (long long)no_free * (pd == 3 ? 900 : 350) + (long long)N * N * N / 6 + 1;
+        (long long)no * (pd == 3 ? 450 : 520) + (long long)no_free * (pd == 3 ? 900 : 350) + (long long)N * N * N / 6 + 1;
     long long ops_est = 0;
-    if (B.grad_max() <= T(opt.gradient_tol)) res.message = "gradient tolerance", res.iterations = opt.max_iters;
     while (res.iterations < opt.max_iters) {
         if (opt.max_ops > 0 && res.iterations > 0 && ops_est >= opt.max_ops) {
             res.message = "max ops";
@@ -753,8 +807,12 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
         }
         res.iterations++;
         ops_est += ops_per_iter;
-        T model = T(0.0);
-        const bool ok = B.solve(radius, &model);
+        T model = T(0.0), gmax = T(0.0), sn = T(0.0), xn = T(0.0);
+        const bool ok = B.solve_streaming(radius, P, &model, &gmax, &sn, &xn);
+        if (gmax <= T(opt.gradient_tol)) {
+            res.message = "gradient tolerance";
+            break;
+        }
         if (!ok || !(model > T(0.0)) || !is_finite(model)) {
             res.invalid++;
             if (++invalid_run >= opt.max_invalid) {
@@ -770,8 +828,6 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
             res.message = "model stop";
             break;
         }
-        T sn, xn;
-        B.apply(&sn, &xn);
         if (sn <= T(opt.parameter_tol) * (xn + T(opt.parameter_tol))) {
             res.message = "parameter tolerance";
             break;
@@ -794,11 +850,6 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
             if (radius > T(kMaxRadius)) radius = T(kMaxRadius);
             decrease = T(2.0);
             res.successful++;
-            B.linearize();
-            if (B.grad_max() <= T(opt.gradient_tol)) {
-                res.message = "gradient tolerance";
-                break;
-            }
         } else {
             radius = radius / decrease, decrease = decrease * T(2.0);
             if (radius < T(kMinRadius)) {
@@ -823,12 +874,6 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
         if (pd == 3)
             for (int i = 0; i < 3; i++) P.pts[p].X[i] = to_d(B.cur.X[3 * p + i]) + B.o[i];
         else P.pts[p].rho = to_d(B.cur.X[p]);
-        if (B.solved_once) {
-            double tr = 0.0;
-            const T *Hi = B.Hinv + (size_t)p * pd * pd;
-            for (int a = 0; a < pd; a++) tr += to_d(Hi[a * pd + a]);
-            P.pts[p].sigma = tr > 0.0 ? std::sqrt(tr) : 0.0;
-        }
     }
     A.release(mark);
     return res;
@@ -1068,9 +1113,10 @@ KResult pose_solve(KPoseProblem &P, const KOptions &opt)
 namespace {
 template <class T>
 struct Hook {
-    std::vector<T> R, t, vb, X, ou, ov, os, pb;
-    std::vector<int> ocam, opt, phost;
-    std::vector<unsigned char> oact;
+    std::vector<T> R, t, vb, X, ou, ov, pb;
+    std::vector<uint16_t> ocam;
+    std::vector<uint8_t> oact_oct;
+    std::vector<int> phost;
     Ba<T> B;
     explicit Hook(const KProblem &P) : B(P)
     {
@@ -1091,11 +1137,19 @@ struct Hook {
             for (int k = 0; k < 3; k++) pb[3 * p + k] = T(P.pts[p].b[k]);
             phost[p] = P.pts[p].host;
         }
-        ou.resize(no + 1), ov.resize(no + 1), os.resize(no + 1), ocam.resize(no + 1), opt.resize(no + 1), oact.resize(no + 1);
-        for (int j = 0; j < no; j++)
-            ou[j] = T(P.obs[j].u), ov[j] = T(P.obs[j].v), os[j] = T(P.obs[j].inv_s), ocam[j] = P.obs[j].cam, opt[j] = P.obs[j].pt, oact[j] = 1;
+        ou.resize(no + 1), ov.resize(no + 1), ocam.resize(no + 1), oact_oct.resize(no + 1);
+        double lut_d[64];
+        B.n_os_lut = 0;
+        for (int j = 0; j < no; j++) {
+            ou[j] = T(P.obs[j].u), ov[j] = T(P.obs[j].v), ocam[j] = (uint16_t)P.obs[j].cam;
+            int oi = -1;
+            for (int k = 0; k < B.n_os_lut; k++)
+                if (std::abs(lut_d[k] - P.obs[j].inv_s) <= 1e-12) { oi = k; break; }
+            if (oi < 0 && B.n_os_lut < 64) { oi = B.n_os_lut++; lut_d[oi] = P.obs[j].inv_s; B.os_lut[oi] = T(P.obs[j].inv_s); }
+            oact_oct[j] = (uint8_t)(0x80u | (uint8_t)(oi >= 0 ? oi : 0));
+        }
         B.cur.R = R.data(), B.cur.t = t.data(), B.cur.vb = vb.data(), B.cur.X = X.data();
-        B.ou = ou.data(), B.ov = ov.data(), B.os = os.data(), B.ocam = ocam.data(), B.opt = opt.data(), B.oact = oact.data();
+        B.ou = ou.data(), B.ov = ov.data(), B.ocam = ocam.data(), B.oact_oct = oact_oct.data();
         B.phost = phost.data(), B.pb = pb.data();
     }
 };
@@ -1106,7 +1160,7 @@ bool ba_eval_vis(const KProblem &P, int obs, double *r, double *Jt, double *Jh, 
 {
     Hook<T> h(P);
     T r_[2], Jt_[12], Jh_[12], Jp_[6];
-    if (!h.B.vis(h.B.cur, obs, r_, Jt_, Jh_, Jp_)) return false;
+    if (!h.B.vis(h.B.cur, P.obs[obs].pt, obs, r_, Jt_, Jh_, Jp_)) return false;
     for (int k = 0; k < 2; k++) r[k] = to_d(r_[k]);
     for (int k = 0; k < 12; k++) Jt[k] = to_d(Jt_[k]);
     if (P.point_dim == 1)
