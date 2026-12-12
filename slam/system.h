@@ -183,6 +183,7 @@ struct SystemParams {
     bool loop_fuse = false;
     std::string map_save;
     std::string map_load;
+    std::string pose_kernel = "ceres";  // M7 track.pose_kernel
     // M5: ground-robot wheel odometry weak coupling (default off)
     bool wheel_enable = false;
     double wheel_sigma_v = 0.05;
@@ -223,6 +224,7 @@ public:
     bool track(double t, const cv::Mat &img, const std::vector<ImuSample> &imu, const std::vector<OdomSample> &odom, SE3 *T_wb);
     void set_wheel_extrinsics(const double T_base_imu[16]);
     void finish();  // final keyframe trajectory into kf_traj.txt
+    void kernel_report();  // M7: own-kernel counters of the frame into timing.csv, then reset
 
     static std::vector<std::string> timing_columns();
 

@@ -232,14 +232,31 @@
 
 ## M7. 자체 커널 치환 & DSP 프로파일링
 
-- [ ] Local BA / pose-only를 `float32` + arena + `1×1` Schur로 치환, Ceres `double` 해와 대조
-- [ ] phase별 연산 수·arena 피크 리포트 (`vio_test` `opcount` 재사용)
-- [ ] 활성 서브맵 상한 튜닝, 병목 커널 목록
-- [ ] BA 커널 후보 (`vio_test` E2/E3/E6, considerations 2.3-4): 연산 예산 조기 종료(`max_ops`)·예측 감소 종료(`model_stop`, E2 연산 −36~52%), Powell dogleg, 거부 step 선형화 재사용, warm start, BA 투입 점 공간 균등 상한 + 점당 관측 상한, 후반 redescending polish·MAD 적응 Huber, phase 간 arena 시분할
-- [ ] 광도 보정 KLT 커널 (M2 `klt.gain` 결과에 따라): 패치별 affine 밝기(대비·오프셋)를 변위와 함께 푸는 LK(Jin·Favaro·Soatto 2001), 또는 프레임 전역 이득을 모든 특징의 변위와 함께 푸는 gain-adaptive KLT(Zach·Gallup·Frahm 2008), 또는 Basalt식 평균 정규화 패치 잔차. OpenCV LK에는 광도 항이 없어 자체 커널이 필요하므로 M7에서 다룬다. 그 전까지는 이미지 단위 이득 보정과, 추적점 주변 패치 밝기 비로 구한 이득을 OpenCV LK 앞에 적용하는 방식으로 대신한다
-- [ ] Schur 점 불확실도 `σ = sqrt(tr(Hpp⁻¹))`를 점 성숙·culling에 사용 (considerations 1-5, 추가 비용 없음)
+### M7 세부 계획 (2026-12-12 수립)
+
+1. **M7-1. 핵심 커널 기반 마무리 및 단위 테스트·바이트 동일성 검증** ✅ (2026-12-12, `run_seq_g58`)
+   - [x] `slam/kernel/` (`arena.h`, `real.h`, `opcount.h`, `small.h`, `ba_kernel.{h,cpp}`) + `optimizer.{h,cpp}` (`ba.kernel`, `track.pose_kernel`: `ceres|f64|f32|f32c`) 정리 및 `test_m7` 포함 `ctest` 7/7 통과
+   - [x] `ba_kernel.cpp` 셋업 경로 소규모 `std::vector`도 Arena로 이전해 hot path 동적 할당 0 달성
+   - [x] 기본값(`ceres`)에서 `m6_clean` 기준선(`V1_01_easy`) 대비 바이트 동일성 확인 및 스냅샷(`run_seq_g58`) 고정
+2. **M7-2. `1/d` (1×1 Schur) 재판정 및 `f64`/`f32` 커널 정확도·안정성 대조**
+   - [ ] 대표 시퀀스 A/B: `ceres(xyz)` vs `ceres(invdepth)` vs `f64(xyz/invdepth)` vs `f32(xyz/invdepth)` + `track.pose_kernel=f32`
+   - [ ] 판정 세트(EuRoC 11 + 로봇 16 + 섭동 100회): Ceres 기준선 대비 침묵 붕괴 0, 리셋 동등 이하, ATE/RPE `±3%` 이내 동등성 검증
+3. **M7-3. DSP 프로파일링 (연산 수 · Arena 피크 · 단독 idle 비용)**
+   - [ ] `f32c` phase별 연산 수(`ops_pose`, `ops_ba_*`) · `ba_arena_kb` 피크 · 단독 idle `ba_ms`/`track_ms` 계측
+   - [ ] `tools/m7_profile.py` 작성 및 DSP SRAM(256~512 KB) / 사이클 예산 대비 여유율·병목 커널 목록 산출
+4. **M7-4. BA 커널 최적화 및 활성 서브맵 상한 튜닝 (기본 off 옵션 A/B)**
+   - [ ] `ba.model_stop` (예측 감소 조기 종료), `ba.max_ops` (연산 예산 조기 종료), envelope LDL^T(`ldlt_factor_env`)
+   - [ ] 활성 서브맵 상한(`MAX_LOCAL_KF`, `MAX_FIXED_KF`, `MAX_ACTIVE_PTS`) · 공간 균등 점 상한 · Schur 불확실도(`σ = sqrt(Hpp⁻¹)`) culling 검증
+5. **M7-5. 최종 회귀 검증 · 설정 반영 · 보고서(`reports/M7.md`)**
+   - [ ] `config/m7_euroc.cfg`, `config/m7_robot.cfg`, `config/m7_robot_wheel.cfg` 최종 판정(EuRoC 11 + 로봇 16 + 섭동 100회 + M6 암전/kidnap)
+   - [ ] `reports/M7.md`, `results/M7/`, `docs/handoff.md`, `docs/TODO.md` 갱신 및 커밋·푸시
+
+### M7 후속 / 확장 백로그 (핵심 커널 치환 이후)
+
+- [ ] BA 추가 후보 (`vio_test` E2/E3/E6, considerations 2.3-4): Powell dogleg, warm start, 후반 redescending polish·MAD 적응 Huber, phase 간 arena 시분할
+- [ ] 광도 보정 KLT 커널 (M2 `klt.gain` 결과에 따라): 패치별 affine 밝기(대비·오프셋)를 변위와 함께 푸는 LK(Jin·Favaro·Soatto 2001), 또는 프레임 전역 이득을 모든 특징의 변위와 함께 푸는 gain-adaptive KLT(Zach·Gallup·Frahm 2008), 또는 Basalt식 평균 정규화 패치 잔차
 - [ ] 착탈식 Sparse Stereo 옵션 검증
-- [ ] 추적·매핑 경로 분리 (considerations `55a37c5` 2.1): 추적은 KLT + IMU pose-only로 매 프레임 지연을 8~10 ms로 고정한다. BRIEF·fuse·삼각측량·Local BA는 KF 백엔드로 비동기 처리한다. BA가 끝날 때까지 현재 포즈는 기준 KF 상대 포즈로 들고 있다가 보정된 KF 위로 재정렬한다. M7에서 DSP 지연 예산이 정해진 뒤 판단한다. 조건: 평가용 동기(결정적) 모드를 유지해 바이트 동일 비교와 섭동 판정을 계속 쓸 수 있어야 한다. M0~M5는 단일 스레드 동기 구조로 둔다
+- [ ] 추적·매핑 경로 분리 (considerations `55a37c5` 2.1): KLT + IMU pose-only 매 프레임 8~10 ms 고정, KF 백엔드 비동기 처리(평가용 동기·결정적 모드 유지)
 
 ## ablation 백로그 (마일스톤 밖)
 

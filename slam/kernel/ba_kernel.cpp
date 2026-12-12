@@ -1,0 +1,1113 @@
+// M7 own Local BA / pose-only kernels. See ba_kernel.h for the model and the solver schedule.
+#include "kernel/ba_kernel.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <utility>
+
+#include "kernel/arena.h"
+#include "kernel/small.h"
+
+namespace ls {
+namespace kern {
+
+KStats &kstats()
+{
+    static KStats s;
+    return s;
+}
+
+namespace {
+
+constexpr double kMinDiag = 1e-6, kMaxDiag = 1e32, kMinRelDecrease = 1e-3, kMaxRadius = 1e16, kMinRadius = 1e-32;
+
+template <class T>
+inline T clampd(T x)
+{
+    if (x < T(kMinDiag)) return T(kMinDiag);
+    if (x > T(kMaxDiag)) return T(kMaxDiag);
+    return x;
+}
+
+// J (m x da, row stride sa) ^T  J (m x db, row stride sb) added into H at (ca, cb), N columns
+template <class T>
+inline void add_jtj(T *H, int N, int m, int ca, int da, const T *Ja, int sa, int cb, int db, const T *Jb, int sb)
+{
+    for (int i = 0; i < da; i++)
+        for (int k = 0; k < db; k++) {
+            T s = T(0.0);
+            for (int r = 0; r < m; r++) s += Ja[r * sa + i] * Jb[r * sb + k];
+            H[(ca + i) * N + cb + k] += s;
+        }
+}
+
+// generic residual with up to 4 parameter blocks (col < 0: constant) into (H, g)
+template <class T>
+inline void acc_res(T *H, T *g, int N, int m, const T *r, int nb, const int *col, const int *dim, const T *const *J, const int *stride)
+{
+    for (int a = 0; a < nb; a++) {
+        if (col[a] < 0) continue;
+        for (int i = 0; i < dim[a]; i++) {
+            T s = T(0.0);
+            for (int k = 0; k < m; k++) s += J[a][k * stride[a] + i] * r[k];
+            g[col[a] + i] += s;
+        }
+        for (int b = a; b < nb; b++) {
+            if (col[b] < 0) continue;
+            if (col[a] <= col[b]) add_jtj(H, N, m, col[a], dim[a], J[a], stride[a], col[b], dim[b], J[b], stride[b]);
+            else add_jtj(H, N, m, col[b], dim[b], J[b], stride[b], col[a], dim[a], J[a], stride[a]);
+        }
+    }
+}
+
+template <class T>
+struct St {
+    T *R, *t, *vb, *X;  // X: pd per point (xyz or rho)
+};
+
+template <class T>
+struct Ba {
+    const KProblem &P;
+    int nc, nv, np, no, pd, N = 0;
+    T fx, fy, cx, cy, delta, rho_min;
+    double o[3] = {0, 0, 0};  // local origin (world)
+    // obs SoA
+    int *ocam, *opt;
+    T *ou, *ov, *os;
+    unsigned char *oact;
+    int *pbeg, *phost;
+    T *pb;  // host bearings
+    int *pose_col, *vb_col;
+    St<T> cur, cand;
+    // linearization
+    T *Hcc, *gc, *Dc, *Hpp, *gp, *Dp, *Wh, *Wt;
+    // solve
+    T *S, *rhs, *sc, *ftmp, *fd, *finv, *Hinv, *dc, *dp;
+    int *lcol;
+    T **lw;
+    int max_pobs = 0;
+
+    explicit Ba(const KProblem &p) : P(p) {}
+
+    // ---- visual residual -------------------------------------------------------------
+    // r[2]; Jt (2x6, target pose), Jh (2x6, host pose, invdepth), Jp (2 x pd). false: behind.
+    bool vis(const St<T> &s, int j, T *r, T *Jt, T *Jh, T *Jp) const
+    {
+        const int c = ocam[j], p = opt[j];
+        const T *R = s.R + 9 * c, *t = s.t + 3 * c;
+        T Xw[3], Xc[3], A[9] = {};  // A = R Rh^T (invdepth)
+        T bq[3] = {};
+        if (pd == 3) {
+            for (int k = 0; k < 3; k++) Xw[k] = s.X[3 * p + k];
+        } else {
+            const int h = phost[p];
+            const T *Rh = s.R + 9 * h, *th = s.t + 3 * h;
+            const T rho = s.X[p];
+            const T irho = T(1.0) / rho;
+            T d[3];
+            for (int k = 0; k < 3; k++) bq[k] = pb[3 * p + k], d[k] = bq[k] * irho - th[k];
+            mtv(Rh, d, Xw);
+            if (Jh || Jp) mmt(R, Rh, A);
+        }
+        mv(R, Xw, Xc);
+        for (int k = 0; k < 3; k++) Xc[k] = Xc[k] + t[k];
+        if (!(Xc[2] > T(1e-9))) return false;
+        const T iz = T(1.0) / Xc[2];
+        const T sc_ = os[j];
+        r[0] = (fx * Xc[0] * iz + cx - ou[j]) * sc_;
+        r[1] = (fy * Xc[1] * iz + cy - ov[j]) * sc_;
+        if (!Jt) return true;
+        T P2[6];  // d r / d Xc
+        P2[0] = fx * iz * sc_, P2[1] = T(0.0), P2[2] = -fx * Xc[0] * iz * iz * sc_;
+        P2[3] = T(0.0), P2[4] = fy * iz * sc_, P2[5] = -fy * Xc[1] * iz * iz * sc_;
+        T PR[6];  // P2 R
+        for (int i = 0; i < 2; i++)
+            for (int k = 0; k < 3; k++) PR[3 * i + k] = P2[3 * i] * R[k] + P2[3 * i + 1] * R[3 + k] + P2[3 * i + 2] * R[6 + k];
+        T Sx[9];
+        skew(Xw, Sx);
+        for (int i = 0; i < 2; i++) {
+            for (int k = 0; k < 3; k++) {
+                Jt[6 * i + k] = P2[3 * i + k];
+                Jt[6 * i + 3 + k] = -(PR[3 * i] * Sx[k] + PR[3 * i + 1] * Sx[3 + k] + PR[3 * i + 2] * Sx[6 + k]);
+            }
+        }
+        if (pd == 3) {
+            for (int i = 0; i < 6; i++) Jp[i] = PR[i];
+        } else {
+            T PA[6];  // P2 R Rh^T
+            for (int i = 0; i < 2; i++)
+                for (int k = 0; k < 3; k++) PA[3 * i + k] = P2[3 * i] * A[k] + P2[3 * i + 1] * A[3 + k] + P2[3 * i + 2] * A[6 + k];
+            for (int i = 0; i < 2; i++)
+                for (int k = 0; k < 3; k++) Jh[6 * i + k] = -PA[3 * i + k], Jh[6 * i + 3 + k] = -Jt[6 * i + 3 + k];
+            const T rho = s.X[p];
+            const T m = -T(1.0) / (rho * rho);
+            for (int i = 0; i < 2; i++) Jp[i] = (PA[3 * i] * bq[0] + PA[3 * i + 1] * bq[1] + PA[3 * i + 2] * bq[2]) * m;
+        }
+        return true;
+    }
+
+    // ---- IMU residual (slam/imu.cpp imu_residual + ba_costs.h ImuCost chain rule) -----------
+    // r[15]; J: four blocks 15x6, 15x9, 15x6, 15x9 (row-major), may be null
+    void imu(const St<T> &s, const KImu &f, T *r, T *Jpi, T *Jvi, T *Jpj, T *Jvj) const
+    {
+        T Rwb[2][9], p[2][3], v[2][3], ba[2][3], bg[2][3], Rc[2][9];
+        T Rcb[9], tcb[3], G[3];
+        for (int k = 0; k < 9; k++) Rcb[k] = T(P.R_cb[k]);
+        for (int k = 0; k < 3; k++) tcb[k] = T(P.t_cb[k]), G[k] = T(P.G[k]);
+        const int cs[2] = {f.ci, f.cj}, vs[2] = {f.vi, f.vj};
+        for (int q = 0; q < 2; q++) {
+            const T *R = s.R + 9 * cs[q], *t = s.t + 3 * cs[q];
+            for (int k = 0; k < 9; k++) Rc[q][k] = R[k];
+            T w[3];
+            for (int k = 0; k < 3; k++) w[k] = tcb[k] - t[k];
+            mtm(R, Rcb, Rwb[q]);
+            mtv(R, w, p[q]);
+            const T *x = s.vb + 9 * vs[q];
+            for (int k = 0; k < 3; k++) v[q][k] = x[k], ba[q][k] = x[3 + k], bg[q][k] = x[6 + k];
+        }
+        const T dt = T(f.dt);
+        T dba[3], dbg[3];
+        for (int k = 0; k < 3; k++) dba[k] = ba[0][k] - T(f.ba[k]), dbg[k] = bg[0][k] - T(f.bg[k]);
+        T JRbg[9], Jvba[9], Jvbg[9], Jpba[9], Jpbg[9], dR[9];
+        for (int k = 0; k < 9; k++)
+            JRbg[k] = T(f.JRbg[k]), Jvba[k] = T(f.Jvba[k]), Jvbg[k] = T(f.Jvbg[k]), Jpba[k] = T(f.Jpba[k]), Jpbg[k] = T(f.Jpbg[k]), dR[k] = T(f.dR[k]);
+        T phi[3], Ephi[9], dRc[9], t1[3], t2[3];
+        mv(JRbg, dbg, phi);
+        so3_exp(phi, Ephi);
+        mm(dR, Ephi, dRc);
+        T dvc[3], dpc[3];
+        mv(Jvba, dba, t1), mv(Jvbg, dbg, t2);
+        for (int k = 0; k < 3; k++) dvc[k] = T(f.dv[k]) + t1[k] + t2[k];
+        mv(Jpba, dba, t1), mv(Jpbg, dbg, t2);
+        for (int k = 0; k < 3; k++) dpc[k] = T(f.dp[k]) + t1[k] + t2[k];
+        T RiRj[9], M[9], th[3];
+        mtm(Rwb[0], Rwb[1], RiRj);
+        mtm(dRc, RiRj, M);
+        so3_log(M, th);
+        T a[3], b[3], Ria_v[3], Ria_p[3];
+        const T hdt2 = T(0.5) * dt * dt;
+        for (int k = 0; k < 3; k++) a[k] = v[1][k] - v[0][k] + G[k] * dt, b[k] = p[1][k] - p[0][k] - v[0][k] * dt + G[k] * hdt2;
+        mtv(Rwb[0], a, Ria_v);
+        mtv(Rwb[0], b, Ria_p);
+        T e[15];
+        for (int k = 0; k < 3; k++) {
+            e[k] = th[k], e[3 + k] = Ria_v[k] - dvc[k], e[6 + k] = Ria_p[k] - dpc[k];
+            e[9 + k] = ba[1][k] - ba[0][k], e[12 + k] = bg[1][k] - bg[0][k];
+        }
+        const T wa = T(f.wa), wg = T(f.wg);
+        for (int i = 0; i < 9; i++) {
+            T s_ = T(0.0);
+            for (int k = 0; k < 9; k++) s_ += T(f.Linv[9 * i + k]) * e[k];
+            r[i] = s_;
+        }
+        for (int k = 0; k < 3; k++) r[9 + k] = wa * e[9 + k], r[12 + k] = wg * e[12 + k];
+        if (!Jpi) return;
+        // body Jacobian Jb (15 x 30): columns [phi_i, p_i, v_i, ba_i, bg_i, phi_j, p_j, v_j, ba_j, bg_j]
+        T Jb[15 * 30];
+        for (int k = 0; k < 15 * 30; k++) Jb[k] = T(0.0);
+        auto put = [&](int r0, int c0, const T *B) {
+            for (int i = 0; i < 3; i++)
+                for (int k = 0; k < 3; k++) Jb[(r0 + i) * 30 + c0 + k] = B[3 * i + k];
+        };
+        T Jri[9], B[9], C[9], Rit[9];
+        so3_jr_inv(th, Jri);
+        for (int i = 0; i < 3; i++)
+            for (int k = 0; k < 3; k++) Rit[3 * i + k] = Rwb[0][3 * k + i];
+        mtm(Rwb[1], Rwb[0], C);  // Rj^T Ri
+        mm(Jri, C, B);
+        for (int k = 0; k < 9; k++) B[k] = -B[k];
+        put(0, 0, B);
+        put(0, 15, Jri);
+        {
+            T Eth[9], Jrphi[9], D1[9], D2[9];
+            so3_exp(th, Eth);
+            so3_jr(phi, Jrphi);
+            // -Jri Exp(th)^T Jr(phi) J_R_bg
+            T EthT[9];
+            for (int i = 0; i < 3; i++)
+                for (int k = 0; k < 3; k++) EthT[3 * i + k] = Eth[3 * k + i];
+            mm(Jri, EthT, D1);
+            mm(D1, Jrphi, D2);
+            mm(D2, JRbg, D1);
+            for (int k = 0; k < 9; k++) D1[k] = -D1[k];
+            put(0, 12, D1);
+        }
+        T Sk[9], nRit[9], nRitdt[9], nJ[9];
+        skew(Ria_v, Sk);
+        put(3, 0, Sk);
+        for (int k = 0; k < 9; k++) nRit[k] = -Rit[k], nRitdt[k] = -Rit[k] * dt;
+        put(3, 6, nRit);
+        put(3, 21, Rit);
+        for (int k = 0; k < 9; k++) nJ[k] = -Jvba[k];
+        put(3, 9, nJ);
+        for (int k = 0; k < 9; k++) nJ[k] = -Jvbg[k];
+        put(3, 12, nJ);
+        skew(Ria_p, Sk);
+        put(6, 0, Sk);
+        put(6, 3, nRit);
+        put(6, 18, Rit);
+        put(6, 6, nRitdt);
+        for (int k = 0; k < 9; k++) nJ[k] = -Jpba[k];
+        put(6, 9, nJ);
+        for (int k = 0; k < 9; k++) nJ[k] = -Jpbg[k];
+        put(6, 12, nJ);
+        for (int k = 0; k < 3; k++) {
+            Jb[(9 + k) * 30 + 9 + k] = -T(1.0), Jb[(9 + k) * 30 + 24 + k] = T(1.0);
+            Jb[(12 + k) * 30 + 12 + k] = -T(1.0), Jb[(12 + k) * 30 + 27 + k] = T(1.0);
+        }
+        // whitening
+        T Jw[15 * 30];
+        for (int i = 0; i < 9; i++)
+            for (int c = 0; c < 30; c++) {
+                T s_ = T(0.0);
+                for (int k = 0; k < 9; k++) s_ += T(f.Linv[9 * i + k]) * Jb[k * 30 + c];
+                Jw[i * 30 + c] = s_;
+            }
+        for (int i = 9; i < 12; i++)
+            for (int c = 0; c < 30; c++) Jw[i * 30 + c] = wa * Jb[i * 30 + c];
+        for (int i = 12; i < 15; i++)
+            for (int c = 0; c < 30; c++) Jw[i * 30 + c] = wg * Jb[i * 30 + c];
+        // chain to the camera tangent (dt, dtheta)
+        T *Jp_[2] = {Jpi, Jpj}, *Jv_[2] = {Jvi, Jvj};
+        for (int q = 0; q < 2; q++) {
+            const int c0 = 15 * q;
+            T X1[9], X2[9];  // -R_cw^T ; -R_cb^T R_cw
+            for (int i = 0; i < 3; i++)
+                for (int k = 0; k < 3; k++) X1[3 * i + k] = -Rc[q][3 * k + i];
+            mtm(Rcb, Rc[q], X2);
+            for (int k = 0; k < 9; k++) X2[k] = -X2[k];
+            T Sp[9];
+            skew(p[q], Sp);
+            for (int i = 0; i < 15; i++) {
+                const T *jphi = Jw + i * 30 + c0, *jp = jphi + 3;
+                for (int k = 0; k < 3; k++) {
+                    Jp_[q][6 * i + k] = jp[0] * X1[k] + jp[1] * X1[3 + k] + jp[2] * X1[6 + k];
+                    Jp_[q][6 * i + 3 + k] = jphi[0] * X2[k] + jphi[1] * X2[3 + k] + jphi[2] * X2[6 + k] + jp[0] * Sp[k] + jp[1] * Sp[3 + k] + jp[2] * Sp[6 + k];
+                }
+                for (int k = 0; k < 9; k++) Jv_[q][9 * i + k] = Jw[i * 30 + c0 + 6 + k];
+            }
+        }
+    }
+
+    // ---- wheel residual (ba_costs.h WheelVelCost) --------------------------------------------
+    void wheel(const St<T> &s, const KWheel &f, T *r, T *Jp, T *Jv) const
+    {
+        const T *R = s.R + 9 * f.cam, *v = s.vb + 9 * f.vb;
+        T Rbic[9], Rbw[9], vb_[3];
+        for (int k = 0; k < 9; k++) Rbic[k] = T(f.Rbic[k]);
+        mm(Rbic, R, Rbw);
+        mv(Rbw, v, vb_);
+        const T w[3] = {T(f.w[0]), T(f.w[1]), T(f.w[2])};
+        for (int k = 0; k < 3; k++) r[k] = w[k] * (vb_[k] - T(f.vpred[k]));
+        if (!Jp) return;
+        T Sv[9], M[9];
+        skew(v, Sv);
+        mm(Rbw, Sv, M);
+        for (int i = 0; i < 3; i++) {
+            for (int k = 0; k < 3; k++) Jp[6 * i + k] = T(0.0), Jp[6 * i + 3 + k] = -w[i] * M[3 * i + k];
+            for (int k = 0; k < 9; k++) Jv[9 * i + k] = k < 3 ? w[i] * Rbw[3 * i + k] : T(0.0);
+        }
+    }
+
+    // ---- cost ------------------------------------------------------------------------
+    // false if a visual residual is not evaluable (point behind a camera)
+    bool cost(const St<T> &s, T *out) const
+    {
+        PhaseScope ph(PH_BA_EVAL);
+        T total = T(0.0);
+        for (int p = 0; p < np; p++) {
+            T part = T(0.0);
+            for (int j = pbeg[p]; j < pbeg[p + 1]; j++) {
+                if (!oact[j]) continue;
+                T r[2];
+                if (!vis(s, j, r, nullptr, nullptr, nullptr)) return false;
+                part += huber_rho(r[0] * r[0] + r[1] * r[1], delta);
+            }
+            total += part;
+        }
+        PhaseScope ph2(PH_BA_IMU);
+        for (const KImu &f : P.imus) {
+            T r[15];
+            imu(s, f, r, nullptr, nullptr, nullptr, nullptr);
+            T q = T(0.0);
+            for (int k = 0; k < 15; k++) q += r[k] * r[k];
+            total += q;
+        }
+        for (const KZupt &z : P.zupts) {
+            const T *v = s.vb + 9 * z.vb;
+            const T w = T(z.w);
+            const T q = w * w * (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            total += huber_rho(q, T(z.huber));
+        }
+        for (const KWheel &f : P.wheels) {
+            T r[3];
+            wheel(s, f, r, nullptr, nullptr);
+            total += huber_rho(r[0] * r[0] + r[1] * r[1] + r[2] * r[2], T(f.huber));
+        }
+        *out = T(0.5) * total;
+        return is_finite(*out);
+    }
+
+    // ---- linearization at cur ----------------------------------------------------------
+    void linearize()
+    {
+        {
+            PhaseScope ph(PH_BA_LINEARIZE);
+            for (int i = 0; i < N * N; i++) Hcc[i] = T(0.0);
+            for (int i = 0; i < N; i++) gc[i] = T(0.0);
+            for (int i = 0; i < np * pd * pd; i++) Hpp[i] = T(0.0);
+            for (int i = 0; i < np * pd; i++) gp[i] = T(0.0);
+            for (int i = 0; i < np * 6 * pd; i++) Wh[i] = T(0.0);
+            for (int p = 0; p < np; p++) {
+                const int hc = pd == 1 ? pose_col[phost[p]] : -1;
+                for (int j = pbeg[p]; j < pbeg[p + 1]; j++) {
+                    T *Wt_ = Wt + (size_t)j * 6 * pd;
+                    for (int k = 0; k < 6 * pd; k++) Wt_[k] = T(0.0);
+                    if (!oact[j]) continue;
+                    T r[2], Jt[12], Jh[12], Jp[6];
+                    if (!vis(cur, j, r, Jt, Jh, Jp)) continue;  // cannot happen at an evaluated point
+                    const T w = huber_sqrt_w(r[0] * r[0] + r[1] * r[1], delta);
+                    if (w < T(1.0)) {
+                        r[0] = r[0] * w, r[1] = r[1] * w;
+                        for (int k = 0; k < 12; k++) Jt[k] = Jt[k] * w, Jh[k] = Jh[k] * w;
+                        for (int k = 0; k < 2 * pd; k++) Jp[k] = Jp[k] * w;
+                    }
+                    const int tc = pose_col[ocam[j]];
+                    // pose-pose
+                    {
+                        PhaseScope ph2(PH_BA_SCHUR);
+                        const int cols[2] = {hc, tc}, dims[2] = {6, 6}, strides[2] = {6, 6};
+                        const T *Js[2] = {Jh, Jt};
+                        if (pd == 1) acc_res(Hcc, gc, N, 2, r, 2, cols, dims, Js, strides);
+                        else acc_res(Hcc, gc, N, 2, r, 1, cols + 1, dims, Js + 1, strides);
+                        // point blocks
+                        T *H = Hpp + (size_t)p * pd * pd, *g = gp + (size_t)p * pd;
+                        for (int a = 0; a < pd; a++) {
+                            g[a] += Jp[a] * r[0] + Jp[pd + a] * r[1];
+                            for (int b = 0; b < pd; b++) H[a * pd + b] += Jp[a] * Jp[b] + Jp[pd + a] * Jp[pd + b];
+                        }
+                        if (tc >= 0)
+                            for (int a = 0; a < 6; a++)
+                                for (int b = 0; b < pd; b++) Wt_[a * pd + b] = Jt[a] * Jp[b] + Jt[6 + a] * Jp[pd + b];
+                        if (hc >= 0) {
+                            T *W = Wh + (size_t)p * 6 * pd;
+                            for (int a = 0; a < 6; a++)
+                                for (int b = 0; b < pd; b++) W[a * pd + b] += Jh[a] * Jp[b] + Jh[6 + a] * Jp[pd + b];
+                        }
+                    }
+                }
+            }
+        }
+        {
+            PhaseScope ph(PH_BA_IMU);
+            for (const KImu &f : P.imus) {
+                T r[15], Jpi[90], Jvi[135], Jpj[90], Jvj[135];
+                imu(cur, f, r, Jpi, Jvi, Jpj, Jvj);
+                const int cols[4] = {pose_col[f.ci], vb_col[f.vi], pose_col[f.cj], vb_col[f.vj]};
+                const int dims[4] = {6, 9, 6, 9};
+                const T *Js[4] = {Jpi, Jvi, Jpj, Jvj};
+                acc_res(Hcc, gc, N, 15, r, 4, cols, dims, Js, dims);
+            }
+            for (const KZupt &z : P.zupts) {
+                const T *v = cur.vb + 9 * z.vb;
+                const T w = T(z.w);
+                T r[3] = {w * v[0], w * v[1], w * v[2]};
+                T J[27];
+                for (int k = 0; k < 27; k++) J[k] = T(0.0);
+                for (int k = 0; k < 3; k++) J[9 * k + k] = w;
+                const T sw = huber_sqrt_w(r[0] * r[0] + r[1] * r[1] + r[2] * r[2], T(z.huber));
+                for (int k = 0; k < 3; k++) r[k] = r[k] * sw;
+                for (int k = 0; k < 27; k++) J[k] = J[k] * sw;
+                const int cols[1] = {vb_col[z.vb]}, dims[1] = {9};
+                const T *Js[1] = {J};
+                acc_res(Hcc, gc, N, 3, r, 1, cols, dims, Js, dims);
+            }
+            for (const KWheel &f : P.wheels) {
+                T r[3], Jp[18], Jv[27];
+                wheel(cur, f, r, Jp, Jv);
+                const T sw = huber_sqrt_w(r[0] * r[0] + r[1] * r[1] + r[2] * r[2], T(f.huber));
+                for (int k = 0; k < 3; k++) r[k] = r[k] * sw;
+                for (int k = 0; k < 18; k++) Jp[k] = Jp[k] * sw;
+                for (int k = 0; k < 27; k++) Jv[k] = Jv[k] * sw;
+                const int cols[2] = {pose_col[f.cam], vb_col[f.vb]}, dims[2] = {6, 9};
+                const T *Js[2] = {Jp, Jv};
+                acc_res(Hcc, gc, N, 3, r, 2, cols, dims, Js, dims);
+            }
+        }
+        for (int i = 0; i < N; i++) Dc[i] = clampd(Hcc[i * N + i]);
+        for (int p = 0; p < np; p++)
+            for (int a = 0; a < pd; a++) Dp[p * pd + a] = clampd(Hpp[(size_t)p * pd * pd + a * pd + a]);
+    }
+
+    T grad_max() const
+    {
+        T m = T(0.0);
+        for (int i = 0; i < N; i++) m = vmax(m, vabs(gc[i]));
+        for (int i = 0; i < np * pd; i++) m = vmax(m, vabs(gp[i]));
+        return m;
+    }
+
+    // damped reduced system, solve, back-substitution; false = linear solve failure
+    bool solve(T radius, T *model)
+    {
+        const T mu = T(1.0) / radius;
+        {
+            PhaseScope ph(PH_BA_SCHUR);
+            for (int i = 0; i < N * N; i++) S[i] = Hcc[i];
+            for (int i = 0; i < N; i++) S[i * N + i] += Dc[i] * mu, rhs[i] = -gc[i];
+            for (int p = 0; p < np; p++) {
+                T *Hi = Hinv + (size_t)p * pd * pd;
+                const T *H = Hpp + (size_t)p * pd * pd, *g = gp + (size_t)p * pd;
+                if (pd == 1) {
+                    const T h = H[0] + Dp[p] * mu;
+                    if (!(h > T(0.0))) return false;
+                    Hi[0] = T(1.0) / h;
+                } else {
+                    T Hd[9];
+                    for (int k = 0; k < 9; k++) Hd[k] = H[k];
+                    for (int a = 0; a < 3; a++) Hd[4 * a] += Dp[3 * p + a] * mu;
+                    if (!inv3_spd(Hd, Hi)) return false;
+                }
+                // free cameras of this point
+                int nl = 0;
+                if (pd == 1 && pose_col[phost[p]] >= 0) lcol[nl] = pose_col[phost[p]], lw[nl++] = Wh + (size_t)p * 6;
+                for (int j = pbeg[p]; j < pbeg[p + 1]; j++)
+                    if (oact[j] && pose_col[ocam[j]] >= 0) lcol[nl] = pose_col[ocam[j]], lw[nl++] = Wt + (size_t)j * 6 * pd;
+                if (nl == 0) continue;
+                for (int a = 0; a < nl; a++) {
+                    // V = W_a Hinv (6 x pd)
+                    T V[18];
+                    const T *Wa = lw[a];
+                    for (int i = 0; i < 6; i++)
+                        for (int k = 0; k < pd; k++) {
+                            T s_ = T(0.0);
+                            for (int q = 0; q < pd; q++) s_ += Wa[i * pd + q] * Hi[q * pd + k];
+                            V[i * pd + k] = s_;
+                        }
+                    for (int i = 0; i < 6; i++) {
+                        T s_ = T(0.0);
+                        for (int k = 0; k < pd; k++) s_ += V[i * pd + k] * g[k];
+                        rhs[lcol[a] + i] += s_;
+                    }
+                    for (int b = 0; b < nl; b++) {
+                        if (lcol[a] > lcol[b]) continue;
+                        const T *Wb = lw[b];
+                        T *Sab = S + (size_t)lcol[a] * N + lcol[b];
+                        for (int i = 0; i < 6; i++)
+                            for (int k = 0; k < 6; k++) {
+                                T s_ = T(0.0);
+                                for (int q = 0; q < pd; q++) s_ += V[i * pd + q] * Wb[k * pd + q];
+                                Sab[i * N + k] -= s_;
+                            }
+                    }
+                }
+            }
+        }
+        {
+            PhaseScope ph(PH_BA_SOLVE);
+            if (N > 0) {
+                // Jacobi scaling
+                for (int i = 0; i < N; i++) {
+                    if (!(S[i * N + i] > T(0.0))) return false;
+                    sc[i] = T(1.0) / vsqrt(S[i * N + i]);
+                }
+                for (int i = 0; i < N; i++)
+                    for (int k = i; k < N; k++) S[i * N + k] = S[i * N + k] * sc[i] * sc[k];
+                if (ldlt_factor(N, S, finv, ftmp, fd) != 0) return false;
+                for (int i = 0; i < N; i++) dc[i] = rhs[i] * sc[i];
+                ldlt_solve(N, S, finv, dc);
+                for (int i = 0; i < N; i++) dc[i] = dc[i] * sc[i];
+            }
+        }
+        {
+            PhaseScope ph(PH_BA_BACKSUB);
+            for (int p = 0; p < np; p++) {
+                T b[3];
+                const T *g = gp + (size_t)p * pd;
+                for (int k = 0; k < pd; k++) b[k] = -g[k];
+                auto sub = [&](int col, const T *W) {
+                    for (int k = 0; k < pd; k++) {
+                        T s_ = T(0.0);
+                        for (int i = 0; i < 6; i++) s_ += W[i * pd + k] * dc[col + i];
+                        b[k] -= s_;
+                    }
+                };
+                if (pd == 1 && pose_col[phost[p]] >= 0) sub(pose_col[phost[p]], Wh + (size_t)p * 6);
+                for (int j = pbeg[p]; j < pbeg[p + 1]; j++)
+                    if (oact[j] && pose_col[ocam[j]] >= 0) sub(pose_col[ocam[j]], Wt + (size_t)j * 6 * pd);
+                const T *Hi = Hinv + (size_t)p * pd * pd;
+                for (int k = 0; k < pd; k++) {
+                    T s_ = T(0.0);
+                    for (int q = 0; q < pd; q++) s_ += Hi[k * pd + q] * b[q];
+                    dp[p * pd + k] = s_;
+                }
+            }
+            // model cost change = -g.d - 0.5 d^T H d, with (H + mu D) d = -g
+            T gd = T(0.0), dd = T(0.0);
+            for (int i = 0; i < N; i++) gd += gc[i] * dc[i], dd += Dc[i] * dc[i] * dc[i];
+            for (int i = 0; i < np * pd; i++) gd += gp[i] * dp[i], dd += Dp[i] * dp[i] * dp[i];
+            *model = -T(0.5) * gd + T(0.5) * mu * dd;
+            for (int i = 0; i < N; i++)
+                if (!is_finite(dc[i])) return false;
+            for (int i = 0; i < np * pd; i++)
+                if (!is_finite(dp[i])) return false;
+        }
+        return true;
+    }
+
+    // cand = cur (+) step; returns the step norm and the state norm
+    void apply(T *step_norm, T *x_norm)
+    {
+        PhaseScope ph(PH_BA_BACKSUB);
+        T sn = T(0.0), xn = T(0.0);
+        for (int c = 0; c < nc; c++) {
+            for (int k = 0; k < 9; k++) cand.R[9 * c + k] = cur.R[9 * c + k];
+            for (int k = 0; k < 3; k++) cand.t[3 * c + k] = cur.t[3 * c + k];
+            xn += T(1.0);
+            for (int k = 0; k < 3; k++) xn += cur.t[3 * c + k] * cur.t[3 * c + k];
+            const int col = pose_col[c];
+            if (col < 0) continue;
+            for (int k = 0; k < 3; k++) cand.t[3 * c + k] = cur.t[3 * c + k] + dc[col + k];
+            rotate_right(cand.R + 9 * c, dc + col + 3);
+            for (int k = 0; k < 6; k++) sn += dc[col + k] * dc[col + k];
+        }
+        for (int v = 0; v < nv; v++) {
+            const int col = vb_col[v];
+            for (int k = 0; k < 9; k++) {
+                const T d = col >= 0 ? dc[col + k] : T(0.0);
+                cand.vb[9 * v + k] = cur.vb[9 * v + k] + d;
+                sn += d * d;
+                xn += cur.vb[9 * v + k] * cur.vb[9 * v + k];
+            }
+        }
+        for (int i = 0; i < np * pd; i++) {
+            T x = cur.X[i] + dp[i];
+            if (pd == 1 && x < rho_min) x = rho_min;
+            const T d = x - cur.X[i];
+            sn += d * d;
+            xn += cur.X[i] * cur.X[i];
+            cand.X[i] = x;
+        }
+        *step_norm = vsqrt(sn);
+        *x_norm = vsqrt(xn);
+    }
+};
+
+template <class T>
+St<T> alloc_state(Arena &a, int nc, int nv, int np, int pd)
+{
+    St<T> s;
+    s.R = a.array<T>(9 * nc), s.t = a.array<T>(3 * nc), s.vb = a.array<T>(9 * nv), s.X = a.array<T>((size_t)pd * np);
+    return s;
+}
+
+}  // namespace
+
+template <class T>
+KResult ba_solve(KProblem &P, const KOptions &opt)
+{
+    KResult res;
+    Ba<T> B(P);
+    B.nc = (int)P.cams.size(), B.nv = (int)P.vbs.size(), B.np = (int)P.pts.size(), B.no = (int)P.obs.size(), B.pd = P.point_dim;
+    const int nc = B.nc, nv = B.nv, np = B.np, no = B.no, pd = B.pd;
+    // reduced system layout: free poses (6), then free velocity / bias blocks (9)
+    int N = 0;
+    for (int c = 0; c < nc; c++)
+        if (P.cams[c].pose_free) N += 6;
+    for (int v = 0; v < nv; v++)
+        if (P.vbs[v].free) N += 9;
+    B.N = N;
+    res.n_dim = N;
+    const int max_pobs = std::min(no, nc);
+    // arena layout (sizes known up front: the dry run uses the same sequence)
+    auto layout = [&](Arena &a) {
+        B.cur = alloc_state<T>(a, nc, nv, np, pd);
+        B.cand = alloc_state<T>(a, nc, nv, np, pd);
+        B.ocam = a.array<int>(no), B.opt = a.array<int>(no);
+        B.ou = a.array<T>(no), B.ov = a.array<T>(no), B.os = a.array<T>(no);
+        B.oact = a.array<unsigned char>(no);
+        B.pbeg = a.array<int>(np + 1), B.phost = a.array<int>(np), B.pb = a.array<T>(3 * (size_t)np);
+        B.pose_col = a.array<int>(nc), B.vb_col = a.array<int>(nv);
+        B.Hcc = a.array<T>((size_t)N * N), B.gc = a.array<T>(N), B.Dc = a.array<T>(N);
+        B.Hpp = a.array<T>((size_t)np * pd * pd), B.gp = a.array<T>((size_t)np * pd), B.Dp = a.array<T>((size_t)np * pd);
+        B.Wh = a.array<T>((size_t)np * 6 * pd), B.Wt = a.array<T>((size_t)no * 6 * pd);
+        B.S = a.array<T>((size_t)N * N), B.rhs = a.array<T>(N), B.sc = a.array<T>(N), B.ftmp = a.array<T>(N), B.fd = a.array<T>(N),
+        B.finv = a.array<T>(N), B.dc = a.array<T>(N);
+        B.Hinv = a.array<T>((size_t)np * pd * pd), B.dp = a.array<T>((size_t)np * pd);
+        B.lcol = a.array<int>(max_pobs + 1), B.lw = a.array<T *>(max_pobs + 1);
+    };
+    Arena dry;
+    dry.init(nullptr, std::numeric_limits<size_t>::max() / 2);
+    layout(dry);
+    Arena &A = global_arena(dry.used + 4096);
+    const size_t mark = A.mark();
+    const size_t peak0 = A.peak;
+    A.reset_peak();
+    layout(A);
+    res.arena_bytes = A.peak - mark;
+    if (A.peak > kstats().arena_peak) kstats().arena_peak = A.peak;
+    A.peak = std::max(A.peak, peak0);
+
+    B.fx = T(P.fx), B.fy = T(P.fy), B.cx = T(P.cx), B.cy = T(P.cy), B.delta = T(P.huber), B.rho_min = T(P.rho_min);
+    {
+        int col = 0;
+        for (int c = 0; c < nc; c++) {
+            B.pose_col[c] = P.cams[c].pose_free ? col : -1;
+            if (P.cams[c].pose_free) col += 6;
+        }
+        for (int v = 0; v < nv; v++) {
+            B.vb_col[v] = P.vbs[v].free ? col : -1;
+            if (P.vbs[v].free) col += 9;
+        }
+    }
+    // local origin: first free camera centre (else first camera)
+    {
+        int c0 = 0;
+        for (int c = 0; c < nc; c++)
+            if (P.cams[c].pose_free) {
+                c0 = c;
+                break;
+            }
+        if (nc > 0) {
+            const KCam &k = P.cams[c0];
+            for (int i = 0; i < 3; i++) B.o[i] = -(k.R[i] * k.t[0] + k.R[3 + i] * k.t[1] + k.R[6 + i] * k.t[2]);
+        }
+    }
+    for (int c = 0; c < nc; c++) {
+        const KCam &k = P.cams[c];
+        for (int i = 0; i < 9; i++) B.cur.R[9 * c + i] = T(k.R[i]);
+        for (int i = 0; i < 3; i++)  // t' = t + R o
+            B.cur.t[3 * c + i] = T(k.t[i] + k.R[3 * i] * B.o[0] + k.R[3 * i + 1] * B.o[1] + k.R[3 * i + 2] * B.o[2]);
+    }
+    for (int v = 0; v < nv; v++)
+        for (int i = 0; i < 9; i++) B.cur.vb[9 * v + i] = T(P.vbs[v].x[i]);
+    for (int p = 0; p < np; p++) {
+        const KPoint &q = P.pts[p];
+        if (pd == 3) {
+            for (int i = 0; i < 3; i++) B.cur.X[3 * p + i] = T(q.X[i] - B.o[i]);
+            B.phost[p] = -1;
+        } else {
+            B.cur.X[p] = T(q.rho);
+            B.phost[p] = q.host;
+        }
+        for (int i = 0; i < 3; i++) B.pb[3 * p + i] = T(q.b[i]);
+    }
+    for (int p = 0; p <= np; p++) B.pbeg[p] = 0;
+    for (const KObs &o : P.obs) B.pbeg[o.pt + 1]++;
+    for (int p = 0; p < np; p++) B.pbeg[p + 1] += B.pbeg[p];
+    for (int j = 0; j < no; j++) {
+        const KObs &o = P.obs[j];
+        B.ocam[j] = o.cam, B.opt[j] = o.pt, B.ou[j] = T(o.u), B.ov[j] = T(o.v), B.os[j] = T(o.inv_s), B.oact[j] = (unsigned char)(o.active != 0);
+    }
+
+    T cost;
+    if (!B.cost(B.cur, &cost)) {
+        res.message = "initial cost not evaluable";
+        A.release(mark);
+        return res;
+    }
+    res.cost0 = to_d(cost);
+    B.linearize();
+    T radius = T(opt.initial_radius), decrease = T(2.0);
+    int invalid_run = 0;
+    res.usable = true;
+    res.message = "max iterations";
+    if (B.grad_max() <= T(opt.gradient_tol)) res.message = "gradient tolerance", res.iterations = opt.max_iters;
+    while (res.iterations < opt.max_iters) {
+        res.iterations++;
+        T model = T(0.0);
+        const bool ok = B.solve(radius, &model);
+        if (!ok || !(model > T(0.0)) || !is_finite(model)) {
+            res.invalid++;
+            if (++invalid_run >= opt.max_invalid) {
+                res.usable = false;
+                res.message = "too many consecutive invalid steps";
+                break;
+            }
+            radius = radius / decrease, decrease = decrease * T(2.0);
+            continue;
+        }
+        invalid_run = 0;
+        T sn, xn;
+        B.apply(&sn, &xn);
+        if (sn <= T(opt.parameter_tol) * (xn + T(opt.parameter_tol))) {
+            res.message = "parameter tolerance";
+            break;
+        }
+        T new_cost;
+        const bool valid = B.cost(B.cand, &new_cost);
+        if (valid) {
+            const T change = cost - new_cost;
+            if (vabs(change) <= T(opt.function_tol) * cost) {
+                res.message = "function tolerance";
+                break;
+            }
+        }
+        const T quality = valid ? (cost - new_cost) / model : T(-1.0);
+        if (valid && quality > T(kMinRelDecrease)) {
+            std::swap(B.cur, B.cand);
+            cost = new_cost;
+            const T q2 = T(2.0) * quality - T(1.0);
+            radius = radius / vmax(T(1.0 / 3.0), T(1.0) - q2 * q2 * q2);
+            if (radius > T(kMaxRadius)) radius = T(kMaxRadius);
+            decrease = T(2.0);
+            res.successful++;
+            B.linearize();
+            if (B.grad_max() <= T(opt.gradient_tol)) {
+                res.message = "gradient tolerance";
+                break;
+            }
+        } else {
+            radius = radius / decrease, decrease = decrease * T(2.0);
+            if (radius < T(kMinRadius)) {
+                res.message = "radius underflow";
+                break;
+            }
+        }
+    }
+    res.cost1 = to_d(cost);
+    // write back (world frame)
+    for (int c = 0; c < nc; c++) {
+        KCam &k = P.cams[c];
+        if (!k.pose_free) continue;
+        for (int i = 0; i < 9; i++) k.R[i] = to_d(B.cur.R[9 * c + i]);
+        for (int i = 0; i < 3; i++)  // t = t' - R o
+            k.t[i] = to_d(B.cur.t[3 * c + i]) - (k.R[3 * i] * B.o[0] + k.R[3 * i + 1] * B.o[1] + k.R[3 * i + 2] * B.o[2]);
+    }
+    for (int v = 0; v < nv; v++)
+        if (P.vbs[v].free)
+            for (int i = 0; i < 9; i++) P.vbs[v].x[i] = to_d(B.cur.vb[9 * v + i]);
+    for (int p = 0; p < np; p++) {
+        if (pd == 3)
+            for (int i = 0; i < 3; i++) P.pts[p].X[i] = to_d(B.cur.X[3 * p + i]) + B.o[i];
+        else P.pts[p].rho = to_d(B.cur.X[p]);
+    }
+    A.release(mark);
+    return res;
+}
+
+// ---- pose-only ---------------------------------------------------------------------------
+namespace {
+template <class T>
+struct Po {
+    const KPoseProblem &P;
+    int n;
+    T fx, fy, cx, cy, delta;
+    T *X, *u, *v, *s;
+    unsigned char *act;
+    T R[9], t[3], Rc[9], tc[3];
+    T H[36], g[6], D[6], d[6];
+    KPosePrior pr;  // prior with the centre in the local frame
+    bool has_prior = false;
+    explicit Po(const KPoseProblem &p) : P(p) {}
+
+    bool res(const T *R_, const T *t_, int i, T *r, T *J) const
+    {
+        const T *Xw = X + 3 * i;
+        T Xc[3];
+        mv(R_, Xw, Xc);
+        for (int k = 0; k < 3; k++) Xc[k] = Xc[k] + t_[k];
+        if (!(Xc[2] > T(1e-9))) return false;
+        const T iz = T(1.0) / Xc[2];
+        r[0] = (fx * Xc[0] * iz + cx - u[i]) * s[i];
+        r[1] = (fy * Xc[1] * iz + cy - v[i]) * s[i];
+        if (!J) return true;
+        T P2[6] = {fx * iz * s[i], T(0.0), -fx * Xc[0] * iz * iz * s[i], T(0.0), fy * iz * s[i], -fy * Xc[1] * iz * iz * s[i]};
+        T PR[6], Sx[9];
+        for (int a = 0; a < 2; a++)
+            for (int k = 0; k < 3; k++) PR[3 * a + k] = P2[3 * a] * R_[k] + P2[3 * a + 1] * R_[3 + k] + P2[3 * a + 2] * R_[6 + k];
+        skew(Xw, Sx);
+        for (int a = 0; a < 2; a++)
+            for (int k = 0; k < 3; k++) {
+                J[6 * a + k] = P2[3 * a + k];
+                J[6 * a + 3 + k] = -(PR[3 * a] * Sx[k] + PR[3 * a + 1] * Sx[3 + k] + PR[3 * a + 2] * Sx[6 + k]);
+            }
+        return true;
+    }
+    // prior residual r[6], J (6x6)
+    void prior(const T *R_, const T *t_, T *r, T *J) const
+    {
+        const KPosePrior &q = pr;
+        T Rp[9], M[9], er[3], c[3];
+        for (int k = 0; k < 9; k++) Rp[k] = T(q.R[k]);
+        mtm(Rp, R_, M);
+        so3_log(M, er);
+        mtv(R_, t_, c);
+        for (int k = 0; k < 3; k++) c[k] = -c[k];
+        const T wr = T(q.wr), wp = T(q.wp);
+        for (int k = 0; k < 3; k++) r[k] = wr * er[k], r[3 + k] = wp * (c[k] - T(q.c[k]));
+        if (!J) return;
+        T Se[9], Sc[9];
+        skew(er, Se);
+        skew(c, Sc);
+        for (int i = 0; i < 3; i++)
+            for (int k = 0; k < 3; k++) {
+                J[6 * i + k] = T(0.0);
+                J[6 * i + 3 + k] = wr * (T(i == k ? 1.0 : 0.0) + T(0.5) * Se[3 * i + k]);
+                J[6 * (3 + i) + k] = -wp * R_[3 * k + i];
+                J[6 * (3 + i) + 3 + k] = wp * Sc[3 * i + k];
+            }
+    }
+    bool cost(const T *R_, const T *t_, T *out) const
+    {
+        T total = T(0.0);
+        for (int i = 0; i < n; i++) {
+            if (!act[i]) continue;
+            T r[2];
+            if (!res(R_, t_, i, r, nullptr)) return false;
+            total += huber_rho(r[0] * r[0] + r[1] * r[1], delta);
+        }
+        if (has_prior) {
+            T r[6];
+            prior(R_, t_, r, nullptr);
+            for (int k = 0; k < 6; k++) total += r[k] * r[k];
+        }
+        *out = T(0.5) * total;
+        return is_finite(*out);
+    }
+    void linearize()
+    {
+        for (int k = 0; k < 36; k++) H[k] = T(0.0);
+        for (int k = 0; k < 6; k++) g[k] = T(0.0);
+        for (int i = 0; i < n; i++) {
+            if (!act[i]) continue;
+            T r[2], J[12];
+            if (!res(R, t, i, r, J)) continue;
+            const T w = huber_sqrt_w(r[0] * r[0] + r[1] * r[1], delta);
+            if (w < T(1.0)) {
+                r[0] = r[0] * w, r[1] = r[1] * w;
+                for (int k = 0; k < 12; k++) J[k] = J[k] * w;
+            }
+            for (int a = 0; a < 6; a++) {
+                g[a] += J[a] * r[0] + J[6 + a] * r[1];
+                for (int b = a; b < 6; b++) H[6 * a + b] += J[a] * J[b] + J[6 + a] * J[6 + b];
+            }
+        }
+        if (has_prior) {
+            T r[6], J[36];
+            prior(R, t, r, J);
+            for (int a = 0; a < 6; a++) {
+                T s_ = T(0.0);
+                for (int k = 0; k < 6; k++) s_ += J[6 * k + a] * r[k];
+                g[a] += s_;
+                for (int b = a; b < 6; b++) {
+                    T h = T(0.0);
+                    for (int k = 0; k < 6; k++) h += J[6 * k + a] * J[6 * k + b];
+                    H[6 * a + b] += h;
+                }
+            }
+        }
+        for (int a = 0; a < 6; a++) D[a] = clampd(H[7 * a]);
+    }
+};
+}  // namespace
+
+template <class T>
+KResult pose_solve(KPoseProblem &P, const KOptions &opt)
+{
+    PhaseScope ph(PH_POSE_ONLY);
+    KResult res;
+    Po<T> B(P);
+    B.n = (int)P.obs.size();
+    const int n = B.n;
+    Arena &A = global_arena(size_t(n) * 64 + 4096);
+    const size_t mark = A.mark();
+    B.X = A.array<T>(3 * (size_t)n), B.u = A.array<T>(n), B.v = A.array<T>(n), B.s = A.array<T>(n);
+    B.act = A.array<unsigned char>(n);
+    res.arena_bytes = A.used - mark;
+    if (A.peak > kstats().arena_peak) kstats().arena_peak = A.peak;
+    res.n_dim = 6;
+    B.fx = T(P.fx), B.fy = T(P.fy), B.cx = T(P.cx), B.cy = T(P.cy), B.delta = T(P.huber);
+    // local origin at the camera centre: X' = X - c, t' = t + R c = 0
+    double c[3];
+    for (int i = 0; i < 3; i++) c[i] = -(P.R[i] * P.t[0] + P.R[3 + i] * P.t[1] + P.R[6 + i] * P.t[2]);
+    for (int i = 0; i < n; i++) {
+        for (int k = 0; k < 3; k++) B.X[3 * i + k] = T(P.obs[i].X[k] - c[k]);
+        B.u[i] = T(P.obs[i].u), B.v[i] = T(P.obs[i].v), B.s[i] = T(P.obs[i].inv_s), B.act[i] = (unsigned char)(P.obs[i].active != 0);
+    }
+    for (int k = 0; k < 9; k++) B.R[k] = T(P.R[k]);
+    for (int k = 0; k < 3; k++) B.t[k] = T(P.t[k] + P.R[3 * k] * c[0] + P.R[3 * k + 1] * c[1] + P.R[3 * k + 2] * c[2]);
+    B.pr = P.prior;
+    for (int k = 0; k < 3; k++) B.pr.c[k] = P.prior.c[k] - c[k];
+    B.has_prior = P.prior.wr > 0 && P.prior.wp > 0;
+
+    T cost;
+    if (!B.cost(B.R, B.t, &cost)) {
+        res.message = "initial cost not evaluable";
+        A.release(mark);
+        return res;
+    }
+    res.cost0 = to_d(cost);
+    B.linearize();
+    T radius = T(opt.initial_radius), decrease = T(2.0);
+    int invalid_run = 0;
+    res.usable = true;
+    res.message = "max iterations";
+    while (res.iterations < opt.max_iters) {
+        res.iterations++;
+        const T mu = T(1.0) / radius;
+        T M[36], inv_d[6], tmp[6], dd_[6];
+        for (int k = 0; k < 36; k++) M[k] = B.H[k];
+        for (int a = 0; a < 6; a++) M[7 * a] += B.D[a] * mu, B.d[a] = -B.g[a];
+        bool ok = ldlt_factor(6, M, inv_d, tmp, dd_) == 0;
+        T model = T(0.0);
+        if (ok) {
+            ldlt_solve(6, M, inv_d, B.d);
+            T gd = T(0.0), dd = T(0.0);
+            for (int a = 0; a < 6; a++) gd += B.g[a] * B.d[a], dd += B.D[a] * B.d[a] * B.d[a], ok = ok && is_finite(B.d[a]);
+            model = -T(0.5) * gd + T(0.5) * mu * dd;
+        }
+        if (!ok || !(model > T(0.0))) {
+            res.invalid++;
+            if (++invalid_run >= opt.max_invalid) {
+                res.usable = false;
+                res.message = "too many consecutive invalid steps";
+                break;
+            }
+            radius = radius / decrease, decrease = decrease * T(2.0);
+            continue;
+        }
+        invalid_run = 0;
+        for (int k = 0; k < 9; k++) B.Rc[k] = B.R[k];
+        for (int k = 0; k < 3; k++) B.tc[k] = B.t[k] + B.d[k];
+        rotate_right(B.Rc, B.d + 3);
+        T sn = T(0.0), xn = T(1.0);
+        for (int a = 0; a < 6; a++) sn += B.d[a] * B.d[a];
+        for (int k = 0; k < 3; k++) xn += B.t[k] * B.t[k];
+        if (vsqrt(sn) <= T(opt.parameter_tol) * (vsqrt(xn) + T(opt.parameter_tol))) {
+            res.message = "parameter tolerance";
+            break;
+        }
+        T new_cost;
+        const bool valid = B.cost(B.Rc, B.tc, &new_cost);
+        if (valid && vabs(cost - new_cost) <= T(opt.function_tol) * cost) {
+            res.message = "function tolerance";
+            break;
+        }
+        const T quality = valid ? (cost - new_cost) / model : T(-1.0);
+        if (valid && quality > T(kMinRelDecrease)) {
+            for (int k = 0; k < 9; k++) B.R[k] = B.Rc[k];
+            for (int k = 0; k < 3; k++) B.t[k] = B.tc[k];
+            cost = new_cost;
+            const T q2 = T(2.0) * quality - T(1.0);
+            radius = radius / vmax(T(1.0 / 3.0), T(1.0) - q2 * q2 * q2);
+            if (radius > T(kMaxRadius)) radius = T(kMaxRadius);
+            decrease = T(2.0);
+            res.successful++;
+            B.linearize();
+            T gm = T(0.0);
+            for (int a = 0; a < 6; a++) gm = vmax(gm, vabs(B.g[a]));
+            if (gm <= T(opt.gradient_tol)) {
+                res.message = "gradient tolerance";
+                break;
+            }
+        } else {
+            radius = radius / decrease, decrease = decrease * T(2.0);
+            if (radius < T(kMinRadius)) {
+                res.message = "radius underflow";
+                break;
+            }
+        }
+    }
+    res.cost1 = to_d(cost);
+    for (int k = 0; k < 9; k++) P.R[k] = to_d(B.R[k]);
+    for (int k = 0; k < 3; k++) P.t[k] = to_d(B.t[k]) - (P.R[3 * k] * c[0] + P.R[3 * k + 1] * c[1] + P.R[3 * k + 2] * c[2]);
+    A.release(mark);
+    return res;
+}
+
+// ---- test hooks ------------------------------------------------------------------------
+namespace {
+template <class T>
+struct Hook {
+    std::vector<T> R, t, vb, X, ou, ov, os, pb;
+    std::vector<int> ocam, opt, phost;
+    std::vector<unsigned char> oact;
+    Ba<T> B;
+    explicit Hook(const KProblem &P) : B(P)
+    {
+        const int nc = (int)P.cams.size(), nv = (int)P.vbs.size(), np = (int)P.pts.size(), no = (int)P.obs.size(), pd = P.point_dim;
+        B.nc = nc, B.nv = nv, B.np = np, B.no = no, B.pd = pd;
+        B.fx = T(P.fx), B.fy = T(P.fy), B.cx = T(P.cx), B.cy = T(P.cy), B.delta = T(P.huber), B.rho_min = T(P.rho_min);
+        R.resize(9 * nc + 1), t.resize(3 * nc + 1), vb.resize(9 * nv + 1), X.resize(pd * np + 1), pb.resize(3 * np + 1), phost.resize(np + 1);
+        for (int c = 0; c < nc; c++) {
+            for (int k = 0; k < 9; k++) R[9 * c + k] = T(P.cams[c].R[k]);
+            for (int k = 0; k < 3; k++) t[3 * c + k] = T(P.cams[c].t[k]);
+        }
+        for (int v = 0; v < nv; v++)
+            for (int k = 0; k < 9; k++) vb[9 * v + k] = T(P.vbs[v].x[k]);
+        for (int p = 0; p < np; p++) {
+            if (pd == 3)
+                for (int k = 0; k < 3; k++) X[3 * p + k] = T(P.pts[p].X[k]);
+            else X[p] = T(P.pts[p].rho);
+            for (int k = 0; k < 3; k++) pb[3 * p + k] = T(P.pts[p].b[k]);
+            phost[p] = P.pts[p].host;
+        }
+        ou.resize(no + 1), ov.resize(no + 1), os.resize(no + 1), ocam.resize(no + 1), opt.resize(no + 1), oact.resize(no + 1);
+        for (int j = 0; j < no; j++)
+            ou[j] = T(P.obs[j].u), ov[j] = T(P.obs[j].v), os[j] = T(P.obs[j].inv_s), ocam[j] = P.obs[j].cam, opt[j] = P.obs[j].pt, oact[j] = 1;
+        B.cur.R = R.data(), B.cur.t = t.data(), B.cur.vb = vb.data(), B.cur.X = X.data();
+        B.ou = ou.data(), B.ov = ov.data(), B.os = os.data(), B.ocam = ocam.data(), B.opt = opt.data(), B.oact = oact.data();
+        B.phost = phost.data(), B.pb = pb.data();
+    }
+};
+}  // namespace
+
+template <class T>
+bool ba_eval_vis(const KProblem &P, int obs, double *r, double *Jt, double *Jh, double *Jp)
+{
+    Hook<T> h(P);
+    T r_[2], Jt_[12], Jh_[12], Jp_[6];
+    if (!h.B.vis(h.B.cur, obs, r_, Jt_, Jh_, Jp_)) return false;
+    for (int k = 0; k < 2; k++) r[k] = to_d(r_[k]);
+    for (int k = 0; k < 12; k++) Jt[k] = to_d(Jt_[k]);
+    if (P.point_dim == 1)
+        for (int k = 0; k < 12; k++) Jh[k] = to_d(Jh_[k]);
+    for (int k = 0; k < 2 * P.point_dim; k++) Jp[k] = to_d(Jp_[k]);
+    return true;
+}
+
+template <class T>
+void ba_eval_imu(const KProblem &P, int f, double *r, double *J)
+{
+    Hook<T> h(P);
+    T r_[15], Jpi[90], Jvi[135], Jpj[90], Jvj[135];
+    h.B.imu(h.B.cur, P.imus[f], r_, Jpi, Jvi, Jpj, Jvj);
+    for (int i = 0; i < 15; i++) {
+        r[i] = to_d(r_[i]);
+        for (int k = 0; k < 6; k++) J[30 * i + k] = to_d(Jpi[6 * i + k]), J[30 * i + 15 + k] = to_d(Jpj[6 * i + k]);
+        for (int k = 0; k < 9; k++) J[30 * i + 6 + k] = to_d(Jvi[9 * i + k]), J[30 * i + 21 + k] = to_d(Jvj[9 * i + k]);
+    }
+}
+
+template <class T>
+void ba_eval_wheel(const KProblem &P, int f, double *r, double *J)
+{
+    Hook<T> h(P);
+    T r_[3], Jp[18], Jv[27];
+    h.B.wheel(h.B.cur, P.wheels[f], r_, Jp, Jv);
+    for (int i = 0; i < 3; i++) {
+        r[i] = to_d(r_[i]);
+        for (int k = 0; k < 6; k++) J[15 * i + k] = to_d(Jp[6 * i + k]);
+        for (int k = 0; k < 9; k++) J[15 * i + 6 + k] = to_d(Jv[9 * i + k]);
+    }
+}
+
+template bool ba_eval_vis<double>(const KProblem &, int, double *, double *, double *, double *);
+template bool ba_eval_vis<float>(const KProblem &, int, double *, double *, double *, double *);
+template void ba_eval_imu<double>(const KProblem &, int, double *, double *);
+template void ba_eval_imu<float>(const KProblem &, int, double *, double *);
+template void ba_eval_wheel<double>(const KProblem &, int, double *, double *);
+template void ba_eval_wheel<float>(const KProblem &, int, double *, double *);
+
+template KResult ba_solve<float>(KProblem &, const KOptions &);
+template KResult ba_solve<double>(KProblem &, const KOptions &);
+template KResult ba_solve<cfloat>(KProblem &, const KOptions &);
+template KResult pose_solve<float>(KPoseProblem &, const KOptions &);
+template KResult pose_solve<double>(KPoseProblem &, const KOptions &);
+template KResult pose_solve<cfloat>(KPoseProblem &, const KOptions &);
+
+}  // namespace kern
+}  // namespace ls

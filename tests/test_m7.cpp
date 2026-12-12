@@ -1,0 +1,974 @@
+// M7 unit tests: factor hooks, pose_solve, ba_solve (xyz, invdepth, visual+IMU) vs Ceres,
+// float32 vs float64, cfloat opcount, and Arena allocator.
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <random>
+#include <vector>
+
+#include <ceres/ceres.h>
+
+#include "ba_costs.h"
+#include "camera.h"
+#include "imu.h"
+#include "kernel/arena.h"
+#include "kernel/ba_kernel.h"
+#include "kernel/opcount.h"
+#include "kernel/real.h"
+
+using namespace ls;
+
+static int fails = 0;
+#define EXPECT(c)                                                                              \
+    do {                                                                                      \
+        if (!(c)) std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c), fails++; \
+    } while (0)
+
+namespace {
+
+PinholeCamera make_cam()
+{
+    Camera c;
+    c.model = CamModel::Radtan;
+    c.width = 752;
+    c.height = 480;
+    c.fx = 450.0;
+    c.fy = 450.0;
+    c.cx = 376.0;
+    c.cy = 240.0;
+    c.T_bc[0] = c.T_bc[5] = c.T_bc[10] = c.T_bc[15] = 1.0;
+    PinholeCamera cam;
+    cam.init(c);
+    return cam;
+}
+
+void put_mat(const Mat3 &M, double *d)
+{
+    for (int r = 0; r < 3; r++)
+        for (int c = 0; c < 3; c++) d[3 * r + c] = M(r, c);
+}
+
+Mat3 get_mat(const double *d)
+{
+    Mat3 M;
+    for (int r = 0; r < 3; r++)
+        for (int c = 0; c < 3; c++) M(r, c) = d[3 * r + c];
+    return M;
+}
+
+kern::KCam make_kcam(const SE3 &T_cw, int free_pose, int vb = -1)
+{
+    kern::KCam c;
+    put_mat(T_cw.R, c.R);
+    for (int i = 0; i < 3; i++) c.t[i] = T_cw.t[i];
+    c.pose_free = free_pose;
+    c.vb = vb;
+    return c;
+}
+
+SE3 kcam_to_se3(const kern::KCam &c)
+{
+    SE3 T(get_mat(c.R), Vec3(c.t[0], c.t[1], c.t[2]));
+    T.orthonormalize();
+    return T;
+}
+
+SE3 pose_to_se3(const double *R_arr, const double *t_arr)
+{
+    SE3 T(get_mat(R_arr), Vec3(t_arr[0], t_arr[1], t_arr[2]));
+    T.orthonormalize();
+    return T;
+}
+
+double rot_diff(const Mat3 &A, const Mat3 &B)
+{
+    return so3_log(A.transpose() * B).norm();
+}
+
+double max_err_abs_rel(const double *a, const double *b, int n)
+{
+    double m = 0.0;
+    for (int i = 0; i < n; i++) {
+        const double e = std::abs(a[i] - b[i]) / std::max(1.0, std::abs(b[i]));
+        if (e > m) m = e;
+    }
+    return m;
+}
+
+double max_err_f32_f64(const double *f, const double *d, int n)
+{
+    double m = 0.0;
+    for (int i = 0; i < n; i++) {
+        const double scale = std::abs(d[i]) > 1e-6 ? std::abs(d[i]) : 1.0;
+        const double e = std::abs(f[i] - d[i]) / scale;
+        if (e > m) m = e;
+    }
+    return m;
+}
+
+ceres::Solver::Options ceres_opts(bool schur, int max_iters = 10)
+{
+    ceres::Solver::Options o;
+    o.linear_solver_type = schur ? ceres::DENSE_SCHUR : ceres::DENSE_QR;
+    o.max_num_iterations = max_iters;
+    o.num_threads = 1;
+    o.minimizer_progress_to_stdout = false;
+    o.logging_type = ceres::SILENT;
+    return o;
+}
+
+// Synthetic smooth IMU trajectory
+const Vec3 kG(0.0, 0.0, 9.81);
+const Vec3 kTrajBa(0.04, -0.03, 0.06), kTrajBg(0.008, -0.006, 0.004);
+const Vec3 kOmega(0.08, -0.10, 0.05);
+const Mat3 kR0 = so3_exp(Vec3(0.08, -0.05, 0.12));
+
+Mat3 traj_R(double t) { return kR0 * so3_exp(kOmega * t); }
+Vec3 traj_p(double t) { return Vec3(0.6 * std::sin(1.2 * t), 0.35 * std::cos(0.9 * t), 0.15 * t * t); }
+Vec3 traj_v(double t) { return Vec3(0.6 * 1.2 * std::cos(1.2 * t), -0.35 * 0.9 * std::sin(0.9 * t), 0.30 * t); }
+Vec3 traj_a(double t) { return Vec3(-0.6 * 1.44 * std::sin(1.2 * t), -0.35 * 0.81 * std::cos(0.9 * t), 0.30); }
+
+std::vector<ImuSample> gen_imu(double t0, double t1, double rate_hz, const Vec3 &ba, const Vec3 &bg)
+{
+    std::vector<ImuSample> out;
+    const double dt = 1.0 / rate_hz;
+    for (double t = t0; t <= t1 + 1e-12; t += dt) {
+        ImuSample s;
+        s.t = t;
+        const Vec3 acc = traj_R(t).transpose() * (traj_a(t) + kG) + ba;
+        const Vec3 gyr = kOmega + bg;
+        for (int k = 0; k < 3; k++) s.acc[k] = acc[k], s.gyr[k] = gyr[k];
+        out.push_back(s);
+    }
+    return out;
+}
+
+kern::KImu fill_kimu(int ci, int cj, int vi, int vj, const ImuPreint &pre)
+{
+    kern::KImu f;
+    f.ci = ci, f.cj = cj, f.vi = vi, f.vj = vj;
+    f.dt = pre.dt;
+    put_mat(pre.dR, f.dR);
+    put_mat(pre.J_R_bg, f.JRbg);
+    put_mat(pre.J_v_ba, f.Jvba);
+    put_mat(pre.J_v_bg, f.Jvbg);
+    put_mat(pre.J_p_ba, f.Jpba);
+    put_mat(pre.J_p_bg, f.Jpbg);
+    for (int c = 0; c < 3; c++) {
+        f.dv[c] = pre.dv[c];
+        f.dp[c] = pre.dp[c];
+        f.ba[c] = pre.ba[c];
+        f.bg[c] = pre.bg[c];
+    }
+    for (int r = 0; r < 9; r++)
+        for (int c = 0; c < 9; c++) f.Linv[9 * r + c] = pre.Linv(r, c);
+    f.wa = 1.0 / (pre.noise.acc_w * std::sqrt(pre.dt));
+    f.wg = 1.0 / (pre.noise.gyr_w * std::sqrt(pre.dt));
+    return f;
+}
+
+// ----------------------------------------------------------------------------
+// 1. Factor hooks vs Ceres cost functions
+// ----------------------------------------------------------------------------
+void test_factor_hooks()
+{
+    const PinholeCamera cam = make_cam();
+    std::mt19937 rng(101);
+    std::uniform_real_distribution<double> U(-1.0, 1.0);
+    std::uniform_real_distribution<double> Uz(2.0, 8.0);
+    const double inv_s = 1.0 / 1.2;
+
+    // 1a. xyz visual
+    double max_xyz_d = 0.0, max_xyz_f = 0.0;
+    for (int trial = 0; trial < 20; trial++) {
+        const SE3 T_cw(so3_exp(Vec3(0.4 * U(rng), 0.4 * U(rng), 0.4 * U(rng))), Vec3(U(rng), U(rng), U(rng)));
+        const Vec3 Xc(1.5 * U(rng), 1.0 * U(rng), Uz(rng));
+        const Vec3 Xw = T_cw.inv() * Xc;
+        const Vec2 u = cam.project(Xc) + Vec2(2.5 * U(rng), 2.5 * U(rng));
+
+        kern::KProblem P;
+        P.fx = cam.fx, P.fy = cam.fy, P.cx = cam.cx, P.cy = cam.cy, P.point_dim = 3;
+        P.cams.push_back(make_kcam(T_cw, 1));
+        kern::KPoint kp;
+        for (int k = 0; k < 3; k++) kp.X[k] = Xw[k];
+        P.pts.push_back(kp);
+        P.obs.push_back({0, 0, u.x(), u.y(), inv_s, 1});
+
+        double r_d[2], Jt_d[12], Jp_d[6];
+        double r_f[2], Jt_f[12], Jp_f[6];
+        EXPECT(kern::ba_eval_vis<double>(P, 0, r_d, Jt_d, nullptr, Jp_d));
+        EXPECT(kern::ba_eval_vis<float>(P, 0, r_f, Jt_f, nullptr, Jp_f));
+
+        ba::PoseBlock pb;
+        pb.set(T_cw);
+        double X_arr[3] = {Xw.x(), Xw.y(), Xw.z()};
+        ba::ReprojXYZ cost(ba::Proj(u, inv_s, cam));
+        double r_c[2], J0_c[14], J1_c[6];
+        const double *x[2] = {pb.x, X_arr};
+        double *J[2] = {J0_c, J1_c};
+        EXPECT(cost.Evaluate(x, r_c, J));
+
+        double Jt_c[12];
+        for (int i = 0; i < 2; i++)
+            for (int k = 0; k < 6; k++) Jt_c[6 * i + k] = J0_c[7 * i + k];
+
+        max_xyz_d = std::max(max_xyz_d, max_err_abs_rel(r_d, r_c, 2));
+        max_xyz_d = std::max(max_xyz_d, max_err_abs_rel(Jt_d, Jt_c, 12));
+        max_xyz_d = std::max(max_xyz_d, max_err_abs_rel(Jp_d, J1_c, 6));
+        max_xyz_f = std::max(max_xyz_f, max_err_abs_rel(r_f, r_d, 2));
+        max_xyz_f = std::max(max_xyz_f, max_err_f32_f64(Jt_f, Jt_d, 12));
+        max_xyz_f = std::max(max_xyz_f, max_err_f32_f64(Jp_f, Jp_d, 6));
+    }
+    EXPECT(max_xyz_d < 1e-9);
+    EXPECT(max_xyz_f < 1e-3);
+    std::printf("1a hook_vis_xyz: max_err_f64_vs_ceres=%.2e, max_rel_f32_vs_f64=%.2e\n", max_xyz_d, max_xyz_f);
+
+    // 1b. invdepth visual
+    double max_inv_d = 0.0, max_inv_f = 0.0;
+    for (int trial = 0; trial < 20; trial++) {
+        const SE3 T_h(so3_exp(Vec3(0.3 * U(rng), 0.3 * U(rng), 0.3 * U(rng))), Vec3(0.5 * U(rng), 0.5 * U(rng), 0.5 * U(rng)));
+        const SE3 T_t(so3_exp(Vec3(0.3 * U(rng), 0.3 * U(rng), 0.3 * U(rng))), Vec3(0.5 * U(rng) + 0.3, 0.5 * U(rng), 0.5 * U(rng)));
+        const Vec3 b(0.3 * U(rng), 0.25 * U(rng), 1.0);
+        const double rho = 1.0 / Uz(rng);
+        const Vec3 Xw = T_h.inv() * Vec3(b / rho);
+        const Vec3 Xc = T_t * Xw;
+        if (Xc.z() < 1.0) continue;
+        const Vec2 u = cam.project(Xc) + Vec2(2.0 * U(rng), 2.0 * U(rng));
+
+        kern::KProblem P;
+        P.fx = cam.fx, P.fy = cam.fy, P.cx = cam.cx, P.cy = cam.cy, P.point_dim = 1;
+        P.cams.push_back(make_kcam(T_h, 1));
+        P.cams.push_back(make_kcam(T_t, 1));
+        kern::KPoint kp;
+        for (int k = 0; k < 3; k++) kp.b[k] = b[k];
+        kp.rho = rho;
+        kp.host = 0;
+        P.pts.push_back(kp);
+        P.obs.push_back({0, 1, u.x(), u.y(), inv_s, 1});
+
+        double r_d[2], Jt_d[12], Jh_d[12], Jp_d[2];
+        double r_f[2], Jt_f[12], Jh_f[12], Jp_f[2];
+        EXPECT(kern::ba_eval_vis<double>(P, 0, r_d, Jt_d, Jh_d, Jp_d));
+        EXPECT(kern::ba_eval_vis<float>(P, 0, r_f, Jt_f, Jh_f, Jp_f));
+
+        ba::PoseBlock pbh, pbt;
+        pbh.set(T_h), pbt.set(T_t);
+        double rho_arr[1] = {rho};
+        ba::ReprojInvDepth cost(ba::Proj(u, inv_s, cam), b);
+        double r_c[2], Jh_c7[14], Jt_c7[14], Jrho_c[2];
+        const double *x[3] = {pbh.x, pbt.x, rho_arr};
+        double *J[3] = {Jh_c7, Jt_c7, Jrho_c};
+        EXPECT(cost.Evaluate(x, r_c, J));
+
+        double Jh_c[12], Jt_c[12];
+        for (int i = 0; i < 2; i++) {
+            for (int k = 0; k < 6; k++) {
+                Jh_c[6 * i + k] = Jh_c7[7 * i + k];
+                Jt_c[6 * i + k] = Jt_c7[7 * i + k];
+            }
+        }
+        max_inv_d = std::max(max_inv_d, max_err_abs_rel(r_d, r_c, 2));
+        max_inv_d = std::max(max_inv_d, max_err_abs_rel(Jh_d, Jh_c, 12));
+        max_inv_d = std::max(max_inv_d, max_err_abs_rel(Jt_d, Jt_c, 12));
+        max_inv_d = std::max(max_inv_d, max_err_abs_rel(Jp_d, Jrho_c, 2));
+
+        max_inv_f = std::max(max_inv_f, max_err_abs_rel(r_f, r_d, 2));
+        max_inv_f = std::max(max_inv_f, max_err_f32_f64(Jh_f, Jh_d, 12));
+        max_inv_f = std::max(max_inv_f, max_err_f32_f64(Jt_f, Jt_d, 12));
+        max_inv_f = std::max(max_inv_f, max_err_f32_f64(Jp_f, Jp_d, 2));
+    }
+    EXPECT(max_inv_d < 1e-9);
+    EXPECT(max_inv_f < 1e-3);
+    std::printf("1b hook_vis_inv: max_err_f64_vs_ceres=%.2e, max_rel_f32_vs_f64=%.2e\n", max_inv_d, max_inv_f);
+
+    // 1c. IMU hook vs ImuCost
+    {
+        const auto imu_samples = gen_imu(0.0, 0.7, 200.0, kTrajBa, kTrajBg);
+        ImuPreint pre;
+        EXPECT(preintegrate(imu_samples, 0.05, 0.55, kTrajBa, kTrajBg, imu_noise_default(), &pre));
+        const SE3 T_bc(so3_exp(Vec3(1.2, -0.3, 0.25)), Vec3(0.05, -0.02, 0.03));
+        const SE3 T_cb = T_bc.inv();
+
+        // True body states at t=0.05 and t=0.55, then perturbed slightly
+        const SE3 Twb_i(traj_R(0.05) * so3_exp(Vec3(0.015, -0.02, 0.01)), traj_p(0.05) + Vec3(0.02, -0.01, 0.015));
+        const SE3 Twb_j(traj_R(0.55) * so3_exp(Vec3(-0.01, 0.02, -0.015)), traj_p(0.55) + Vec3(-0.015, 0.02, -0.01));
+        const SE3 Tcw_i = (Twb_i * T_bc).inv();
+        const SE3 Tcw_j = (Twb_j * T_bc).inv();
+
+        const Vec3 vi = traj_v(0.05) + Vec3(0.04, -0.03, 0.02);
+        const Vec3 vj = traj_v(0.55) + Vec3(-0.03, 0.05, -0.04);
+        const Vec3 bai = kTrajBa + Vec3(0.005, -0.003, 0.004);
+        const Vec3 bgi = kTrajBg + Vec3(-0.001, 0.002, -0.001);
+        const Vec3 baj = kTrajBa + Vec3(-0.004, 0.005, -0.002);
+        const Vec3 bgj = kTrajBg + Vec3(0.0015, -0.001, 0.002);
+
+        kern::KProblem P;
+        put_mat(T_cb.R, P.R_cb);
+        for (int k = 0; k < 3; k++) P.t_cb[k] = T_cb.t[k], P.G[k] = kG[k];
+        P.cams.push_back(make_kcam(Tcw_i, 1, 0));
+        P.cams.push_back(make_kcam(Tcw_j, 1, 1));
+
+        kern::KVb v0, v1;
+        v0.free = 1, v1.free = 1;
+        for (int k = 0; k < 3; k++) {
+            v0.x[k] = vi[k], v0.x[3 + k] = bai[k], v0.x[6 + k] = bgi[k];
+            v1.x[k] = vj[k], v1.x[3 + k] = baj[k], v1.x[6 + k] = bgj[k];
+        }
+        P.vbs.push_back(v0);
+        P.vbs.push_back(v1);
+        P.imus.push_back(fill_kimu(0, 1, 0, 1, pre));
+
+        double r_d[15], J_d[15 * 30], r_f[15], J_f[15 * 30];
+        kern::ba_eval_imu<double>(P, 0, r_d, J_d);
+        kern::ba_eval_imu<float>(P, 0, r_f, J_f);
+
+        ba::PoseBlock pbi, pbj;
+        pbi.set(Tcw_i), pbj.set(Tcw_j);
+        ba::ImuCost cost(pre, T_bc, kG);
+        double r_c[15], Jp0[15 * 7], Jv0[15 * 9], Jp1[15 * 7], Jv1[15 * 9];
+        const double *x[4] = {pbi.x, v0.x, pbj.x, v1.x};
+        double *J[4] = {Jp0, Jv0, Jp1, Jv1};
+        EXPECT(cost.Evaluate(x, r_c, J));
+
+        double J_c[15 * 30];
+        for (int i = 0; i < 15; i++) {
+            for (int k = 0; k < 6; k++) J_c[30 * i + k] = Jp0[7 * i + k], J_c[30 * i + 15 + k] = Jp1[7 * i + k];
+            for (int k = 0; k < 9; k++) J_c[30 * i + 6 + k] = Jv0[9 * i + k], J_c[30 * i + 21 + k] = Jv1[9 * i + k];
+        }
+
+        const double max_imu_d = std::max(max_err_abs_rel(r_d, r_c, 15), max_err_abs_rel(J_d, J_c, 15 * 30));
+        const double max_imu_f = std::max(max_err_f32_f64(r_f, r_d, 15), max_err_f32_f64(J_f, J_d, 15 * 30));
+        EXPECT(max_imu_d < 1e-9);
+        EXPECT(max_imu_f < 1e-3);
+        std::printf("1c hook_imu: max_err_f64_vs_ceres=%.2e, max_rel_f32_vs_f64=%.2e\n", max_imu_d, max_imu_f);
+    }
+
+    // 1d. Wheel hook vs WheelVelCost
+    {
+        const SE3 T_bi(so3_exp(Vec3(0.05, -0.04, 1.5)), Vec3(0.12, -0.08, 0.25));
+        const SE3 T_bc(so3_exp(Vec3(-1.4, 0.1, -0.2)), Vec3(0.03, 0.02, -0.01));
+        const SE3 T_cw(so3_exp(Vec3(0.2, -0.3, 0.5)), Vec3(1.2, -0.5, 0.3));
+        const double vx = 0.85, wz = -0.35, sv = 0.05, snh = 0.02;
+
+        kern::KProblem P;
+        P.cams.push_back(make_kcam(T_cw, 1, 0));
+        kern::KVb vb;
+        vb.free = 1;
+        vb.x[0] = 0.7, vb.x[1] = -0.3, vb.x[2] = 0.05;
+        for (int k = 3; k < 9; k++) vb.x[k] = 0.01 * k;
+        P.vbs.push_back(vb);
+
+        kern::KWheel kw;
+        kw.cam = 0, kw.vb = 0;
+        put_mat(T_bi.R * T_bc.R, kw.Rbic);
+        kw.vpred[0] = vx - wz * T_bi.t.y();
+        kw.vpred[1] = wz * T_bi.t.x();
+        kw.vpred[2] = 0.0;
+        kw.w[0] = 1.0 / sv, kw.w[1] = kw.w[2] = 1.0 / snh;
+        kw.huber = 0.0;
+        P.wheels.push_back(kw);
+
+        double r_d[3], J_d[3 * 15], r_f[3], J_f[3 * 15];
+        kern::ba_eval_wheel<double>(P, 0, r_d, J_d);
+        kern::ba_eval_wheel<float>(P, 0, r_f, J_f);
+
+        ba::PoseBlock pb;
+        pb.set(T_cw);
+        ba::WheelVelCost cost(T_bi, T_bc.R, vx, wz, sv, snh);
+        double r_c[3], Jp_c[3 * 7], Jv_c[3 * 9];
+        const double *x[2] = {pb.x, vb.x};
+        double *J[2] = {Jp_c, Jv_c};
+        EXPECT(cost.Evaluate(x, r_c, J));
+
+        double J_c[3 * 15];
+        for (int i = 0; i < 3; i++) {
+            for (int k = 0; k < 6; k++) J_c[15 * i + k] = Jp_c[7 * i + k];
+            for (int k = 0; k < 9; k++) J_c[15 * i + 6 + k] = Jv_c[9 * i + k];
+        }
+
+        const double max_w_d = std::max(max_err_abs_rel(r_d, r_c, 3), max_err_abs_rel(J_d, J_c, 3 * 15));
+        const double max_w_f = std::max(max_err_f32_f64(r_f, r_d, 3), max_err_f32_f64(J_f, J_d, 3 * 15));
+        EXPECT(max_w_d < 1e-9);
+        EXPECT(max_w_f < 1e-3);
+        std::printf("1d hook_wheel: max_err_f64_vs_ceres=%.2e, max_rel_f32_vs_f64=%.2e\n", max_w_d, max_w_f);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 2. pose_solve vs Ceres (no prior and with pose prior)
+// ----------------------------------------------------------------------------
+void test_pose_solve()
+{
+    const PinholeCamera cam = make_cam();
+    const double huber = std::sqrt(5.991);
+    std::mt19937 rng(202);
+    std::uniform_real_distribution<double> Ux(-2.5, 2.5), Uy(-1.8, 1.8), Uz(3.0, 8.0);
+    std::normal_distribution<double> N01(0.0, 1.0);
+    std::uniform_real_distribution<double> Uout(20.0, 60.0), Uang(0.0, 2.0 * M_PI);
+
+    const SE3 T_true(so3_exp(Vec3(0.15, -0.25, 0.1)), Vec3(0.4, -0.3, 0.2));
+    std::vector<Vec3> Xs;
+    std::vector<Vec2> us;
+    while (Xs.size() < 150) {
+        const Vec3 Xc(Ux(rng), Uy(rng), Uz(rng));
+        Vec2 u = cam.project(Xc);
+        if (u.x() < 20 || u.x() >= 732 || u.y() < 20 || u.y() >= 460) continue;
+        const Vec3 Xw = T_true.inv() * Xc;
+        if (Xs.size() % 10 == 0) {
+            // 10% gross outliers (+20..60 px)
+            const double mag = Uout(rng), ang = Uang(rng);
+            u += Vec2(mag * std::cos(ang), mag * std::sin(ang));
+        } else {
+            u += Vec2(0.5 * N01(rng), 0.5 * N01(rng));
+        }
+        Xs.push_back(Xw);
+        us.push_back(u);
+    }
+
+    const Vec3 dth = Vec3(1.0, -0.8, 0.6).normalized() * (3.0 * M_PI / 180.0);
+    const Vec3 dt = Vec3(0.06, -0.05, 0.06);  // ~0.10 m
+    const SE3 T_init(T_true.R * so3_exp(dth), T_true.t + dt);
+
+    kern::KPoseProblem base_prob;
+    base_prob.fx = cam.fx, base_prob.fy = cam.fy, base_prob.cx = cam.cx, base_prob.cy = cam.cy;
+    base_prob.huber = huber;
+    put_mat(T_init.R, base_prob.R);
+    for (int k = 0; k < 3; k++) base_prob.t[k] = T_init.t[k];
+    for (size_t i = 0; i < Xs.size(); i++) {
+        kern::KPoseObs o;
+        o.X[0] = Xs[i].x(), o.X[1] = Xs[i].y(), o.X[2] = Xs[i].z();
+        o.u = us[i].x(), o.v = us[i].y(), o.inv_s = 1.0, o.active = 1;
+        base_prob.obs.push_back(o);
+    }
+
+    auto run_case = [&](bool with_prior, const char *tag) {
+        kern::KPoseProblem P_base = base_prob;
+        SE3 T_prior;
+        if (with_prior) {
+            T_prior = SE3(T_true.R * so3_exp(Vec3(0.005, -0.004, 0.003)), T_true.t + Vec3(0.01, -0.01, 0.01));
+            put_mat(T_prior.R, P_base.prior.R);
+            const Vec3 cp = T_prior.center();
+            for (int k = 0; k < 3; k++) P_base.prior.c[k] = cp[k];
+            P_base.prior.wr = 1.0 / 0.01;
+            P_base.prior.wp = 1.0 / 0.02;
+        }
+
+        // Ceres reference
+        ba::PoseBlock pb;
+        pb.set(T_init);
+        ceres::Problem::Options po;
+        po.manifold_ownership = ceres::DO_NOT_TAKE_OWNERSHIP;
+        po.loss_function_ownership = ceres::DO_NOT_TAKE_OWNERSHIP;
+        ba::PoseManifold pman;
+        ceres::HuberLoss loss(huber);
+        ceres::Problem cprob(po);
+        cprob.AddParameterBlock(pb.x, 7, &pman);
+        for (size_t i = 0; i < Xs.size(); i++) {
+            cprob.AddResidualBlock(new ba::ReprojFixedPoint(ba::Proj(us[i], 1.0, cam), Xs[i]), &loss, pb.x);
+        }
+        if (with_prior) {
+            cprob.AddResidualBlock(new ba::PosePriorCost(T_prior, 0.01, 0.02), nullptr, pb.x);
+        }
+        ceres::Solver::Summary sum;
+        ceres::Solve(ceres_opts(false, 10), &cprob, &sum);
+        const SE3 T_cer = pb.get();
+
+        kern::KOptions ko;
+        ko.max_iters = 10;
+
+        kern::KPoseProblem Pd = P_base, Pf = P_base, Pc = P_base;
+        const kern::KResult rd = kern::pose_solve<double>(Pd, ko);
+        const kern::KResult rf = kern::pose_solve<float>(Pf, ko);
+        kern::opcount_reset();
+        const kern::KResult rc = kern::pose_solve<kern::cfloat>(Pc, ko);
+        const unsigned long long ops = kern::g_ops[kern::PH_POSE_ONLY].total();
+
+        const SE3 Td = pose_to_se3(Pd.R, Pd.t);
+        const SE3 Tf = pose_to_se3(Pf.R, Pf.t);
+        const SE3 Tc = pose_to_se3(Pc.R, Pc.t);
+
+        const double rot_d_cer = rot_diff(Td.R, T_cer.R);
+        const double trans_d_cer = (Td.t - T_cer.t).norm();
+        const double cost_rel_d_cer = std::abs(rd.cost1 - sum.final_cost) / std::max(1.0, sum.final_cost);
+
+        const double rot_f_d = rot_diff(Tf.R, Td.R);
+        const double trans_f_d = (Tf.t - Td.t).norm();
+
+        const double rot_c_f = rot_diff(Tc.R, Tf.R);
+        const double trans_c_f = (Tc.t - Tf.t).norm();
+
+        EXPECT(rd.usable && rf.usable && rc.usable);
+        EXPECT(rot_d_cer < 1e-6);
+        EXPECT(trans_d_cer < 1e-5);  // Ceres stops at function_tolerance=1e-6 (~1.3e-6 m from exact min)
+        EXPECT(cost_rel_d_cer < 1e-6);
+        EXPECT(rot_f_d < 1e-4);
+        EXPECT(trans_f_d < 1e-4);
+        EXPECT(rot_c_f < 1e-6);
+        EXPECT(trans_c_f < 1e-6);
+        EXPECT(ops > 0);
+
+        std::printf("2 %s: f64_vs_ceres(rot=%.2e rad, t=%.2e m, cost=%.2e), f32_vs_f64(rot=%.2e, t=%.2e), "
+                    "cfloat_vs_f32(%.2e/%.2e), ops=%llu, it=%d/%d\n",
+                    tag, rot_d_cer, trans_d_cer, cost_rel_d_cer, rot_f_d, trans_f_d, rot_c_f, trans_c_f, ops,
+                    rd.iterations, (int)sum.iterations.size() - 1);
+    };
+
+    run_case(false, "pose_solve");
+    run_case(true, "pose_solve_prior");
+}
+
+// Helper: build the 6-camera arc + 300-point scene for tests 3 & 4
+struct ArcScene {
+    PinholeCamera cam;
+    std::vector<SE3> T_true, T_init;
+    std::vector<Vec3> X_true, X_init;
+    struct Obs {
+        int pt, cam;
+        Vec2 u;
+    };
+    std::vector<Obs> obs;  // grouped by pt
+};
+
+ArcScene build_arc_scene()
+{
+    ArcScene sc;
+    sc.cam = make_cam();
+    std::mt19937 rng(303);
+    std::uniform_real_distribution<double> Ux(-2.0, 2.0), Uy(-1.5, 1.5), Uz(3.0, 5.0);
+    std::normal_distribution<double> N01(0.0, 1.0);
+
+    // 6 cameras along a 1 m arc (x from -0.5 to +0.5, z curving gently, looking toward (0,0,4))
+    const Vec3 look_at(0.0, 0.0, 4.0);
+    for (int k = 0; k < 6; k++) {
+        const double s = -0.5 + 0.2 * k;  // 1.0 m span
+        const double theta = s / 2.5;
+        const Vec3 c(2.5 * std::sin(theta), 0.04 * (k - 2.5), 2.5 * (1.0 - std::cos(theta)));
+        const Vec3 z = (look_at - c).normalized();
+        const Vec3 x = Vec3::UnitY().cross(z).normalized();
+        const Vec3 y = z.cross(x);
+        Mat3 R_wc;
+        R_wc.col(0) = x;
+        R_wc.col(1) = y;
+        R_wc.col(2) = z;
+        const SE3 Tcw = SE3(R_wc, c).inv();
+        sc.T_true.push_back(Tcw);
+        if (k < 2) {
+            sc.T_init.push_back(Tcw);
+        } else {
+            const Vec3 dth = Vec3(N01(rng), N01(rng), N01(rng)).normalized() * (1.0 * M_PI / 180.0);
+            const Vec3 dt = Vec3(N01(rng), N01(rng), N01(rng)).normalized() * 0.03;
+            sc.T_init.push_back(SE3(Tcw.R * so3_exp(dth), Tcw.t + dt));
+        }
+    }
+
+    for (int i = 0; i < 300; i++) {
+        const Vec3 X(Ux(rng), Uy(rng), Uz(rng));
+        std::vector<ArcScene::Obs> p_obs;
+        for (int k = 0; k < 6; k++) {
+            const Vec3 Xc = sc.T_true[k] * X;
+            if (Xc.z() <= 0.5) continue;
+            const Vec2 u = sc.cam.project(Xc);
+            if (!sc.cam.in_bounds(u)) continue;
+            p_obs.push_back({(int)sc.X_true.size(), k, u + Vec2(0.5 * N01(rng), 0.5 * N01(rng))});
+        }
+        if (p_obs.size() < 2) continue;
+        sc.X_true.push_back(X);
+        sc.X_init.push_back(X + Vec3(N01(rng), N01(rng), N01(rng)).normalized() * 0.05);
+        for (const auto &o : p_obs) sc.obs.push_back(o);
+    }
+    return sc;
+}
+
+// ----------------------------------------------------------------------------
+// 3. ba_solve xyz vs Ceres
+// ----------------------------------------------------------------------------
+void test_ba_xyz()
+{
+    const ArcScene sc = build_arc_scene();
+    const double huber = std::sqrt(5.991);
+
+    kern::KProblem P;
+    P.fx = sc.cam.fx, P.fy = sc.cam.fy, P.cx = sc.cam.cx, P.cy = sc.cam.cy;
+    P.huber = huber, P.point_dim = 3;
+    for (int k = 0; k < 6; k++) P.cams.push_back(make_kcam(sc.T_init[k], k >= 2 ? 1 : 0));
+    for (const Vec3 &X : sc.X_init) {
+        kern::KPoint kp;
+        kp.X[0] = X.x(), kp.X[1] = X.y(), kp.X[2] = X.z();
+        P.pts.push_back(kp);
+    }
+    for (const auto &o : sc.obs) P.obs.push_back({o.pt, o.cam, o.u.x(), o.u.y(), 1.0, 1});
+
+    // Ceres reference
+    std::vector<ba::PoseBlock> pb(6);
+    for (int k = 0; k < 6; k++) pb[k].set(sc.T_init[k]);
+    std::vector<std::array<double, 3>> Xc(sc.X_init.size());
+    for (size_t i = 0; i < sc.X_init.size(); i++) Xc[i] = {sc.X_init[i].x(), sc.X_init[i].y(), sc.X_init[i].z()};
+
+    ceres::Problem::Options po;
+    po.manifold_ownership = ceres::DO_NOT_TAKE_OWNERSHIP;
+    po.loss_function_ownership = ceres::DO_NOT_TAKE_OWNERSHIP;
+    ba::PoseManifold pman;
+    ceres::HuberLoss loss(huber);
+    ceres::Problem cprob(po);
+    for (int k = 0; k < 6; k++) {
+        cprob.AddParameterBlock(pb[k].x, 7, &pman);
+        if (k < 2) cprob.SetParameterBlockConstant(pb[k].x);
+    }
+    for (const auto &o : sc.obs) {
+        cprob.AddResidualBlock(new ba::ReprojXYZ(ba::Proj(o.u, 1.0, sc.cam)), &loss, pb[o.cam].x, Xc[o.pt].data());
+    }
+    ceres::Solver::Summary sum;
+    ceres::Solve(ceres_opts(true, 10), &cprob, &sum);
+
+    kern::KOptions ko;
+    ko.max_iters = 10;
+    kern::KProblem Pd = P, Pf = P;
+    const kern::KResult rd = kern::ba_solve<double>(Pd, ko);
+    const kern::KResult rf = kern::ba_solve<float>(Pf, ko);
+
+    double max_c_d_cer = 0.0, max_c_f_d = 0.0;
+    for (int k = 2; k < 6; k++) {
+        const Vec3 c_cer = pb[k].get().center();
+        const Vec3 c_d = kcam_to_se3(Pd.cams[k]).center();
+        const Vec3 c_f = kcam_to_se3(Pf.cams[k]).center();
+        max_c_d_cer = std::max(max_c_d_cer, (c_d - c_cer).norm());
+        max_c_f_d = std::max(max_c_f_d, (c_f - c_d).norm());
+    }
+    const double cost_rel_d_cer = std::abs(rd.cost1 - sum.final_cost) / std::max(1.0, sum.final_cost);
+    const double cost_rel_f_d = std::abs(rf.cost1 - rd.cost1) / std::max(1.0, rd.cost1);
+
+    EXPECT(rd.usable && rf.usable);
+    EXPECT(cost_rel_d_cer < 1e-5);
+    EXPECT(max_c_d_cer < 1e-5);
+    EXPECT(max_c_f_d < 1e-3);
+    EXPECT(cost_rel_f_d < 1e-3);
+
+    std::printf("3 ba_xyz: pts=%zu obs=%zu f64_vs_ceres(c=%.2e m, cost=%.2e), f32_vs_f64(c=%.2e m, cost=%.2e), "
+                "it=%d/%d, arena=%zu B\n",
+                P.pts.size(), P.obs.size(), max_c_d_cer, cost_rel_d_cer, max_c_f_d, cost_rel_f_d,
+                rd.iterations, rf.iterations, rd.arena_bytes);
+}
+
+// ----------------------------------------------------------------------------
+// 4. ba_solve invdepth vs Ceres
+// ----------------------------------------------------------------------------
+void test_ba_invdepth()
+{
+    const ArcScene sc = build_arc_scene();
+    const double huber = std::sqrt(5.991);
+
+    kern::KProblem P;
+    P.fx = sc.cam.fx, P.fy = sc.cam.fy, P.cx = sc.cam.cx, P.cy = sc.cam.cy;
+    P.huber = huber, P.point_dim = 1, P.rho_min = 1e-6;
+    for (int k = 0; k < 6; k++) P.cams.push_back(make_kcam(sc.T_init[k], k >= 2 ? 1 : 0));
+
+    // Group observations from sc.obs by original pt
+    std::vector<std::vector<ArcScene::Obs>> by_pt(sc.X_init.size());
+    for (const auto &o : sc.obs) by_pt[o.pt].push_back(o);
+
+    for (size_t i = 0; i < sc.X_init.size(); i++) {
+        // host = first free camera (cam >= 2) seeing the point
+        int host_cam = -1;
+        Vec2 host_u;
+        for (const auto &o : by_pt[i]) {
+            if (o.cam >= 2) {
+                host_cam = o.cam;
+                host_u = o.u;
+                break;
+            }
+        }
+        if (host_cam < 0) continue;
+        const Vec3 Xh = sc.T_init[host_cam] * sc.X_init[i];
+        if (Xh.z() <= 1e-3) continue;
+        const Vec2 n = sc.cam.normalize(host_u);
+        kern::KPoint kp;
+        kp.b[0] = n.x(), kp.b[1] = n.y(), kp.b[2] = 1.0;
+        kp.rho = 1.0 / Xh.z();
+        kp.host = host_cam;
+
+        const int pi = (int)P.pts.size();
+        int n_res = 0;
+        for (const auto &o : by_pt[i]) {
+            if (o.cam == host_cam) continue;
+            P.obs.push_back({pi, o.cam, o.u.x(), o.u.y(), 1.0, 1});
+            n_res++;
+        }
+        if (n_res == 0) continue;
+        P.pts.push_back(kp);
+    }
+
+    // Ceres reference
+    std::vector<ba::PoseBlock> pb(6);
+    for (int k = 0; k < 6; k++) pb[k].set(sc.T_init[k]);
+    std::vector<double> rhos(P.pts.size());
+    for (size_t i = 0; i < P.pts.size(); i++) rhos[i] = P.pts[i].rho;
+
+    ceres::Problem::Options po;
+    po.manifold_ownership = ceres::DO_NOT_TAKE_OWNERSHIP;
+    po.loss_function_ownership = ceres::DO_NOT_TAKE_OWNERSHIP;
+    ba::PoseManifold pman;
+    ceres::HuberLoss loss(huber);
+    ceres::Problem cprob(po);
+    for (int k = 0; k < 6; k++) {
+        cprob.AddParameterBlock(pb[k].x, 7, &pman);
+        if (k < 2) cprob.SetParameterBlockConstant(pb[k].x);
+    }
+    for (size_t i = 0; i < P.pts.size(); i++) {
+        cprob.AddParameterBlock(&rhos[i], 1);
+        cprob.SetParameterLowerBound(&rhos[i], 0, 1e-6);
+    }
+    for (const auto &o : P.obs) {
+        const auto &kp = P.pts[o.pt];
+        const Vec3 b(kp.b[0], kp.b[1], kp.b[2]);
+        cprob.AddResidualBlock(new ba::ReprojInvDepth(ba::Proj(Vec2(o.u, o.v), o.inv_s, sc.cam), b), &loss,
+                               pb[kp.host].x, pb[o.cam].x, &rhos[o.pt]);
+    }
+    ceres::Solver::Summary sum;
+    ceres::Solve(ceres_opts(true, 10), &cprob, &sum);
+
+    kern::KOptions ko;
+    ko.max_iters = 10;
+    kern::KProblem Pd = P, Pf = P;
+    const kern::KResult rd = kern::ba_solve<double>(Pd, ko);
+    const kern::KResult rf = kern::ba_solve<float>(Pf, ko);
+
+    double max_c_d_cer = 0.0, max_c_f_d = 0.0;
+    for (int k = 2; k < 6; k++) {
+        const Vec3 c_cer = pb[k].get().center();
+        const Vec3 c_d = kcam_to_se3(Pd.cams[k]).center();
+        const Vec3 c_f = kcam_to_se3(Pf.cams[k]).center();
+        max_c_d_cer = std::max(max_c_d_cer, (c_d - c_cer).norm());
+        max_c_f_d = std::max(max_c_f_d, (c_f - c_d).norm());
+    }
+    const double cost_rel_d_cer = std::abs(rd.cost1 - sum.final_cost) / std::max(1.0, sum.final_cost);
+    const double cost_rel_f_d = std::abs(rf.cost1 - rd.cost1) / std::max(1.0, rd.cost1);
+
+    EXPECT(rd.usable && rf.usable);
+    EXPECT(cost_rel_d_cer < 1e-5);
+    EXPECT(max_c_d_cer < 1e-5);
+    EXPECT(max_c_f_d < 1e-3);
+    EXPECT(cost_rel_f_d < 1e-3);
+
+    std::printf("4 ba_invdepth: pts=%zu obs=%zu f64_vs_ceres(c=%.2e m, cost=%.2e), f32_vs_f64(c=%.2e m, cost=%.2e), "
+                "it=%d/%d, arena=%zu B\n",
+                P.pts.size(), P.obs.size(), max_c_d_cer, cost_rel_d_cer, max_c_f_d, cost_rel_f_d,
+                rd.iterations, rf.iterations, rd.arena_bytes);
+}
+
+// ----------------------------------------------------------------------------
+// 5. Visual + IMU BA
+// ----------------------------------------------------------------------------
+void test_ba_vi()
+{
+    const PinholeCamera cam = make_cam();
+    const double huber = std::sqrt(5.991);
+    const SE3 T_bc(so3_exp(Vec3(0.15, -0.1, 0.05)), Vec3(0.05, -0.02, 0.03));
+    const SE3 T_cb = T_bc.inv();
+
+    const std::vector<ImuSample> imu = gen_imu(-0.02, 2.05, 200.0, kTrajBa, kTrajBg);
+    const double times[5] = {0.0, 0.5, 1.0, 1.5, 2.0};
+    std::vector<SE3> T_cw_true(5), T_cw_init(5);
+    std::vector<Vec3> v_true(5), v_init(5), ba_init(5), bg_init(5);
+
+    std::mt19937 rng(505);
+    std::normal_distribution<double> N01(0.0, 1.0);
+    std::uniform_real_distribution<double> Ux(-1.8, 1.8), Uy(-1.2, 1.2), Uz(2.5, 7.0);
+
+    for (int k = 0; k < 5; k++) {
+        const double t = times[k];
+        const SE3 Twb(traj_R(t), traj_p(t));
+        T_cw_true[k] = (Twb * T_bc).inv();
+        v_true[k] = traj_v(t);
+        if (k == 0) {
+            T_cw_init[k] = T_cw_true[k];
+            v_init[k] = v_true[k];
+            ba_init[k] = kTrajBa;
+            bg_init[k] = kTrajBg;
+        } else {
+            const Vec3 dth = Vec3(N01(rng), N01(rng), N01(rng)).normalized() * (1.0 * M_PI / 180.0);
+            const Vec3 dt = Vec3(N01(rng), N01(rng), N01(rng)).normalized() * 0.03;
+            T_cw_init[k] = SE3(T_cw_true[k].R * so3_exp(dth), T_cw_true[k].t + dt);
+            v_init[k] = v_true[k] + Vec3(0.05 * N01(rng), 0.05 * N01(rng), 0.05 * N01(rng));
+            ba_init[k] = kTrajBa + Vec3(0.005 * N01(rng), 0.005 * N01(rng), 0.005 * N01(rng));
+            bg_init[k] = kTrajBg + Vec3(0.001 * N01(rng), 0.001 * N01(rng), 0.001 * N01(rng));
+        }
+    }
+
+    // 200 points visible in >= 2 keyframes
+    std::vector<Vec3> X_true, X_init;
+    struct ViObs {
+        int pt, cam;
+        Vec2 u;
+    };
+    std::vector<ViObs> obs;
+    int tries = 0;
+    while ((int)X_true.size() < 200 && tries < 5000) {
+        tries++;
+        const int ref = (int)X_true.size() % 5;
+        const Vec3 Xc_ref(Ux(rng), Uy(rng), Uz(rng));
+        const Vec3 Xw = T_cw_true[ref].inv() * Xc_ref;
+        std::vector<ViObs> p_obs;
+        for (int k = 0; k < 5; k++) {
+            const Vec3 Xc = T_cw_true[k] * Xw;
+            if (Xc.z() <= 0.5) continue;
+            const Vec2 u = cam.project(Xc);
+            if (!cam.in_bounds(u)) continue;
+            p_obs.push_back({(int)X_true.size(), k, u + Vec2(0.5 * N01(rng), 0.5 * N01(rng))});
+        }
+        if (p_obs.size() < 2) continue;
+        X_true.push_back(Xw);
+        X_init.push_back(Xw + Vec3(N01(rng), N01(rng), N01(rng)).normalized() * 0.05);
+        for (const auto &o : p_obs) obs.push_back(o);
+    }
+    EXPECT((int)X_true.size() == 200);
+
+    // Preintegrate between consecutive keyframes
+    std::vector<ImuPreint> pres(4);
+    for (int k = 0; k < 4; k++) {
+        EXPECT(preintegrate(imu, times[k], times[k + 1], ba_init[k], bg_init[k], imu_noise_default(), &pres[k]));
+    }
+
+    kern::KProblem P;
+    P.fx = cam.fx, P.fy = cam.fy, P.cx = cam.cx, P.cy = cam.cy;
+    P.huber = huber, P.point_dim = 3;
+    put_mat(T_cb.R, P.R_cb);
+    for (int c = 0; c < 3; c++) P.t_cb[c] = T_cb.t[c], P.G[c] = kG[c];
+
+    for (int k = 0; k < 5; k++) {
+        P.cams.push_back(make_kcam(T_cw_init[k], k > 0 ? 1 : 0, k));
+        kern::KVb vb;
+        vb.free = k > 0 ? 1 : 0;
+        for (int c = 0; c < 3; c++) vb.x[c] = v_init[k][c], vb.x[3 + c] = ba_init[k][c], vb.x[6 + c] = bg_init[k][c];
+        P.vbs.push_back(vb);
+    }
+    for (const Vec3 &X : X_init) {
+        kern::KPoint kp;
+        kp.X[0] = X.x(), kp.X[1] = X.y(), kp.X[2] = X.z();
+        P.pts.push_back(kp);
+    }
+    for (const auto &o : obs) P.obs.push_back({o.pt, o.cam, o.u.x(), o.u.y(), 1.0, 1});
+    for (int k = 0; k < 4; k++) P.imus.push_back(fill_kimu(k, k + 1, k, k + 1, pres[k]));
+
+    // Ceres reference
+    std::vector<ba::PoseBlock> pb(5);
+    std::vector<std::array<double, 9>> vbc(5);
+    std::vector<std::array<double, 3>> Xc(X_init.size());
+    for (int k = 0; k < 5; k++) {
+        pb[k].set(T_cw_init[k]);
+        for (int c = 0; c < 3; c++) vbc[k][c] = v_init[k][c], vbc[k][3 + c] = ba_init[k][c], vbc[k][6 + c] = bg_init[k][c];
+    }
+    for (size_t i = 0; i < X_init.size(); i++) Xc[i] = {X_init[i].x(), X_init[i].y(), X_init[i].z()};
+
+    ceres::Problem::Options po;
+    po.manifold_ownership = ceres::DO_NOT_TAKE_OWNERSHIP;
+    po.loss_function_ownership = ceres::DO_NOT_TAKE_OWNERSHIP;
+    ba::PoseManifold pman;
+    ceres::HuberLoss loss(huber);
+    ceres::Problem cprob(po);
+    for (int k = 0; k < 5; k++) {
+        cprob.AddParameterBlock(pb[k].x, 7, &pman);
+        cprob.AddParameterBlock(vbc[k].data(), 9);
+        if (k == 0) {
+            cprob.SetParameterBlockConstant(pb[k].x);
+            cprob.SetParameterBlockConstant(vbc[k].data());
+        }
+    }
+    for (const auto &o : obs) {
+        cprob.AddResidualBlock(new ba::ReprojXYZ(ba::Proj(o.u, 1.0, cam)), &loss, pb[o.cam].x, Xc[o.pt].data());
+    }
+    for (int k = 0; k < 4; k++) {
+        cprob.AddResidualBlock(new ba::ImuCost(pres[k], T_bc, kG), nullptr, pb[k].x, vbc[k].data(), pb[k + 1].x, vbc[k + 1].data());
+    }
+    ceres::Solver::Summary sum;
+    ceres::Solve(ceres_opts(true, 10), &cprob, &sum);
+
+    kern::KOptions ko;
+    ko.max_iters = 10;
+    kern::KProblem Pd = P, Pf = P;
+    const kern::KResult rd = kern::ba_solve<double>(Pd, ko);
+    const kern::KResult rf = kern::ba_solve<float>(Pf, ko);
+
+    double max_c_d_cer = 0.0, max_c_f_d = 0.0;
+    for (int k = 1; k < 5; k++) {
+        const Vec3 c_cer = pb[k].get().center();
+        const Vec3 c_d = kcam_to_se3(Pd.cams[k]).center();
+        const Vec3 c_f = kcam_to_se3(Pf.cams[k]).center();
+        max_c_d_cer = std::max(max_c_d_cer, (c_d - c_cer).norm());
+        max_c_f_d = std::max(max_c_f_d, (c_f - c_d).norm());
+    }
+    const double cost_rel_d_cer = std::abs(rd.cost1 - sum.final_cost) / std::max(1.0, sum.final_cost);
+    const double cost_rel_f_d = std::abs(rf.cost1 - rd.cost1) / std::max(1.0, rd.cost1);
+
+    EXPECT(rd.usable);
+    EXPECT(cost_rel_d_cer < 1e-4);
+    EXPECT(max_c_d_cer < 1e-4);
+    EXPECT(rf.usable);
+    EXPECT(max_c_f_d < 5e-3);
+
+    std::printf("5 ba_vi: pts=%zu obs=%zu imus=%zu f64_vs_ceres(c=%.2e m, cost=%.2e), f32_vs_f64(c=%.2e m, cost=%.2e), "
+                "it=%d/%d, arena=%zu B\n",
+                P.pts.size(), P.obs.size(), P.imus.size(), max_c_d_cer, cost_rel_d_cer, max_c_f_d, cost_rel_f_d,
+                rd.iterations, rf.iterations, rd.arena_bytes);
+}
+
+// ----------------------------------------------------------------------------
+// 6. Arena allocator
+// ----------------------------------------------------------------------------
+void test_arena()
+{
+    unsigned char buf[1024];
+    kern::Arena a;
+    a.init(buf, sizeof(buf));
+    EXPECT(a.used == 0 && a.peak == 0 && a.capacity == 1024);
+
+    void *p1 = a.alloc(1, 64);
+    EXPECT(p1 != nullptr);
+    EXPECT((reinterpret_cast<uintptr_t>(p1) % 64) == 0);
+    const size_t u1 = a.used;
+    EXPECT(u1 > 0 && a.peak == u1);
+
+    const size_t m1 = a.mark();
+    EXPECT(m1 == u1);
+
+    void *p2 = a.alloc(200, 64);
+    EXPECT(p2 != nullptr);
+    EXPECT((reinterpret_cast<uintptr_t>(p2) % 64) == 0);
+    EXPECT(reinterpret_cast<uintptr_t>(p2) >= reinterpret_cast<uintptr_t>(p1) + 64);
+    const size_t peak_after_p2 = a.peak;
+    EXPECT(peak_after_p2 == a.used && peak_after_p2 >= u1 + 200);
+
+    // Exhaustion returns nullptr and does not alter used or peak
+    const size_t rem = a.capacity - a.used;
+    void *p_fail = a.alloc(rem + 1, 64);
+    EXPECT(p_fail == nullptr);
+    EXPECT(a.used == peak_after_p2);
+    EXPECT(a.peak == peak_after_p2);
+
+    // Release restores used while preserving peak
+    a.release(m1);
+    EXPECT(a.used == m1);
+    EXPECT(a.peak == peak_after_p2);
+
+    // Smaller alloc after release stays below peak
+    void *p3 = a.alloc(64, 64);
+    EXPECT(p3 != nullptr);
+    EXPECT((reinterpret_cast<uintptr_t>(p3) % 64) == 0);
+    EXPECT(a.peak == peak_after_p2);
+
+    std::printf("6 arena: cap=%zu u1=%zu peak=%zu used_after_rel=%zu\n", a.capacity, u1, a.peak, a.used);
+}
+
+}  // namespace
+
+int main()
+{
+    test_factor_hooks();
+    test_pose_solve();
+    test_ba_xyz();
+    test_ba_invdepth();
+    test_ba_vi();
+    test_arena();
+    std::printf("%s (%d failures)\n", fails ? "FAILED" : "OK", fails);
+    return fails ? 1 : 0;
+}

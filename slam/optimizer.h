@@ -38,6 +38,9 @@ struct BaParams {
     // if the cost is not finite or grew, or a free keyframe moved more than guard_move x its
     // median scene depth or rotated more than guard_rot_deg
     double guard_move = 0.3, guard_rot_deg = 10.0;
+    // M7 solver: ceres (reference, default) | f64 | f32 | f32c (own kernel, slam/kernel/: double,
+    // float32, float32 with per-phase op counting)
+    std::string kernel = "ceres";
 };
 
 // IMU factors in the local BA (M3 step 4, after the visual-inertial alignment): every free
@@ -79,6 +82,17 @@ struct PosePrior {
     double sigma_r = 0, sigma_p = 0;
 };
 int optimize_pose(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double huber2 = 5.991, const PosePrior *prior = nullptr);
+
+// M7: solver of optimize_pose (ceres | f64 | f32 | f32c), process-wide (single-threaded run)
+void set_pose_kernel(const std::string &k);
+
+// M7 own-kernel counters, accumulated until the caller resets them (per frame in System)
+struct KernelStats {
+    long ba_iters = 0, pose_iters = 0, pose_calls = 0;
+    int ba_dim = 0;
+    size_t ba_arena = 0;
+};
+KernelStats &kernel_stats();
 
 // 6-DoF body pose covariance (M6): Gauss-Newton (J^T J)^-1 over final inliers, mapped to
 // world-frame body pose [dp_wb (m^2), dtheta_wb (rad^2)] using T_bc. Returns false if singular

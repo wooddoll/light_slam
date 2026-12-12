@@ -7,6 +7,8 @@
 #include <map>
 #include <stdexcept>
 
+#include "kernel/opcount.h"
+
 #include <opencv2/calib3d.hpp>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/video/tracking.hpp>
@@ -34,6 +36,8 @@ void SystemParams::declare(Config *c)
     c->declare("ba.outlier_px", "3.0", "local BA outlier threshold (level-0 px)");
     c->declare("ba.guard_move", "0.3", "BA guard: max keyframe move / median depth per BA");
     c->declare("ba.guard_rot_deg", "10", "BA guard: max keyframe rotation per BA (deg)");
+    c->declare("ba.kernel", "ceres", "M7 local / global BA solver: ceres | f64 | f32 | f32c (own kernel; f32c counts ops per phase)");
+    c->declare("track.pose_kernel", "ceres", "M7 pose-only solver: ceres | f64 | f32 | f32c (own kernel)");
     c->declare("init.min_matches", "100", "initialization: minimum matches");
     c->declare("init.min_tri", "50", "initialization: minimum triangulated points");
     c->declare("init.gyro_gate_deg", "0", "initialization: reject the two-view solution if its rotation differs from the gyro by more than this (deg, 0 = off)");
@@ -228,6 +232,10 @@ SystemParams SystemParams::from(const Config &c)
     p.ba.outlier_px = c.num("ba.outlier_px");
     p.ba.guard_move = c.num("ba.guard_move");
     p.ba.guard_rot_deg = c.num("ba.guard_rot_deg");
+    p.ba.kernel = c.str("ba.kernel");
+    p.pose_kernel = c.str("track.pose_kernel");
+    for (const std::string *k : {&p.ba.kernel, &p.pose_kernel})
+        if (*k != "ceres" && *k != "f64" && *k != "f32" && *k != "f32c") throw std::runtime_error("ba.kernel / track.pose_kernel: ceres | f64 | f32 | f32c");
     p.init_min_matches = c.integer("init.min_matches");
     p.init_min_tri = c.integer("init.min_tri");
     p.init_min_parallax_deg = c.num("init.min_parallax_deg");
@@ -419,7 +427,25 @@ SystemParams SystemParams::from(const Config &c)
 std::vector<std::string> System::timing_columns()
 {
     return {"orb_ms", "track_ms", "lm_ms", "tri_ms", "fuse_ms", "ba_ms", "kfcull_ms", "n_kp", "n_inliers", "n_local_kf", "n_local_mp", "n_new_mp", "ba_free", "ba_fixed",
-            "ba_pts", "ba_obs", "ba_outliers", "ba_reject", "ba_scale", "new_depth_ratio", "new_near_frac", "n_kfs", "track_path", "lkf_age_med", "lkf_age_max", "ref_age", "tri_starved", "suspect", "gyro_err_deg", "gyro_bias_dps", "klt_gain", "klt", "klt_ms", "n_klt", "n_klt_inl", "n_seed", "n_seed_m", "lk_ms", "pyr_ms", "n_carry", "n_klt_all", "vi_ms", "ba_imu", "flow_med", "flow_p90", "still", "loop_ms", "pg_ms"};
+            "ba_pts", "ba_obs", "ba_outliers", "ba_reject", "ba_scale", "new_depth_ratio", "new_near_frac", "n_kfs", "track_path", "lkf_age_med", "lkf_age_max", "ref_age", "tri_starved", "suspect", "gyro_err_deg", "gyro_bias_dps", "klt_gain", "klt", "klt_ms", "n_klt", "n_klt_inl", "n_seed", "n_seed_m", "lk_ms", "pyr_ms", "n_carry", "n_klt_all", "vi_ms", "ba_imu", "flow_med", "flow_p90", "still", "loop_ms", "pg_ms", "ba_iters", "ba_dim", "ba_arena_kb", "pose_iters", "pose_calls", "ops_pose", "ops_ba_lin", "ops_ba_schur", "ops_ba_solve", "ops_ba_backsub", "ops_ba_eval", "ops_ba_imu"};
+}
+
+void System::kernel_report()
+{
+    if (p_.ba.kernel == "ceres" && p_.pose_kernel == "ceres") return;
+    KernelStats &ks = kernel_stats();
+    out_->value("ba_iters", (double)ks.ba_iters);
+    out_->value("ba_dim", ks.ba_dim);
+    out_->value("ba_arena_kb", ks.ba_arena / 1024.0);
+    out_->value("pose_iters", (double)ks.pose_iters);
+    out_->value("pose_calls", (double)ks.pose_calls);
+    ks = KernelStats();
+    if (p_.ba.kernel == "f32c" || p_.pose_kernel == "f32c") {
+        using namespace kern;
+        const char *cols[PH_COUNT] = {nullptr, "ops_pose", "ops_ba_lin", "ops_ba_schur", "ops_ba_solve", "ops_ba_backsub", "ops_ba_eval", "ops_ba_imu"};
+        for (int ph = 1; ph < PH_COUNT; ph++) out_->value(cols[ph], (double)g_ops[ph].total());
+        opcount_reset();
+    }
 }
 
 namespace {
@@ -433,6 +459,7 @@ System::System(const Camera &cam, const SystemParams &p, Output *out) : p_(p), m
 {
     cam_.init(cam);
     pyr_.init(p.orb.scale, p.orb.levels);
+    set_pose_kernel(p_.pose_kernel);
     map_.params = p.map;
     prev_map_.params = p.map;
     if (!p_.map_load.empty()) {

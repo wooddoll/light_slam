@@ -155,6 +155,7 @@ int main(int argc, char **argv)
                 out.pose(f.t, qa, Twb.t.data());
                 n_out++;
             }
+            sys->kernel_report();
         } else {
             PhaseTimer total(&out, "total_ms");
             GtPose g;

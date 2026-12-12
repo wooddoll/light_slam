@@ -11,10 +11,68 @@
 #include <ceres/ceres.h>
 
 #include "ba_costs.h"
+#include "kernel/ba_kernel.h"
+#include "kernel/real.h"
 
 namespace ls {
+
+KernelStats &kernel_stats()
+{
+    static KernelStats s;
+    return s;
+}
+
 namespace {
 using namespace ba;
+
+int g_pose_kernel = 0;  // 0 ceres, 1 f64, 2 f32, 3 f32 counted
+
+int kernel_code(const std::string &k)
+{
+    if (k == "f64") return 1;
+    if (k == "f32") return 2;
+    if (k == "f32c") return 3;
+    return 0;
+}
+
+kern::KResult kern_ba(int code, kern::KProblem &P, const kern::KOptions &o)
+{
+    if (code == 1) return kern::ba_solve<double>(P, o);
+    if (code == 3) return kern::ba_solve<kern::cfloat>(P, o);
+    return kern::ba_solve<float>(P, o);
+}
+
+kern::KResult kern_pose(int code, kern::KPoseProblem &P, const kern::KOptions &o)
+{
+    if (code == 1) return kern::pose_solve<double>(P, o);
+    if (code == 3) return kern::pose_solve<kern::cfloat>(P, o);
+    return kern::pose_solve<float>(P, o);
+}
+
+void put_cam(const SE3 &T, kern::KCam *c)
+{
+    for (int r = 0; r < 3; r++) {
+        for (int k = 0; k < 3; k++) c->R[3 * r + k] = T.R(r, k);
+        c->t[r] = T.t[r];
+    }
+}
+
+SE3 get_cam(const kern::KCam &c)
+{
+    SE3 T;
+    for (int r = 0; r < 3; r++) {
+        for (int k = 0; k < 3; k++) T.R(r, k) = c.R[3 * r + k];
+        T.t[r] = c.t[r];
+    }
+    T.orthonormalize();
+    return T;
+}
+
+void put_mat(const Mat3 &M, double *d)
+{
+    for (int r = 0; r < 3; r++)
+        for (int k = 0; k < 3; k++) d[3 * r + k] = M(r, k);
+}
 
 ceres::Solver::Options solver_options(int iters, bool schur)
 {
@@ -34,11 +92,16 @@ struct ObsRef {
     int idx;
 };
 
+BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vector<KeyFrame *> &fixed_kfs,
+                    const std::vector<MapPoint *> &pts, const PinholeCamera &cam, const Pyramid &pyr, const BaParams &p, int iters1,
+                    int iters2, const ImuBa *imu);
+
 // the BA core shared by local and global BA
 BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vector<KeyFrame *> &fixed_kfs,
                const std::vector<MapPoint *> &pts, const PinholeCamera &cam, const Pyramid &pyr, const BaParams &p, int iters1,
                int iters2, const ImuBa *imu = nullptr)
 {
+    if (kernel_code(p.kernel) != 0) return run_ba_kern(map, free_kfs, fixed_kfs, pts, cam, pyr, p, iters1, iters2, imu);
     BaStats st;
     st.n_free = (int)free_kfs.size(), st.n_fixed = (int)fixed_kfs.size();
     IdMap<KeyFrame, std::unique_ptr<PoseBlock>> poses;
@@ -294,10 +357,348 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
     return st;
 }
 
+// M7: the same BA on the own kernel (slam/kernel/ba_kernel.h). Problem selection (host,
+// up-front outliers, IMU chain, gauge), the two passes, the divergence guard and the write-back
+// mirror run_ba line by line; only the solver differs. Kept as a separate copy so that the
+// Ceres path stays byte-identical (dev_plan: new options default off).
+BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vector<KeyFrame *> &fixed_kfs,
+                    const std::vector<MapPoint *> &pts, const PinholeCamera &cam, const Pyramid &pyr, const BaParams &p, int iters1,
+                    int iters2, const ImuBa *imu)
+{
+    const int code = kernel_code(p.kernel);
+    BaStats st;
+    st.n_free = (int)free_kfs.size(), st.n_fixed = (int)fixed_kfs.size();
+    kern::KProblem P;
+    P.fx = cam.fx, P.fy = cam.fy, P.cx = cam.cx, P.cy = cam.cy;
+    P.huber = std::sqrt(p.huber2);
+    const bool inv = p.point == "invdepth";
+    P.point_dim = inv ? 1 : 3;
+    P.rho_min = 1e-6;
+    IdMap<KeyFrame, int> ci;  // keyframe -> camera index
+    IdMap<KeyFrame, bool> is_free;
+    auto add_cam = [&](KeyFrame *k, bool fr) {
+        kern::KCam c;
+        put_cam(k->T_cw, &c);
+        c.pose_free = fr;
+        ci[k] = (int)P.cams.size();
+        is_free[k] = fr;
+        P.cams.push_back(c);
+    };
+    for (auto *k : free_kfs) add_cam(k, true);
+    for (auto *k : fixed_kfs) add_cam(k, false);
+
+    std::vector<KeyFrame *> host(pts.size(), nullptr);
+    std::vector<int> kidx(pts.size(), -1);  // map point -> kernel point index (-1: not used)
+    struct ORef {
+        MapPoint *p;
+        KeyFrame *k;
+        int idx;
+    };
+    std::vector<ORef> obs;
+    std::vector<std::pair<MapPoint *, KeyFrame *>> pre_out;
+    for (size_t i = 0; i < pts.size(); i++) {
+        MapPoint *mp = pts[i];
+        if (!mp->X.allFinite()) continue;
+        const auto so = mp->sorted_obs();
+        kern::KPoint kp;
+        Vec3 bearing(0, 0, 1);
+        double rho = 0;
+        if (inv) {
+            int best_oct = 99;
+            for (auto &o : so) {
+                if (!is_free.count(o.first) || !is_free[o.first]) continue;
+                const int oc = o.first->f->kps[o.second].octave;
+                if (oc < best_oct) best_oct = oc, host[i] = o.first;
+            }
+            if (!host[i]) continue;
+            const Vec3 Xh = host[i]->T_cw * mp->X;
+            if (Xh.z() <= 1e-6) {
+                host[i] = nullptr;
+                continue;
+            }
+            const Vec2 n = cam.normalize(host[i]->f->kpu[mp->obs.at(host[i])]);
+            bearing = Vec3(n.x(), n.y(), 1.0);
+            rho = 1.0 / Xh.z();
+            for (int c = 0; c < 3; c++) kp.b[c] = bearing[c];
+            kp.rho = rho;
+            kp.host = ci[host[i]];
+        } else {
+            for (int c = 0; c < 3; c++) kp.X[c] = mp->X[c];
+        }
+        const int pi = (int)P.pts.size();
+        int n_res = 0;
+        const Vec3 X0 = inv ? Vec3(host[i]->T_cw.inv() * Vec3(bearing / rho)) : mp->X;
+        for (auto &o : so) {
+            auto it = ci.find(o.first);
+            if (it == ci.end()) continue;
+            if (inv && o.first == host[i]) continue;
+            if ((o.first->T_cw * X0).z() < 1e-6) {
+                pre_out.push_back({mp, o.first});
+                continue;
+            }
+            const int oc = o.first->f->kps[o.second].octave;
+            const Vec2 &u = o.first->f->kpu[o.second];
+            kern::KObs ko;
+            ko.pt = pi, ko.cam = it->second, ko.u = u.x(), ko.v = u.y(), ko.inv_s = 1.0 / pyr.s[oc];
+            P.obs.push_back(ko);
+            obs.push_back({mp, o.first, o.second});
+            n_res++;
+        }
+        if (n_res == 0) {
+            if (inv) host[i] = nullptr;
+            continue;
+        }
+        kidx[i] = pi;
+        P.pts.push_back(kp);
+        st.n_points++;
+    }
+    st.n_obs = (int)obs.size();
+    // IMU factors: free keyframe <- time predecessor
+    IdMap<KeyFrame, int> vbi;
+    if (imu && imu->imu && !imu->imu->empty()) {
+        const SE3 T_cb = imu->T_bc.inv();
+        put_mat(T_cb.R, P.R_cb);
+        for (int c = 0; c < 3; c++) P.t_cb[c] = T_cb.t[c], P.G[c] = imu->G[c];
+        IdMap<KeyFrame, KeyFrame *> pred;
+        for (size_t i = 1; i < imu->chain.size(); i++) pred[imu->chain[i]] = imu->chain[i - 1];
+        auto vb_of = [&](KeyFrame *k, bool fixed) -> int {
+            auto it = vbi.find(k);
+            if (it != vbi.end()) return it->second;
+            kern::KVb v;
+            for (int c = 0; c < 3; c++) v.x[c] = k->v[c], v.x[3 + c] = k->ba[c], v.x[6 + c] = k->bg[c];
+            v.free = !fixed;
+            vbi[k] = (int)P.vbs.size();
+            P.vbs.push_back(v);
+            return vbi[k];
+        };
+        for (KeyFrame *kj : free_kfs) {
+            auto pi = pred.find(kj);
+            if (!kj->has_imu || kj->imu_break || pi == pred.end()) continue;
+            KeyFrame *ki = pi->second;
+            if (!ki->has_imu || kj->t - ki->t > imu->max_dt) continue;
+            ImuPreint pre;
+            if (!preintegrate(*imu->imu, ki->t, kj->t, ki->ba, ki->bg, imu->noise, &pre)) continue;
+            if (!ci.count(ki)) add_cam(ki, false);  // predecessor outside the window: fixed
+            const bool fi = !is_free[ki];
+            kern::KImu f;
+            f.ci = ci[ki], f.cj = ci[kj];
+            f.vi = vb_of(ki, fi), f.vj = vb_of(kj, false);
+            f.dt = pre.dt;
+            put_mat(pre.dR, f.dR), put_mat(pre.J_R_bg, f.JRbg), put_mat(pre.J_v_ba, f.Jvba), put_mat(pre.J_v_bg, f.Jvbg);
+            put_mat(pre.J_p_ba, f.Jpba), put_mat(pre.J_p_bg, f.Jpbg);
+            for (int c = 0; c < 3; c++) f.dv[c] = pre.dv[c], f.dp[c] = pre.dp[c], f.ba[c] = pre.ba[c], f.bg[c] = pre.bg[c];
+            for (int r = 0; r < 9; r++)
+                for (int c = 0; c < 9; c++) f.Linv[9 * r + c] = pre.Linv(r, c);
+            f.wa = 1.0 / (pre.noise.acc_w * std::sqrt(pre.dt));
+            f.wg = 1.0 / (pre.noise.gyr_w * std::sqrt(pre.dt));
+            P.imus.push_back(f);
+            st.n_imu++;
+        }
+        if (imu->zupt_sigma > 0)
+            for (KeyFrame *k : free_kfs)
+                if (k->still && vbi.count(k)) P.zupts.push_back({vbi[k], 1.0 / imu->zupt_sigma, imu->zupt_huber});
+        if (imu->use_wheel)
+            for (KeyFrame *k : free_kfs)
+                if (k->has_wheel && vbi.count(k) && ci.count(k)) {
+                    kern::KWheel w;
+                    w.cam = ci[k], w.vb = vbi[k];
+                    put_mat(imu->T_bi.R * imu->T_bc.R, w.Rbic);
+                    const double vx = imu->wheel_scale * k->wheel_vx, wz = k->wheel_wz;
+                    w.vpred[0] = vx - wz * imu->T_bi.t.y(), w.vpred[1] = wz * imu->T_bi.t.x(), w.vpred[2] = 0.0;
+                    w.w[0] = 1.0 / imu->wheel_sigma_v, w.w[1] = w.w[2] = 1.0 / imu->wheel_sigma_nh;
+                    w.huber = imu->wheel_huber;
+                    P.wheels.push_back(w);
+                }
+    }
+    // gauge
+    bool any_fixed = false;
+    for (auto &kv : is_free)
+        if (!kv.second) any_fixed = true;
+    if (!any_fixed && !free_kfs.empty()) {
+        KeyFrame *k0 = *std::min_element(free_kfs.begin(), free_kfs.end(), [](KeyFrame *a, KeyFrame *b) { return a->id < b->id; });
+        P.cams[ci[k0]].pose_free = 0;
+    }
+    if (obs.empty()) return st;
+
+    auto pose_of = [&](KeyFrame *k) { return get_cam(P.cams[ci[k]]); };
+    IdMap<MapPoint, size_t> pidx;
+    for (size_t i = 0; i < pts.size(); i++) pidx[pts[i]] = i;
+    auto point_of = [&](size_t i) -> Vec3 {
+        const kern::KPoint &q = P.pts[kidx[i]];
+        if (inv) return pose_of(host[i]).inv() * Vec3(Vec3(q.b[0], q.b[1], q.b[2]) / q.rho);
+        return Vec3(q.X[0], q.X[1], q.X[2]);
+    };
+    auto is_outlier = [&](const ORef &o) {
+        const Vec3 Xc = pose_of(o.k) * point_of(pidx[o.p]);
+        if (Xc.z() <= 0) return true;
+        const int oc = o.k->f->kps[o.idx].octave;
+        const double th = p.outlier_px * pyr.s[oc];
+        return (cam.project(Xc) - o.k->f->kpu[o.idx]).squaredNorm() > th * th;
+    };
+
+    kern::KOptions ko;
+    ko.max_iters = iters1;
+    kern::KResult r1 = kern_ba(code, P, ko), r = r1;
+    st.cost0 = r1.cost0;
+    KernelStats &ks = kernel_stats();
+    ks.ba_iters += r1.iterations, ks.ba_dim = std::max(ks.ba_dim, r1.n_dim);
+    ks.ba_arena = std::max(ks.ba_arena, r1.arena_bytes);
+    if (std::getenv("LS_BA_DEBUG"))
+        std::fprintf(stderr, "kern ba pass1: %s it %d ok %d inv %d cost %g -> %g dim %d arena %zu\n", r1.message, r1.iterations, r1.successful,
+                     r1.invalid, r1.cost0, r1.cost1, r1.n_dim, r1.arena_bytes);
+    std::vector<char> out(obs.size(), 0);
+    for (size_t j = 0; j < obs.size(); j++)
+        if (is_outlier(obs[j])) {
+            out[j] = 1;
+            P.obs[j].active = 0;
+        }
+    const bool any_res = std::any_of(P.obs.begin(), P.obs.end(), [](const kern::KObs &o) { return o.active != 0; }) || !P.imus.empty() ||
+                         !P.zupts.empty() || !P.wheels.empty();
+    if (any_res) {
+        ko.max_iters = iters2;
+        r = kern_ba(code, P, ko);
+        ks.ba_iters += r.iterations, ks.ba_dim = std::max(ks.ba_dim, r.n_dim);
+        ks.ba_arena = std::max(ks.ba_arena, r.arena_bytes);
+        if (std::getenv("LS_BA_DEBUG"))
+            std::fprintf(stderr, "kern ba pass2: %s it %d ok %d inv %d cost %g -> %g\n", r.message, r.iterations, r.successful, r.invalid, r.cost0,
+                         r.cost1);
+    }
+    st.cost1 = r.cost1;
+    // divergence guard
+    {
+        const bool finite = std::isfinite(st.cost0) && std::isfinite(st.cost1);
+        if (!finite || !r.usable) {
+            char b[200];
+            std::snprintf(b, sizeof b, "cost not finite / unusable (cost0 %g cost1 %g, %s)", st.cost0, st.cost1, r.message);
+            st.reject_reason = b;
+        }
+        for (auto *k : free_kfs) {
+            if (!st.reject_reason.empty()) break;
+            const SE3 Tn = pose_of(k);
+            const double depth = std::max(1e-6, k->median_depth());
+            const double move = (Tn.center() - k->T_cw.center()).norm();
+            const double rot = Eigen::AngleAxisd(Tn.R * k->T_cw.R.transpose()).angle() * 180.0 / M_PI;
+            if (!Tn.t.allFinite() || move > p.guard_move * depth || rot > p.guard_rot_deg) {
+                char b[160];
+                std::snprintf(b, sizeof b, "keyframe %ld moved %.3f (depth %.3f) rotated %.1f deg", k->id, move, depth, rot);
+                st.reject_reason = b;
+            }
+        }
+        if (!st.reject_reason.empty()) {
+            st.rejected = true;
+            return st;
+        }
+    }
+    {
+        std::vector<KeyFrame *> all(free_kfs);
+        all.insert(all.end(), fixed_kfs.begin(), fixed_kfs.end());
+        std::sort(all.begin(), all.end(), [](KeyFrame *a, KeyFrame *b) { return a->id < b->id; });
+        double l0 = 0, l1 = 0;
+        for (size_t i = 1; i < all.size(); i++) {
+            l0 += (all[i]->T_cw.center() - all[i - 1]->T_cw.center()).norm();
+            l1 += (pose_of(all[i]).center() - pose_of(all[i - 1]).center()).norm();
+        }
+        st.scale_ratio = l0 > 0 ? l1 / l0 : 1.0;
+    }
+    for (auto &kv : ci)
+        if (is_free[kv.first]) kv.first->T_cw = pose_of(kv.first);
+    for (auto &kv : vbi)
+        if (is_free[kv.first]) {
+            const double *d = P.vbs[kv.second].x;
+            if (!std::all_of(d, d + 9, [](double v) { return std::isfinite(v); })) continue;
+            kv.first->v = Vec3(d[0], d[1], d[2]), kv.first->ba = Vec3(d[3], d[4], d[5]), kv.first->bg = Vec3(d[6], d[7], d[8]);
+        }
+    for (size_t i = 0; i < pts.size(); i++) {
+        if (kidx[i] < 0) continue;
+        const Vec3 Xn = point_of(i);
+        if (Xn.allFinite()) pts[i]->X = Xn;
+    }
+    for (size_t j = 0; j < obs.size(); j++) {
+        if (!out[j]) {
+            const Vec3 Xc = obs[j].k->T_cw * obs[j].p->X;
+            const int oc = obs[j].k->f->kps[obs[j].idx].octave;
+            const double th = p.outlier_px * pyr.s[oc];
+            out[j] = Xc.z() <= 0 || (cam.project(Xc) - obs[j].k->f->kpu[obs[j].idx]).squaredNorm() > th * th;
+        }
+        if (out[j] && !obs[j].p->bad) {
+            map.erase_obs(obs[j].p, obs[j].k);
+            st.n_outliers++;
+        }
+    }
+    for (auto &po : pre_out)
+        if (!po.first->bad && po.first->obs.count(po.second)) {
+            map.erase_obs(po.first, po.second);
+            st.n_outliers++;
+        }
+    for (auto *mp : pts)
+        if (!mp->bad) map.update_normal_depth(mp, pyr);
+    return st;
+}
+
 }  // namespace
+
+void set_pose_kernel(const std::string &k) { g_pose_kernel = kernel_code(k); }
+
+static int optimize_pose_kern(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double huber2, const PosePrior *prior)
+{
+    std::vector<int> idx;
+    for (int i = 0; i < (int)f.mps.size(); i++)
+        if (f.mps[i] && !f.mps[i]->bad) idx.push_back(i);
+    if (idx.size() < 3) return 0;
+    kern::KPoseProblem P;
+    P.fx = cam.fx, P.fy = cam.fy, P.cx = cam.cx, P.cy = cam.cy, P.huber = std::sqrt(huber2);
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 3; c++) P.R[3 * r + c] = f.T_cw.R(r, c);
+        P.t[r] = f.T_cw.t[r];
+    }
+    for (int i : idx) {
+        kern::KPoseObs o;
+        const Vec3 &X = f.mps[i]->X;
+        o.X[0] = X.x(), o.X[1] = X.y(), o.X[2] = X.z();
+        o.u = f.f->kpu[i].x(), o.v = f.f->kpu[i].y(), o.inv_s = 1.0 / pyr.s[f.f->kps[i].octave];
+        P.obs.push_back(o);
+    }
+    if (prior) {
+        put_mat(prior->T_cw.R, P.prior.R);
+        const Vec3 c = prior->T_cw.center();
+        for (int k = 0; k < 3; k++) P.prior.c[k] = c[k];
+        P.prior.wr = 1.0 / prior->sigma_r, P.prior.wp = 1.0 / prior->sigma_p;
+    }
+    kern::KOptions ko;
+    ko.max_iters = 10;
+    std::vector<char> outl(f.mps.size(), 0);
+    int inliers = 0;
+    KernelStats &ks = kernel_stats();
+    SE3 T = f.T_cw;
+    for (int pass = 0; pass < 2; pass++) {
+        int n = 0;
+        for (size_t j = 0; j < idx.size(); j++) P.obs[j].active = !outl[idx[j]], n += !outl[idx[j]];
+        if (n < 3) break;
+        const kern::KResult r = kern_pose(g_pose_kernel, P, ko);
+        ks.pose_iters += r.iterations;
+        ks.pose_calls++;
+        for (int a = 0; a < 3; a++) {
+            for (int c = 0; c < 3; c++) T.R(a, c) = P.R[3 * a + c];
+            T.t[a] = P.t[a];
+        }
+        T.orthonormalize();
+        inliers = 0;
+        for (int i : idx) {
+            const Vec3 Xc = T * f.mps[i]->X;
+            const int oc = f.f->kps[i].octave;
+            const double chi2 = Xc.z() <= 0 ? 1e9 : (cam.project(Xc) - f.f->kpu[i]).squaredNorm() * pyr.inv_s2[oc];
+            outl[i] = chi2 > huber2;
+            inliers += !outl[i];
+        }
+    }
+    f.T_cw = T;
+    for (int i : idx) f.outlier[i] = outl[i];
+    return inliers;
+}
 
 int optimize_pose(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double huber2, const PosePrior *prior)
 {
+    if (g_pose_kernel != 0) return optimize_pose_kern(f, cam, pyr, huber2, prior);
     PoseBlock pb;
     pb.set(f.T_cw);
     ceres::Problem::Options po;
