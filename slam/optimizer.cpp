@@ -538,6 +538,8 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
 
     kern::KOptions ko;
     ko.max_iters = iters1;
+    ko.model_stop = p.model_stop;
+    ko.max_ops = p.max_ops;
     kern::KResult r1 = kern_ba(code, P, ko), r = r1;
     st.cost0 = r1.cost0;
     KernelStats &ks = kernel_stats();
@@ -813,9 +815,13 @@ BaStats local_ba(Map &map, KeyFrame *kf, const PinholeCamera &cam, const Pyramid
         ranked.reserve(pts.size());
         for (MapPoint *mp : pts) {
             int fobs = 0;
-            for (const auto &o : mp->obs)
+            bool in_cur = false;
+            for (const auto &o : mp->obs) {
+                if (o.first == kf) in_cur = true;
                 if (o.first->local_ba_for == kf->id) fobs++;
-            ranked.push_back({fobs * 1000 + (int)mp->obs.size(), mp});
+            }
+            // M7-4: prioritize points observed by the newest KF so capping never starves fresh tracks
+            ranked.push_back({(in_cur ? 1000000 : 0) + fobs * 1000 + (int)mp->obs.size(), mp});
         }
         std::partial_sort(ranked.begin(), ranked.begin() + p.max_pts, ranked.end(), [](const auto &a, const auto &b) {
             return a.first != b.first ? a.first > b.first : a.second->id > b.second->id;

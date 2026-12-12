@@ -37,6 +37,8 @@ void SystemParams::declare(Config *c)
     c->declare("ba.guard_move", "0.3", "BA guard: max keyframe move / median depth per BA");
     c->declare("ba.guard_rot_deg", "10", "BA guard: max keyframe rotation per BA (deg)");
     c->declare("ba.kernel", "ceres", "M7 local / global BA solver: ceres | f64 | f32 | f32c (own kernel; f32c counts ops per phase)");
+    c->declare("ba.model_stop", "0", "M7-4 own kernel early stop: stop LM when predicted decrease <= model_stop * cost (0 = off)");
+    c->declare("ba.max_ops", "0", "M7-4 own kernel op budget per BA pass (0 = off)");
     c->declare("track.pose_kernel", "ceres", "M7 pose-only solver: ceres | f64 | f32 | f32c (own kernel)");
     c->declare("init.min_matches", "100", "initialization: minimum matches");
     c->declare("init.min_tri", "50", "initialization: minimum triangulated points");
@@ -233,6 +235,8 @@ SystemParams SystemParams::from(const Config &c)
     p.ba.guard_move = c.num("ba.guard_move");
     p.ba.guard_rot_deg = c.num("ba.guard_rot_deg");
     p.ba.kernel = c.str("ba.kernel");
+    p.ba.model_stop = c.num("ba.model_stop");
+    p.ba.max_ops = (long long)c.integer("ba.max_ops");
     p.pose_kernel = c.str("track.pose_kernel");
     for (const std::string *k : {&p.ba.kernel, &p.pose_kernel})
         if (*k != "ceres" && *k != "f64" && *k != "f32" && *k != "f32c") throw std::runtime_error("ba.kernel / track.pose_kernel: ceres | f64 | f32 | f32c");

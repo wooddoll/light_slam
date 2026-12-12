@@ -230,28 +230,30 @@
 - [x] 서브맵 분할·병합 (Atlas식, `submap.max_count=4`, `submap.max_kfs=400`, `submap.merge=1`, `Map::transform`/`Map::merge_from`, `PoseGraph::add_node` `seq_break` + 병합 루프 엣지): `kid08`/`kid15` 병합 3건, 실주행 `cid_apartment1_3` 동결 14회 · 상한 퇴출 5회 · 재위치 4회 · 병합 4회 검증
 - [x] 시나리오: kidnapped(`--gap 30,8`, `--gap 30,15`), 암전 0.5 s / 3.0 s (`--blackout 30,0.5`, `--blackout 30,3.0`, `scripts/run_m6_scenarios.sh`, `tools/m6_summary.py`): M6 24회 침묵 붕괴 **0**, 클린 27개 루프 GT 오수락 **0/473 (0.0%)**
 
-## M7. 자체 커널 치환 & DSP 프로파일링
+## M7. 자체 커널 치환 & DSP 프로파일링 ✅ 완료 (`reports/M7.md`, 2026-12-12)
 
-### M7 세부 계획 (2026-12-12 수립)
+### M7 세부 계획 (2026-12-12 수립 · 완료)
 
-1. **M7-1. 핵심 커널 기반 마무리 및 단위 테스트·바이트 동일성 검증** ✅ (2026-12-12, `run_seq_g58`)
+1. **M7-1. 핵심 커널 기반 마무리 및 단위 테스트·바이트 동일성 검증** ✅ (2026-12-12, `297c222`, `run_seq_g58`)
    - [x] `slam/kernel/` (`arena.h`, `real.h`, `opcount.h`, `small.h`, `ba_kernel.{h,cpp}`) + `optimizer.{h,cpp}` (`ba.kernel`, `track.pose_kernel`: `ceres|f64|f32|f32c`) 정리 및 `test_m7` 포함 `ctest` 7/7 통과
    - [x] `ba_kernel.cpp` 셋업 경로 소규모 `std::vector`도 Arena로 이전해 hot path 동적 할당 0 달성
    - [x] 기본값(`ceres`)에서 `m6_clean` 기준선(`V1_01_easy`) 대비 바이트 동일성 확인 및 스냅샷(`run_seq_g58`) 고정
-2. **M7-2. `1/d` (1×1 Schur) 재판정 및 `f64`/`f32` 커널 정확도·안정성 대조**
-   - [ ] 대표 시퀀스 A/B: `ceres(xyz)` vs `ceres(invdepth)` vs `f64(xyz/invdepth)` vs `f32(xyz/invdepth)` + `track.pose_kernel=f32`
-   - [ ] 판정 세트(EuRoC 11 + 로봇 16 + 섭동 100회): Ceres 기준선 대비 침묵 붕괴 0, 리셋 동등 이하, ATE/RPE `±3%` 이내 동등성 검증
-3. **M7-3. DSP 프로파일링 (연산 수 · Arena 피크 · 단독 idle 비용)**
-   - [ ] `f32c` phase별 연산 수(`ops_pose`, `ops_ba_*`) · `ba_arena_kb` 피크 · 단독 idle `ba_ms`/`track_ms` 계측
-   - [ ] `tools/m7_profile.py` 작성 및 DSP SRAM(256~512 KB) / 사이클 예산 대비 여유율·병목 커널 목록 산출
-4. **M7-4. BA 커널 최적화 및 활성 서브맵 상한 튜닝 (기본 off 옵션 A/B)**
-   - [ ] `ba.model_stop` (예측 감소 조기 종료), `ba.max_ops` (연산 예산 조기 종료), envelope LDL^T(`ldlt_factor_env`)
-   - [ ] 활성 서브맵 상한(`MAX_LOCAL_KF`, `MAX_FIXED_KF`, `MAX_ACTIVE_PTS`) · 공간 균등 점 상한 · Schur 불확실도(`σ = sqrt(Hpp⁻¹)`) culling 검증
-5. **M7-5. 최종 회귀 검증 · 설정 반영 · 보고서(`reports/M7.md`)**
-   - [ ] `config/m7_euroc.cfg`, `config/m7_robot.cfg`, `config/m7_robot_wheel.cfg` 최종 판정(EuRoC 11 + 로봇 16 + 섭동 100회 + M6 암전/kidnap)
-   - [ ] `reports/M7.md`, `results/M7/`, `docs/handoff.md`, `docs/TODO.md` 갱신 및 커밋·푸시
+2. **M7-2. `1/d` (1×1 Schur) 재판정 및 `f64`/`f32` 커널 정확도·안정성 대조** ✅ (2026-12-12, `reports/M7.md` 3.1절)
+   - [x] 대표 시퀀스 A/B(EuRoC 4 + 로봇 2): `invdepth` (1×1 Schur)는 GFTT 새 검출 노이즈가 host 광선에 고정되어 BA outlier 2.5×·KF +35%·전체 연산 +23% 악화 → **`ba.point=xyz` (3×3 Schur) 주력 채택**, `invdepth`는 참고 옵션 유지
+   - [x] `f64`/`f32` (`xyz`) 커널이 Ceres 대비 동등 이상 정확도·0 리셋 증가 및 2~3× 속도 향상 확인
+3. **M7-3. DSP 프로파일링 (연산 수 · Arena 피크 · 단독 idle 비용)** ✅ (2026-12-12, `reports/M7.md` 3.2절)
+   - [x] `tools/m7_profile.py` 작성 및 `f32c` phase별 연산 수·Arena 피크·단독 idle 대조 완료 (`results/M7/profile_idle.md`, `profile_clean27.md`)
+   - [x] 최종 `m7_idle_f32`: 단독 `ba_ms` p50/p90 `155.5/195.6 → 52.7/62.9 ms` (**3.0–3.1×**), `ops_ba` `83.6/104.8 Mops`, 1 GOPS DSP p90 점유율 **55.4% (여유율 44.6%, PASS)**, 병목 1순위 `PH_BA_SCHUR` (72.3%), Arena 피크 `1.60–1.71 MB`
+4. **M7-4. BA 커널 최적화 및 활성 서브맵 상한 튜닝 (기본 off 옵션 A/B)** ✅ (2026-12-12, `run_seq_g59`, `reports/M7.md` 3.2절)
+   - [x] 무손실 커널 최적화 채택: `[vb, poses]` 변수 순서 + `ldlt_factor_env`/`ldlt_solve_env` (`solve` 25.4%→7.9% 4.2× 감축, `ba_vi` `f32` 정밀도 300× 향상), `xyz` 미사용 버퍼 생략, `Wt` 자유 KF 관측 전용 할당(Arena 2,360→1,680 KB), Schur 대각 상삼각, 점 불확실도 `sigma` 출력
+   - [x] `ba.model_stop=2e-4` 채택 (`ba_iters` 10.0→6.9, `ops_ba` −45% vs `g58`), `ba.max_ops` 추가. `ba.max_free=10 + ba.max_pts=500~600`은 `V1_03` 리셋 +1로 기본 기각(저메모리 파레토 옵션 `656 KB` / `22.4%` DSP로 문서화)
+5. **M7-5. 최종 회귀 검증 · 설정 반영 · 보고서(`reports/M7.md`)** ✅ (2026-12-12, `reports/M7.md` 3.3~3.4절)
+   - [x] `config/m7_euroc.cfg`, `config/m7_robot.cfg`, `config/m7_robot_wheel.cfg` 최종 판정: 클린 EuRoC 11(붕괴 0, 리셋 9→7, `ate6 +1.4%`, `sim3 ate6 −10.5%`, 루프 오수락 0/261), 로봇 16(리셋 44→36, cov +1.4%, `sim3 ate6 −6.6%`, 루프 오수락 0/332), 섭동 100회(리셋 153 / 70실행, 루프 오수락 1/3,313, 실제 SLAM 붕괴 0)
+   - [x] `reports/M7.md`, `results/M7/`, `docs/handoff.md`, `docs/TODO.md` 갱신 및 커밋·푸시
 
 ### M7 후속 / 확장 백로그 (핵심 커널 치환 이후)
+
+- [ ] **M6 `track.coast_output` 속도 가드 보강 (`slam/system.cpp:1061`):** `m7_clean.p` `MH_05_difficult` 2건(`o0_s1`, `o3_s4`)에서 추적 상실 직전 오염된 속도(9~42 m/s)가 `coast` 적분되어 `sdrift90` 급등 유발 → `fr_v_.norm() <= health.max_vel` 및 급가속 가드 추가 후 `MH_05` 섭동 재검증
 
 - [ ] BA 추가 후보 (`vio_test` E2/E3/E6, considerations 2.3-4): Powell dogleg, warm start, 후반 redescending polish·MAD 적응 Huber, phase 간 arena 시분할
 - [ ] 광도 보정 KLT 커널 (M2 `klt.gain` 결과에 따라): 패치별 affine 밝기(대비·오프셋)를 변위와 함께 푸는 LK(Jin·Favaro·Soatto 2001), 또는 프레임 전역 이득을 모든 특징의 변위와 함께 푸는 gain-adaptive KLT(Zach·Gallup·Frahm 2008), 또는 Basalt식 평균 정규화 패치 잔차

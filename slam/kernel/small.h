@@ -175,6 +175,55 @@ inline void ldlt_solve(int n, const T *A, const T *inv_d, T *b)
     }
 }
 
+// Envelope-restricted LDL^T (from vio_test core/include/vio/kernels.h, commit 7c6288e):
+// env[i] <= i is the first nonzero column in row i of symmetric A (upper triangle filled).
+// Identical math to ldlt_factor/ldlt_solve while skipping leading zeros outside the skyline.
+template <class T>
+inline int ldlt_factor_env(int n, T *A, const int *env, T *inv_d, T *tmp, T *d)
+{
+    for (int i = 0; i < n; i++)
+        for (int j = env[i]; j < i; j++) A[i * n + j] = A[j * n + i];
+    for (int j = 0; j < n; j++) {
+        T dj = A[j * n + j];
+        const int ej = env[j];
+        for (int k = ej; k < j; k++) {
+            const T ljk = A[j * n + k];
+            const T t = ljk * d[k];
+            tmp[k] = t;
+            dj -= ljk * t;
+        }
+        if (!(dj > T(0.0)) || !is_finite(dj)) return -1;
+        const T id = T(1.0) / dj;
+        d[j] = dj;
+        inv_d[j] = id;
+        for (int i = j + 1; i < n; i++) {
+            const int ei = env[i];
+            if (j < ei) continue;
+            T s = A[i * n + j];
+            const int k0 = ei > ej ? ei : ej;
+            for (int k = k0; k < j; k++) s -= A[i * n + k] * tmp[k];
+            A[i * n + j] = s * id;
+        }
+    }
+    return 0;
+}
+template <class T>
+inline void ldlt_solve_env(int n, const T *A, const int *env, const T *inv_d, T *b)
+{
+    for (int i = 0; i < n; i++) {
+        T s = b[i];
+        for (int k = env[i]; k < i; k++) s -= A[i * n + k] * b[k];
+        b[i] = s;
+    }
+    for (int i = 0; i < n; i++) b[i] = b[i] * inv_d[i];
+    for (int i = n - 1; i >= 0; i--) {
+        T s = b[i];
+        for (int k = i + 1; k < n; k++)
+            if (i >= env[k]) s -= A[k * n + i] * b[k];
+        b[i] = s;
+    }
+}
+
 // symmetric 3x3 inverse via cofactors; false if not positive definite
 template <class T>
 inline bool inv3_spd(const T *A, T *Ai)

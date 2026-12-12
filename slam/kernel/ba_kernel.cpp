@@ -74,12 +74,12 @@ struct Ba {
     T fx, fy, cx, cy, delta, rho_min;
     double o[3] = {0, 0, 0};  // local origin (world)
     // obs SoA
-    int *ocam, *opt;
+    int *ocam, *opt, *owt;
     T *ou, *ov, *os;
     unsigned char *oact;
     int *pbeg, *phost;
-    T *pb;  // host bearings
-    int *pose_col, *vb_col;
+    T *pb;  // host bearings (invdepth only)
+    int *pose_col, *vb_col, *env;
     St<T> cur, cand;
     // linearization
     T *Hcc, *gc, *Dc, *Hpp, *gp, *Dp, *Wh, *Wt;
@@ -87,7 +87,8 @@ struct Ba {
     T *S, *rhs, *sc, *ftmp, *fd, *finv, *Hinv, *dc, *dp;
     int *lcol;
     T **lw;
-    int max_pobs = 0;
+    int no_free = 0;
+    bool solved_once = false;
 
     explicit Ba(const KProblem &p) : P(p) {}
 
@@ -359,19 +360,24 @@ struct Ba {
             for (int i = 0; i < N; i++) gc[i] = T(0.0);
             for (int i = 0; i < np * pd * pd; i++) Hpp[i] = T(0.0);
             for (int i = 0; i < np * pd; i++) gp[i] = T(0.0);
-            for (int i = 0; i < np * 6 * pd; i++) Wh[i] = T(0.0);
+            if (pd == 1)
+                for (int i = 0; i < np * 6; i++) Wh[i] = T(0.0);
             for (int p = 0; p < np; p++) {
                 const int hc = pd == 1 ? pose_col[phost[p]] : -1;
                 for (int j = pbeg[p]; j < pbeg[p + 1]; j++) {
-                    T *Wt_ = Wt + (size_t)j * 6 * pd;
-                    for (int k = 0; k < 6 * pd; k++) Wt_[k] = T(0.0);
+                    const int wi = owt[j];
+                    T *Wt_ = wi >= 0 ? Wt + (size_t)wi * 6 * pd : nullptr;
+                    if (Wt_)
+                        for (int k = 0; k < 6 * pd; k++) Wt_[k] = T(0.0);
                     if (!oact[j]) continue;
                     T r[2], Jt[12], Jh[12], Jp[6];
-                    if (!vis(cur, j, r, Jt, Jh, Jp)) continue;  // cannot happen at an evaluated point
+                    if (!vis(cur, j, r, Jt, pd == 1 ? Jh : nullptr, Jp)) continue;  // cannot happen at an evaluated point
                     const T w = huber_sqrt_w(r[0] * r[0] + r[1] * r[1], delta);
                     if (w < T(1.0)) {
                         r[0] = r[0] * w, r[1] = r[1] * w;
-                        for (int k = 0; k < 12; k++) Jt[k] = Jt[k] * w, Jh[k] = Jh[k] * w;
+                        for (int k = 0; k < 12; k++) Jt[k] = Jt[k] * w;
+                        if (pd == 1)
+                            for (int k = 0; k < 12; k++) Jh[k] = Jh[k] * w;
                         for (int k = 0; k < 2 * pd; k++) Jp[k] = Jp[k] * w;
                     }
                     const int tc = pose_col[ocam[j]];
@@ -388,7 +394,7 @@ struct Ba {
                             g[a] += Jp[a] * r[0] + Jp[pd + a] * r[1];
                             for (int b = 0; b < pd; b++) H[a * pd + b] += Jp[a] * Jp[b] + Jp[pd + a] * Jp[pd + b];
                         }
-                        if (tc >= 0)
+                        if (Wt_)
                             for (int a = 0; a < 6; a++)
                                 for (int b = 0; b < pd; b++) Wt_[a * pd + b] = Jt[a] * Jp[b] + Jt[6 + a] * Jp[pd + b];
                         if (hc >= 0) {
@@ -474,7 +480,7 @@ struct Ba {
                 int nl = 0;
                 if (pd == 1 && pose_col[phost[p]] >= 0) lcol[nl] = pose_col[phost[p]], lw[nl++] = Wh + (size_t)p * 6;
                 for (int j = pbeg[p]; j < pbeg[p + 1]; j++)
-                    if (oact[j] && pose_col[ocam[j]] >= 0) lcol[nl] = pose_col[ocam[j]], lw[nl++] = Wt + (size_t)j * 6 * pd;
+                    if (oact[j] && owt[j] >= 0) lcol[nl] = pose_col[ocam[j]], lw[nl++] = Wt + (size_t)owt[j] * 6 * pd;
                 if (nl == 0) continue;
                 for (int a = 0; a < nl; a++) {
                     // V = W_a Hinv (6 x pd)
@@ -495,8 +501,9 @@ struct Ba {
                         if (lcol[a] > lcol[b]) continue;
                         const T *Wb = lw[b];
                         T *Sab = S + (size_t)lcol[a] * N + lcol[b];
+                        const bool diag = (lcol[a] == lcol[b]);
                         for (int i = 0; i < 6; i++)
-                            for (int k = 0; k < 6; k++) {
+                            for (int k = diag ? i : 0; k < 6; k++) {
                                 T s_ = T(0.0);
                                 for (int q = 0; q < pd; q++) s_ += V[i * pd + q] * Wb[k * pd + q];
                                 Sab[i * N + k] -= s_;
@@ -508,16 +515,26 @@ struct Ba {
         {
             PhaseScope ph(PH_BA_SOLVE);
             if (N > 0) {
-                // Jacobi scaling
+                // Jacobi scaling + exact skyline envelope
                 for (int i = 0; i < N; i++) {
                     if (!(S[i * N + i] > T(0.0))) return false;
                     sc[i] = T(1.0) / vsqrt(S[i * N + i]);
                 }
+                for (int i = 0; i < N; i++) {
+                    int e = i;
+                    for (int j = 0; j < i; j++)
+                        if (to_d(S[j * N + i]) != 0.0) {
+                            e = j;
+                            break;
+                        }
+                    env[i] = e;
+                }
                 for (int i = 0; i < N; i++)
-                    for (int k = i; k < N; k++) S[i * N + k] = S[i * N + k] * sc[i] * sc[k];
-                if (ldlt_factor(N, S, finv, ftmp, fd) != 0) return false;
+                    for (int k = i; k < N; k++)
+                        if (i >= env[k]) S[i * N + k] = S[i * N + k] * sc[i] * sc[k];
+                if (ldlt_factor_env(N, S, env, finv, ftmp, fd) != 0) return false;
                 for (int i = 0; i < N; i++) dc[i] = rhs[i] * sc[i];
-                ldlt_solve(N, S, finv, dc);
+                ldlt_solve_env(N, S, env, finv, dc);
                 for (int i = 0; i < N; i++) dc[i] = dc[i] * sc[i];
             }
         }
@@ -536,7 +553,7 @@ struct Ba {
                 };
                 if (pd == 1 && pose_col[phost[p]] >= 0) sub(pose_col[phost[p]], Wh + (size_t)p * 6);
                 for (int j = pbeg[p]; j < pbeg[p + 1]; j++)
-                    if (oact[j] && pose_col[ocam[j]] >= 0) sub(pose_col[ocam[j]], Wt + (size_t)j * 6 * pd);
+                    if (oact[j] && owt[j] >= 0) sub(pose_col[ocam[j]], Wt + (size_t)owt[j] * 6 * pd);
                 const T *Hi = Hinv + (size_t)p * pd * pd;
                 for (int k = 0; k < pd; k++) {
                     T s_ = T(0.0);
@@ -554,6 +571,7 @@ struct Ba {
             for (int i = 0; i < np * pd; i++)
                 if (!is_finite(dp[i])) return false;
         }
+        solved_once = true;
         return true;
     }
 
@@ -612,27 +630,35 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
     Ba<T> B(P);
     B.nc = (int)P.cams.size(), B.nv = (int)P.vbs.size(), B.np = (int)P.pts.size(), B.no = (int)P.obs.size(), B.pd = P.point_dim;
     const int nc = B.nc, nv = B.nv, np = B.np, no = B.no, pd = B.pd;
-    // reduced system layout: free poses (6), then free velocity / bias blocks (9)
+    // reduced system layout: free velocity / bias blocks (9, block-tridiagonal) first,
+    // then free poses (6, dense covisibility) so envelope LDL^T keeps the vb rows banded.
     int N = 0;
-    for (int c = 0; c < nc; c++)
-        if (P.cams[c].pose_free) N += 6;
     for (int v = 0; v < nv; v++)
         if (P.vbs[v].free) N += 9;
+    for (int c = 0; c < nc; c++)
+        if (P.cams[c].pose_free) N += 6;
     B.N = N;
     res.n_dim = N;
+    int no_free = 0;
+    for (const KObs &o : P.obs)
+        if (P.cams[o.cam].pose_free) no_free++;
+    B.no_free = no_free;
     const int max_pobs = std::min(no, nc);
     // arena layout (sizes known up front: the dry run uses the same sequence)
     auto layout = [&](Arena &a) {
         B.cur = alloc_state<T>(a, nc, nv, np, pd);
         B.cand = alloc_state<T>(a, nc, nv, np, pd);
-        B.ocam = a.array<int>(no), B.opt = a.array<int>(no);
+        B.ocam = a.array<int>(no), B.opt = a.array<int>(no), B.owt = a.array<int>(no);
         B.ou = a.array<T>(no), B.ov = a.array<T>(no), B.os = a.array<T>(no);
         B.oact = a.array<unsigned char>(no);
-        B.pbeg = a.array<int>(np + 1), B.phost = a.array<int>(np), B.pb = a.array<T>(3 * (size_t)np);
-        B.pose_col = a.array<int>(nc), B.vb_col = a.array<int>(nv);
+        B.pbeg = a.array<int>(np + 1);
+        B.phost = pd == 1 ? a.array<int>(np) : nullptr;
+        B.pb = pd == 1 ? a.array<T>(3 * (size_t)np) : nullptr;
+        B.pose_col = a.array<int>(nc), B.vb_col = a.array<int>(nv), B.env = a.array<int>(N);
         B.Hcc = a.array<T>((size_t)N * N), B.gc = a.array<T>(N), B.Dc = a.array<T>(N);
         B.Hpp = a.array<T>((size_t)np * pd * pd), B.gp = a.array<T>((size_t)np * pd), B.Dp = a.array<T>((size_t)np * pd);
-        B.Wh = a.array<T>((size_t)np * 6 * pd), B.Wt = a.array<T>((size_t)no * 6 * pd);
+        B.Wh = pd == 1 ? a.array<T>((size_t)np * 6) : nullptr;
+        B.Wt = a.array<T>((size_t)no_free * 6 * pd);
         B.S = a.array<T>((size_t)N * N), B.rhs = a.array<T>(N), B.sc = a.array<T>(N), B.ftmp = a.array<T>(N), B.fd = a.array<T>(N),
         B.finv = a.array<T>(N), B.dc = a.array<T>(N);
         B.Hinv = a.array<T>((size_t)np * pd * pd), B.dp = a.array<T>((size_t)np * pd);
@@ -653,13 +679,13 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
     B.fx = T(P.fx), B.fy = T(P.fy), B.cx = T(P.cx), B.cy = T(P.cy), B.delta = T(P.huber), B.rho_min = T(P.rho_min);
     {
         int col = 0;
-        for (int c = 0; c < nc; c++) {
-            B.pose_col[c] = P.cams[c].pose_free ? col : -1;
-            if (P.cams[c].pose_free) col += 6;
-        }
         for (int v = 0; v < nv; v++) {
             B.vb_col[v] = P.vbs[v].free ? col : -1;
             if (P.vbs[v].free) col += 9;
+        }
+        for (int c = 0; c < nc; c++) {
+            B.pose_col[c] = P.cams[c].pose_free ? col : -1;
+            if (P.cams[c].pose_free) col += 6;
         }
     }
     // local origin: first free camera centre (else first camera)
@@ -687,19 +713,20 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
         const KPoint &q = P.pts[p];
         if (pd == 3) {
             for (int i = 0; i < 3; i++) B.cur.X[3 * p + i] = T(q.X[i] - B.o[i]);
-            B.phost[p] = -1;
         } else {
             B.cur.X[p] = T(q.rho);
             B.phost[p] = q.host;
+            for (int i = 0; i < 3; i++) B.pb[3 * p + i] = T(q.b[i]);
         }
-        for (int i = 0; i < 3; i++) B.pb[3 * p + i] = T(q.b[i]);
     }
     for (int p = 0; p <= np; p++) B.pbeg[p] = 0;
     for (const KObs &o : P.obs) B.pbeg[o.pt + 1]++;
     for (int p = 0; p < np; p++) B.pbeg[p + 1] += B.pbeg[p];
+    int wt_cur = 0;
     for (int j = 0; j < no; j++) {
         const KObs &o = P.obs[j];
         B.ocam[j] = o.cam, B.opt[j] = o.pt, B.ou[j] = T(o.u), B.ov[j] = T(o.v), B.os[j] = T(o.inv_s), B.oact[j] = (unsigned char)(o.active != 0);
+        B.owt[j] = B.pose_col[o.cam] >= 0 ? wt_cur++ : -1;
     }
 
     T cost;
@@ -714,9 +741,18 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
     int invalid_run = 0;
     res.usable = true;
     res.message = "max iterations";
+    // Closed-form op estimate per iteration for max_ops budget (matches f32/f64/f32c identically)
+    const long long ops_per_iter =
+        (long long)no * (pd == 3 ? 250 : 320) + (long long)no_free * (pd == 3 ? 900 : 350) + (long long)N * N * N / 6 + 1;
+    long long ops_est = 0;
     if (B.grad_max() <= T(opt.gradient_tol)) res.message = "gradient tolerance", res.iterations = opt.max_iters;
     while (res.iterations < opt.max_iters) {
+        if (opt.max_ops > 0 && res.iterations > 0 && ops_est >= opt.max_ops) {
+            res.message = "max ops";
+            break;
+        }
         res.iterations++;
+        ops_est += ops_per_iter;
         T model = T(0.0);
         const bool ok = B.solve(radius, &model);
         if (!ok || !(model > T(0.0)) || !is_finite(model)) {
@@ -730,6 +766,10 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
             continue;
         }
         invalid_run = 0;
+        if (opt.model_stop > 0.0 && model <= T(opt.model_stop) * cost) {
+            res.message = "model stop";
+            break;
+        }
         T sn, xn;
         B.apply(&sn, &xn);
         if (sn <= T(opt.parameter_tol) * (xn + T(opt.parameter_tol))) {
@@ -783,6 +823,12 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
         if (pd == 3)
             for (int i = 0; i < 3; i++) P.pts[p].X[i] = to_d(B.cur.X[3 * p + i]) + B.o[i];
         else P.pts[p].rho = to_d(B.cur.X[p]);
+        if (B.solved_once) {
+            double tr = 0.0;
+            const T *Hi = B.Hinv + (size_t)p * pd * pd;
+            for (int a = 0; a < pd; a++) tr += to_d(Hi[a * pd + a]);
+            P.pts[p].sigma = tr > 0.0 ? std::sqrt(tr) : 0.0;
+        }
     }
     A.release(mark);
     return res;

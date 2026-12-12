@@ -45,6 +45,7 @@ struct KPoint {
     double b[3] = {0, 0, 1};  // invdepth mode: host bearing (normalized, z = 1)
     double rho = 1;           // invdepth mode
     int host = -1;            // invdepth mode: camera index
+    double sigma = 0;         // output: sqrt(tr(Hpp^-1)) at convergence (0 if not solved)
 };
 struct KObs {
     int pt, cam;
@@ -84,6 +85,8 @@ struct KOptions {
     double function_tol = 1e-6, gradient_tol = 1e-10, parameter_tol = 1e-8;
     double initial_radius = 1e4;
     int max_invalid = 5;
+    double model_stop = 0.0;   // M7-4: early stop when predicted decrease <= model_stop * cost (0 = off)
+    long long max_ops = 0;     // M7-4: early stop when estimated BA ops >= max_ops (0 = off)
 };
 
 struct KResult {

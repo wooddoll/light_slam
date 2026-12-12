@@ -41,6 +41,10 @@ struct BaParams {
     // M7 solver: ceres (reference, default) | f64 | f32 | f32c (own kernel, slam/kernel/: double,
     // float32, float32 with per-phase op counting)
     std::string kernel = "ceres";
+    // M7-4 early stop options (default 0 = off): model_stop stops LM when predicted cost decrease
+    // <= model_stop * cost; max_ops stops LM when estimated ops reach budget.
+    double model_stop = 0.0;
+    long long max_ops = 0;
 };
 
 // IMU factors in the local BA (M3 step 4, after the visual-inertial alignment): every free
