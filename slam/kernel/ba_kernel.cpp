@@ -1245,7 +1245,7 @@ struct Po {
     int n;
     T fx, fy, cx, cy, delta;
     T *X, *u, *v, *s;
-    unsigned char *act;
+    unsigned char *act, *bo;
     T R[9], t[3], Rc[9], tc[3];
     T H[36], g[6], D[6], d[6];
     KPosePrior pr;  // prior with the centre in the local frame
@@ -1257,7 +1257,9 @@ struct Po {
         const T *Xw = X + 3 * i;
         T Xc[3];
         mv(R_, Xw, Xc);
-        for (int k = 0; k < 3; k++) Xc[k] = Xc[k] + t_[k];
+        const bool is_bo = bo && bo[i] != 0;
+        if (!is_bo)
+            for (int k = 0; k < 3; k++) Xc[k] = Xc[k] + t_[k];
         if (!(Xc[2] > T(1e-9))) return false;
         const T iz = T(1.0) / Xc[2];
         r[0] = (fx * Xc[0] * iz + cx - u[i]) * s[i];
@@ -1270,7 +1272,7 @@ struct Po {
         skew(Xw, Sx);
         for (int a = 0; a < 2; a++)
             for (int k = 0; k < 3; k++) {
-                J[6 * a + k] = P2[3 * a + k];
+                J[6 * a + k] = is_bo ? T(0.0) : P2[3 * a + k];
                 J[6 * a + 3 + k] = -(PR[3 * a] * Sx[k] + PR[3 * a + 1] * Sx[3 + k] + PR[3 * a + 2] * Sx[6 + k]);
             }
         return true;
@@ -1365,15 +1367,17 @@ KResult pose_solve(KPoseProblem &P, const KOptions &opt)
     const size_t mark = A.mark();
     B.X = A.array<T>(3 * (size_t)n), B.u = A.array<T>(n), B.v = A.array<T>(n), B.s = A.array<T>(n);
     B.act = A.array<unsigned char>(n);
+    B.bo = A.array<unsigned char>(n);
     res.arena_bytes = A.used - mark;
     if (A.peak > kstats().arena_peak) kstats().arena_peak = A.peak;
     res.n_dim = 6;
     B.fx = T(P.fx), B.fy = T(P.fy), B.cx = T(P.cx), B.cy = T(P.cy), B.delta = T(P.huber);
-    // local origin at the camera centre: X' = X - c, t' = t + R c = 0
+    // local origin at the camera centre: X' = X - c, t' = t + R c = 0 (bearing-only: X is unit dir, unshifted)
     double c[3];
     for (int i = 0; i < 3; i++) c[i] = -(P.R[i] * P.t[0] + P.R[3 + i] * P.t[1] + P.R[6 + i] * P.t[2]);
     for (int i = 0; i < n; i++) {
-        for (int k = 0; k < 3; k++) B.X[3 * i + k] = T(P.obs[i].X[k] - c[k]);
+        B.bo[i] = (unsigned char)(P.obs[i].bearing_only ? 1 : 0);
+        for (int k = 0; k < 3; k++) B.X[3 * i + k] = T(P.obs[i].bearing_only ? P.obs[i].X[k] : (P.obs[i].X[k] - c[k]));
         B.u[i] = T(P.obs[i].u), B.v[i] = T(P.obs[i].v), B.s[i] = T(P.obs[i].inv_s), B.act[i] = (unsigned char)(P.obs[i].active != 0);
     }
     for (int k = 0; k < 9; k++) B.R[k] = T(P.R[k]);

@@ -141,6 +141,33 @@ private:
     Vec3 X_;
 };
 
+// point at infinity (unit world bearing d_): Xc = R * d_, zero translation Jacobian
+class ReprojBearingOnly : public ceres::SizedCostFunction<2, 7> {
+public:
+    ReprojBearingOnly(const Proj &p, const Vec3 &d) : p_(p), d_(d) {}
+    bool Evaluate(double const *const *x, double *r, double **J) const override
+    {
+        Mat3 R;
+        Vec3 t;
+        pose_of(x[0], &R, &t);
+        const Vec3 Xc = R * d_;
+        if (Xc.z() < 1e-9) return false;
+        Eigen::Matrix<double, 2, 3> Jp;
+        p_.eval(Xc, r, J ? &Jp : nullptr);
+        if (J && J[0]) {
+            Eigen::Map<RowJ> Jm(J[0]);
+            Jm.leftCols<3>().setZero();
+            Jm.block<2, 3>(0, 3) = -Jp * R * skew(d_);
+            Jm.col(6).setZero();
+        }
+        return true;
+    }
+
+private:
+    Proj p_;
+    Vec3 d_;
+};
+
 // point = host bearing b / rho in the host camera; blocks: host pose, target pose, rho
 class ReprojInvDepth : public ceres::SizedCostFunction<2, 7, 7, 1> {
 public:

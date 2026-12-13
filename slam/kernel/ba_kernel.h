@@ -109,6 +109,7 @@ struct KPoseObs {
     double X[3];
     double u, v, inv_s;
     int active = 1;
+    bool bearing_only = false;
 };
 struct KPosePrior {
     double R[9], c[3];  // prior rotation and camera centre

@@ -127,7 +127,7 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
     std::vector<std::pair<MapPoint *, KeyFrame *>> pre_out;
     for (size_t i = 0; i < pts.size(); i++) {
         MapPoint *mp = pts[i];
-        if (!mp->X.allFinite()) continue;  // never feed a broken point to the solver
+        if (!mp->X.allFinite() || mp->bearing_only) continue;  // never feed a broken or bearing-only point to BA
         const auto so = mp->sorted_obs();
         if (inv) {
             int best_oct = 99;
@@ -398,7 +398,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
     std::vector<std::pair<MapPoint *, KeyFrame *>> pre_out;
     for (size_t i = 0; i < pts.size(); i++) {
         MapPoint *mp = pts[i];
-        if (!mp->X.allFinite()) continue;
+        if (!mp->X.allFinite() || mp->bearing_only) continue;
         const auto so = mp->sorted_obs();
         kern::KPoint kp;
         Vec3 bearing(0, 0, 1);
@@ -654,9 +654,13 @@ void set_pose_kernel(const std::string &k) { g_pose_kernel = kernel_code(k); }
 static int optimize_pose_kern(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double huber2, const PosePrior *prior, int passes)
 {
     std::vector<int> idx;
+    int n3d = 0;
     for (int i = 0; i < (int)f.mps.size(); i++)
-        if (f.mps[i] && !f.mps[i]->bad) idx.push_back(i);
-    if (idx.size() < 3) return 0;
+        if (f.mps[i] && !f.mps[i]->bad) {
+            idx.push_back(i);
+            if (!f.mps[i]->bearing_only) n3d++;
+        }
+    if (n3d < 3) return 0;
     kern::KPoseProblem P;
     P.fx = cam.fx, P.fy = cam.fy, P.cx = cam.cx, P.cy = cam.cy, P.huber = std::sqrt(huber2);
     for (int r = 0; r < 3; r++) {
@@ -668,6 +672,7 @@ static int optimize_pose_kern(Frame &f, const PinholeCamera &cam, const Pyramid 
         const Vec3 &X = f.mps[i]->X;
         o.X[0] = X.x(), o.X[1] = X.y(), o.X[2] = X.z();
         o.u = f.f->kpu[i].x(), o.v = f.f->kpu[i].y(), o.inv_s = 1.0 / pyr.s[f.f->kps[i].octave];
+        o.bearing_only = f.mps[i]->bearing_only;
         P.obs.push_back(o);
     }
     if (prior) {
@@ -697,7 +702,7 @@ static int optimize_pose_kern(Frame &f, const PinholeCamera &cam, const Pyramid 
         T.orthonormalize();
         inliers = 0;
         for (int i : idx) {
-            const Vec3 Xc = T * f.mps[i]->X;
+            const Vec3 Xc = f.mps[i]->bearing_only ? Vec3(T.R * f.mps[i]->X) : (T * f.mps[i]->X);
             const int oc = f.f->kps[i].octave;
             const double chi2 = Xc.z() <= 0 ? 1e9 : (cam.project(Xc) - f.f->kpu[i]).squaredNorm() * pyr.inv_s2[oc];
             outl[i] = chi2 > huber2;
@@ -721,9 +726,13 @@ int optimize_pose(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double
     ceres::HuberLoss loss(std::sqrt(huber2));
     int inliers = 0;
     std::vector<int> idx;
+    int n3d = 0;
     for (int i = 0; i < (int)f.mps.size(); i++)
-        if (f.mps[i] && !f.mps[i]->bad) idx.push_back(i);
-    if (idx.size() < 3) return 0;
+        if (f.mps[i] && !f.mps[i]->bad) {
+            idx.push_back(i);
+            if (!f.mps[i]->bearing_only) n3d++;
+        }
+    if (n3d < 3) return 0;
     std::vector<char> outl(f.mps.size(), 0);
     const int np = std::max(1, passes);
     for (int pass = 0; pass < np; pass++) {
@@ -733,7 +742,10 @@ int optimize_pose(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double
         for (int i : idx) {
             if (outl[i]) continue;
             const int oc = f.f->kps[i].octave;
-            prob.AddResidualBlock(new ReprojFixedPoint(Proj(f.f->kpu[i], 1.0 / pyr.s[oc], cam), f.mps[i]->X), &loss, pb.x);
+            if (f.mps[i]->bearing_only)
+                prob.AddResidualBlock(new ReprojBearingOnly(Proj(f.f->kpu[i], 1.0 / pyr.s[oc], cam), f.mps[i]->X), &loss, pb.x);
+            else
+                prob.AddResidualBlock(new ReprojFixedPoint(Proj(f.f->kpu[i], 1.0 / pyr.s[oc], cam), f.mps[i]->X), &loss, pb.x);
             n++;
         }
         if (n < 3) break;
@@ -744,7 +756,7 @@ int optimize_pose(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double
         const SE3 T = pb.get();
         inliers = 0;
         for (int i : idx) {
-            const Vec3 Xc = T * f.mps[i]->X;
+            const Vec3 Xc = f.mps[i]->bearing_only ? Vec3(T.R * f.mps[i]->X) : (T * f.mps[i]->X);
             const int oc = f.f->kps[i].octave;
             const double chi2 = Xc.z() <= 0 ? 1e9 : (cam.project(Xc) - f.f->kpu[i]).squaredNorm() * pyr.inv_s2[oc];
             outl[i] = chi2 > huber2;
@@ -767,7 +779,8 @@ bool compute_pose_cov(const Frame &f, const PinholeCamera &cam, const Pyramid &p
     for (int i = 0; i < (int)f.mps.size(); i++) {
         if (!f.mps[i] || f.mps[i]->bad || f.outlier[i]) continue;
         const Vec3 &Xw = f.mps[i]->X;
-        const Vec3 Xc = R * Xw + t;
+        const bool is_bo = f.mps[i]->bearing_only;
+        const Vec3 Xc = is_bo ? Vec3(R * Xw) : Vec3(R * Xw + t);
         if (Xc.z() < 1e-6) continue;
         const int oc = f.f->kps[i].octave;
         const Proj proj(f.f->kpu[i], 1.0 / pyr.s[oc], cam);
@@ -775,7 +788,8 @@ bool compute_pose_cov(const Frame &f, const PinholeCamera &cam, const Pyramid &p
         Eigen::Matrix<double, 2, 3> Jp;
         proj.eval(Xc, r, &Jp);
         Eigen::Matrix<double, 2, 6> J;
-        J.leftCols<3>() = Jp;
+        if (is_bo) J.leftCols<3>().setZero();
+        else J.leftCols<3>() = Jp;
         J.rightCols<3>() = -Jp * R * skew(Xw);
         H.noalias() += J.transpose() * J;
         chi2 += r[0] * r[0] + r[1] * r[1];

@@ -170,6 +170,10 @@ void SystemParams::declare(Config *c)
     c->declare("tri.min_parallax_deg", "1.0", "new point minimum parallax");
     c->declare("tri.floor_z", "0", "floor-reflection filter: discard triangulated points below cam_z - floor_z after VI (m, 0 = off)");
     c->declare("tri.rot_comp_px", "0", "min rotation-compensated pixel parallax for triangulation (px, 0 = off)");
+    c->declare("tri.bearing_only", "0", "far/low-parallax points as bearing-only rotation constraints until parallax grows (0 = off)");
+    c->declare("map.two_tier", "0", "2-tier point promotion: hold 2-view triangulations as candidates until observed in >= map.tier_min_obs KFs (0 = off)");
+    c->declare("map.tier_min_obs", "3", "map.two_tier: minimum KF observations to promote candidate to permanent MapPoint");
+    c->declare("map.tier_max_age", "3", "map.two_tier: maximum KF age before dropping unpromoted candidate");
     c->declare("cull.min_obs", "3", "map point culling: observations needed 2 keyframes after creation");
     c->declare("cull.found_ratio", "0.25", "map point culling: found / visible minimum");
     c->declare("cull.max_miss", "0", "M5: map point aging: cull after N consecutive visible-but-unmatched frames (0 = off)");
@@ -320,6 +324,10 @@ SystemParams SystemParams::from(const Config &c)
     p.tri_min_baseline_starved = c.num("tri.min_baseline_starved");
     p.tri_floor_z = c.num("tri.floor_z");
     p.tri_rot_comp_px = c.num("tri.rot_comp_px");
+    p.tri_bearing_only = c.integer("tri.bearing_only") != 0;
+    p.map_two_tier = c.integer("map.two_tier") != 0;
+    p.map_tier_min_obs = std::max(2, c.integer("map.tier_min_obs"));
+    p.map_tier_max_age = std::max(1, c.integer("map.tier_max_age"));
     p.cull_min_obs = c.integer("cull.min_obs");
     p.cull_found_ratio = c.num("cull.found_ratio");
     p.cull_max_miss = c.integer("cull.max_miss");
@@ -1664,7 +1672,10 @@ void System::initialize_sfm(const std::vector<cv::Mat> &pyr, const cv::Mat &img)
     }
     const double s = 1.0 / md;
     for (KeyFrame *k : init_kfs) k->T_cw.t *= s;
-    for (auto *mp : map_.points()) mp->X *= s, map_.update_normal_depth(mp, pyr_);
+    for (auto *mp : map_.points()) {
+        if (!mp->bearing_only) mp->X *= s;
+        map_.update_normal_depth(mp, pyr_);
+    }
     for (auto *mp : map_.points()) recent_mps_.push_back(mp);
 
     cur_.T_cw = k1->T_cw;
@@ -1961,7 +1972,10 @@ void System::initialize()
     const double s = 1.0 / md;
     k1->T_cw.t *= s;
     for (KeyFrame *k : mkf) k->T_cw.t *= s;
-    for (auto *mp : map_.points()) mp->X *= s, map_.update_normal_depth(mp, pyr_);
+    for (auto *mp : map_.points()) {
+        if (!mp->bearing_only) mp->X *= s;
+        map_.update_normal_depth(mp, pyr_);
+    }
     if (!p_.init_multi_keep && !mkf.empty()) {
         // short-baseline keyframes would seed later triangulations; they only checked and refined the pair
         for (KeyFrame *k : mkf) map_.set_bad(k);
@@ -2016,7 +2030,7 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
         const Mat3 Rrel = Tp.R * last_.T_cw.R.transpose();
         for (size_t i = 0; i < p1.size(); i++) {
             MapPoint *p = klt_mps_[i];
-            if (!p || (!use_snap && p->bad)) {
+            if (!p || (!use_snap && (p->bad || p->bearing_only))) {
                 // no depth: rotation only (point at infinity)
                 const Vec2 &u = klt_kpu_[i];
                 const Vec3 r0((u.x() - cam_.cx) / cam_.fx, (u.y() - cam_.cy) / cam_.fy, 1.0);
@@ -2239,7 +2253,7 @@ void System::klt_seed(bool fresh)
         for (size_t i = 0; i < klt_carry_mps_.size(); i++) {
             MapPoint *p = klt_carry_mps_[i];
             if (p->bad || p->fuse_for == -2000 - cur_.id) continue;
-            const Vec3 Xc = cur_.T_cw * p->X;
+            const Vec3 Xc = p->bearing_only ? Vec3(cur_.T_cw.R * p->X) : (cur_.T_cw * p->X);
             if (Xc.z() <= 0 || (cam_.project(Xc) - klt_carry_kpu_[i]).squaredNorm() > 5.991) continue;
             klt_pts_.push_back(klt_carry_pts_[i]);
             klt_kpu_.push_back(klt_carry_kpu_[i]);
@@ -2395,13 +2409,15 @@ void System::search_local_points()
     int n_vis = 0;
     for (auto *p : local_mps_) {
         if (p->last_frame_seen == cur_.id || p->bad) continue;
-        const Vec3 Xc = cur_.T_cw * p->X;
+        const Vec3 Xc = p->bearing_only ? Vec3(cur_.T_cw.R * p->X) : (cur_.T_cw * p->X);
         if (Xc.z() <= 0) continue;
         if (!cam_.in_bounds(cam_.project(Xc))) continue;
-        const Vec3 v = p->X - Ow;
-        const double d = v.norm();
-        if (d < 0.8 * p->min_dist || d > 1.2 * p->max_dist) continue;
-        if (p->normal.dot(v) < 0.5 * d) continue;
+        if (!p->bearing_only) {
+            const Vec3 v = p->X - Ow;
+            const double d = v.norm();
+            if (d < 0.8 * p->min_dist || d > 1.2 * p->max_dist) continue;
+            if (p->normal.dot(v) < 0.5 * d) continue;
+        }
         p->track_frame = cur_.id;
         p->n_visible++;
         p->n_consec_miss++;
@@ -2494,6 +2510,7 @@ KeyFrame *System::create_keyframe()
 void System::local_mapping(KeyFrame *kf)
 {
     cull_points(kf);
+    if (p_.map_two_tier) promote_candidates(kf);
     auto ta = std::chrono::steady_clock::now();
     const int n_new = create_points(kf);
     out_->value("tri_ms", ms_since(ta));
@@ -2501,6 +2518,47 @@ void System::local_mapping(KeyFrame *kf)
     ta = std::chrono::steady_clock::now();
     fuse_neighbors(kf);
     out_->value("fuse_ms", ms_since(ta));
+    if (p_.tri_bearing_only) {
+        const double cos_min = std::cos(p_.tri_min_parallax_deg * M_PI / 180.0);
+        const Vec3 O1 = kf->T_cw.center();
+        for (size_t i = 0; i < kf->mps.size(); i++) {
+            MapPoint *mp = kf->mps[i];
+            if (!mp || mp->bad || !mp->bearing_only || mp->obs.size() < 2) continue;
+            const Vec2 x1 = cam_.normalize(kf->f->kpu[i]);
+            const Vec3 r1 = (kf->T_cw.R.transpose() * Vec3(x1.x(), x1.y(), 1.0)).normalized();
+            KeyFrame *best_nb = nullptr;
+            int best_j = -1;
+            double best_cpar = cos_min;
+            for (const auto &o : mp->obs) {
+                KeyFrame *nb = o.first;
+                if (!nb || nb->bad || nb == kf) continue;
+                const Vec3 O2 = nb->T_cw.center();
+                if ((O2 - O1).norm() / nb->median_depth() < p_.tri_min_baseline) continue;
+                const Vec2 x2 = cam_.normalize(nb->f->kpu[o.second]);
+                const Vec3 r2 = (nb->T_cw.R.transpose() * Vec3(x2.x(), x2.y(), 1.0)).normalized();
+                const double cpar = r1.dot(r2);
+                if (cpar < best_cpar) best_cpar = cpar, best_nb = nb, best_j = o.second;
+            }
+            if (!best_nb) continue;
+            const Vec2 x2 = cam_.normalize(best_nb->f->kpu[best_j]);
+            Vec3 X;
+            if (!triangulate(x1, kf->T_cw, x2, best_nb->T_cw, &X)) continue;
+            if (vi_done_ && p_.tri_floor_z > 0.0 && X.z() < O1.z() - p_.tri_floor_z) continue;
+            const Vec3 X1 = kf->T_cw * X, X2 = best_nb->T_cw * X;
+            if (X1.z() <= 0 || X2.z() <= 0) continue;
+            const int o1 = kf->f->kps[i].octave, o2 = best_nb->f->kps[best_j].octave;
+            if ((cam_.project(X1) - kf->f->kpu[i]).squaredNorm() * pyr_.inv_s2[o1] > 5.991) continue;
+            if ((cam_.project(X2) - best_nb->f->kpu[best_j]).squaredNorm() * pyr_.inv_s2[o2] > 5.991) continue;
+            const double d1 = (X - O1).norm(), d2 = (X - best_nb->T_cw.center()).norm();
+            if (d1 <= 0 || d2 <= 0) continue;
+            const double rd = d2 / d1, ro = pyr_.s[o1] / pyr_.s[o2], rf = 1.5 * p_.orb.scale;
+            if (rd * rf < ro || rd > ro * rf) continue;
+            mp->bearing_only = false;
+            mp->X = X;
+            map_.update_normal_depth(mp, pyr_);
+            n_bo_promoted_++;
+        }
+    }
     if (map_.n_keyframes() > 2) {
         auto t0 = std::chrono::steady_clock::now();
         ImuBa ib;
@@ -2590,13 +2648,94 @@ void System::cull_points(KeyFrame *kf)
     }
 }
 
+void System::promote_candidates(KeyFrame *kf)
+{
+    if (cands_.empty()) return;
+    const Vec3 Ow = kf->T_cw.center();
+    const int th_low = p_.match.th_low;
+    const int lw = p_.match.level_win;
+    std::deque<PointCand> keep;
+    for (auto &c : cands_) {
+        // prune observations on culled KFs or keypoints already claimed by a permanent MapPoint
+        std::vector<std::pair<KeyFrame *, int>> valid;
+        valid.reserve(c.obs.size() + 1);
+        for (const auto &o : c.obs) {
+            if (!o.first || o.first->bad) continue;
+            if (o.first->mps[o.second] != nullptr) continue;
+            valid.push_back(o);
+        }
+        c.obs.swap(valid);
+        if (c.obs.empty() || kf->id - c.first_kf > p_.map_tier_max_age) {
+            n_tier_dropped_++;
+            continue;
+        }
+        bool already_in_kf = false;
+        for (const auto &o : c.obs)
+            if (o.first == kf) { already_in_kf = true; break; }
+        if (!already_in_kf) {
+            const Vec3 Xc = kf->T_cw * c.X;
+            if (Xc.z() > 0.0) {
+                const Vec2 u = cam_.project(Xc);
+                if (cam_.in_bounds(u)) {
+                    const Vec3 v = c.X - Ow;
+                    const double dist = v.norm();
+                    if (dist >= 0.8 * c.min_dist && dist <= 1.2 * c.max_dist && c.normal.dot(v) >= 0.5 * dist) {
+                        int lvl = 0;
+                        if (c.max_dist > 0 && dist > 0) {
+                            const int l = (int)std::ceil(std::log(c.max_dist / dist) / pyr_.log_scale);
+                            lvl = std::max(0, std::min((int)pyr_.s.size() - 1, l));
+                        }
+                        const double r = 3.0 * pyr_.s[kf->f->single_level ? 0 : lvl];
+                        const auto cand = kf->f->in_area(u.x(), u.y(), r);
+                        int best = 256, bi = -1;
+                        for (int j : cand) {
+                            if (kf->mps[j] != nullptr) continue;
+                            const int o = kf->f->kps[j].octave;
+                            if (!kf->f->single_level && (o < lvl - lw || o > lvl + lw - 1)) continue;
+                            const Vec2 e = kf->f->kpu[j] - u;
+                            if (e.squaredNorm() * pyr_.inv_s2[o] > 5.991) continue;
+                            const int d = hamming(c.desc, kf->f->d(j));
+                            if (d < best) best = d, bi = j;
+                        }
+                        if (bi >= 0 && best <= th_low) c.obs.push_back({kf, bi});
+                    }
+                }
+            }
+        }
+        if ((int)c.obs.size() >= p_.map_tier_min_obs) {
+            bool all_ok = true;
+            for (const auto &o : c.obs) {
+                const Vec3 Xo = o.first->T_cw * c.X;
+                const int oc = o.first->f->kps[o.second].octave;
+                if (Xo.z() <= 0.0 || (cam_.project(Xo) - o.first->f->kpu[o.second]).squaredNorm() * pyr_.inv_s2[oc] > 5.991) {
+                    all_ok = false;
+                    break;
+                }
+            }
+            if (all_ok) {
+                MapPoint *mp = map_.new_point(c.X, c.obs.front().first);
+                for (const auto &o : c.obs) {
+                    map_.add_obs(mp, o.first, o.second);
+                    map_.add_descriptor(mp, o.first, o.second, pyr_);
+                }
+                map_.update_normal_depth(mp, pyr_);
+                recent_mps_.push_back(mp);
+                n_tier_promoted_++;
+                continue;
+            }
+        }
+        keep.push_back(std::move(c));
+    }
+    cands_.swap(keep);
+}
+
 int System::create_points(KeyFrame *kf)
 {
     int n_new = 0;
     // depth of the points this keyframe already tracks (reference for the new ones)
     std::vector<double> z_old, z_new;
     for (auto *p : kf->mps)
-        if (p && !p->bad) z_old.push_back((kf->T_cw * p->X).z());
+        if (p && !p->bad && !p->bearing_only) z_old.push_back((kf->T_cw * p->X).z());
     // short baselines give depth-biased points (scale shrink, M1 report); they are accepted only
     // when the map is running out of points, where losing tracking is the worse failure
     const bool starved = (int)z_old.size() < p_.tri_starve_points;
@@ -2621,7 +2760,29 @@ int System::create_points(KeyFrame *kf)
             }
             const Vec3 r1 = kf->T_cw.R.transpose() * Vec3(x1.x(), x1.y(), 1.0), r2 = nb->T_cw.R.transpose() * Vec3(x2.x(), x2.y(), 1.0);
             const double cpar = r1.dot(r2) / (r1.norm() * r2.norm());
-            if (cpar > cos_min) continue;
+            if (cpar > cos_min) {
+                if (p_.tri_bearing_only) {
+                    const int o1 = kf->f->kps[i].octave, o2 = nb->f->kps[j].octave;
+                    if (std::abs(o1 - o2) <= 1) {
+                        const Vec3 dw = (r1.normalized() + r2.normalized()).normalized();
+                        const Vec3 X1 = kf->T_cw.R * dw, X2 = nb->T_cw.R * dw;
+                        if (X1.z() > 1e-6 && X2.z() > 1e-6 &&
+                            (cam_.project(X1) - kf->f->kpu[i]).squaredNorm() * pyr_.inv_s2[o1] <= 5.991 &&
+                            (cam_.project(X2) - nb->f->kpu[j]).squaredNorm() * pyr_.inv_s2[o2] <= 5.991) {
+                            MapPoint *mp = map_.new_point(dw, kf);
+                            mp->bearing_only = true;
+                            map_.add_obs(mp, kf, i);
+                            map_.add_obs(mp, nb, j);
+                            map_.add_descriptor(mp, kf, i, pyr_);
+                            map_.add_descriptor(mp, nb, j, pyr_);
+                            map_.update_normal_depth(mp, pyr_);
+                            recent_mps_.push_back(mp);
+                            n_bo_created_++;
+                        }
+                    }
+                }
+                continue;
+            }
             Vec3 X;
             if (!triangulate(x1, kf->T_cw, x2, nb->T_cw, &X)) continue;
             if (vi_done_ && p_.tri_floor_z > 0.0 && X.z() < O1.z() - p_.tri_floor_z) continue;
@@ -2634,6 +2795,25 @@ int System::create_points(KeyFrame *kf)
             if (d1 <= 0 || d2 <= 0) continue;
             const double rd = d2 / d1, ro = pyr_.s[o1] / pyr_.s[o2], rf = 1.5 * p_.orb.scale;
             if (rd * rf < ro || rd > ro * rf) continue;
+            if (p_.map_two_tier && map_.n_keyframes() > 3) {
+                PointCand pc;
+                pc.X = X;
+                pc.ref = kf;
+                pc.first_kf = kf->id;
+                pc.obs.push_back({kf, i});
+                pc.obs.push_back({nb, j});
+                std::memcpy(pc.desc, kf->f->d(i), 32);
+                pc.ref_oct = o1;
+                pc.normal = ((X - O1).normalized() + (X - O2).normalized()).normalized();
+                const int lvl = kf->f->single_level ? (int)pyr_.s.size() / 2 : o1;
+                pc.max_dist = d1 * pyr_.s[lvl];
+                pc.min_dist = pc.max_dist / pyr_.s.back();
+                cands_.push_back(std::move(pc));
+                n_tier_created_++;
+                z_new.push_back(X1.z());
+                n_new++;
+                continue;
+            }
             MapPoint *mp = map_.new_point(X, kf);
             map_.add_obs(mp, kf, i);
             map_.add_obs(mp, nb, j);
@@ -3014,6 +3194,7 @@ bool System::try_reloc_prev(bool from_uninit_map)
         recent_kff_.clear();
     std::memset(dyn_grid_, 0, sizeof dyn_grid_);
         recent_mps_.clear();
+    cands_.clear();
         local_kfs_.clear();
         local_mps_.clear();
         ref_kf_ = kb;
@@ -3277,6 +3458,7 @@ bool System::try_reloc_submap()
             recent_kff_.clear();
     std::memset(dyn_grid_, 0, sizeof dyn_grid_);
             recent_mps_.clear();
+    cands_.clear();
             local_kfs_.clear();
             local_mps_.clear();
             ref_kf_ = kb;
@@ -3550,6 +3732,7 @@ void System::reset(const std::string &reason)
     local_kfs_.clear();
     local_mps_.clear();
     recent_mps_.clear();
+    cands_.clear();
     lost_count_ = 0;
     n_suspect_ = 0;
     vi_done_ = false;
@@ -3814,10 +3997,16 @@ void System::vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs,
     auto pose = [&](SE3 &T) { T = SE3(T.R * Rg.transpose(), s * T.t); };
     for (KeyFrame *k : map_.keyframes()) pose(k->T_cw);
     for (MapPoint *p : map_.points()) {
-        p->X = s * (Rg * p->X);
+        p->X = p->bearing_only ? Vec3((Rg * p->X).normalized()) : Vec3(s * (Rg * p->X));
         p->normal = Rg * p->normal;
-        p->min_dist *= s, p->max_dist *= s;
-        for (auto &d : p->descs) d.n = Rg * d.n, d.dist *= s;
+        if (!p->bearing_only) p->min_dist *= s, p->max_dist *= s;
+        for (auto &d : p->descs) d.n = Rg * d.n, d.dist = p->bearing_only ? 1.0 : d.dist * s;
+    }
+    for (auto &c : cands_) {
+        c.X = s * (Rg * c.X);
+        c.normal = Rg * c.normal;
+        c.min_dist *= s;
+        c.max_dist *= s;
     }
     for (KeyFrame *k : map_.keyframes())
         if (k->has_imu) k->v = s * (Rg * k->v);  // re-alignment: keyframes outside the window
@@ -4284,6 +4473,12 @@ void System::finish()
     if (p_.wheel_enable && has_wheel_)
         out_->event("wheel: %d used, %d slip-rejected, final scale %.4f\n", n_wheel_used_, n_wheel_slip_, wheel_scale_);
     if (n_cell_culled_ > 0) out_->event("area kf budget: %d culled (cell %.2fm x %.0fdeg, max %d)\n", n_cell_culled_, p_.kf_cell_m, p_.kf_cell_yaw_deg, p_.kf_cell_max);
+    if (p_.tri_bearing_only) out_->event("bearing-only: %d created, %d promoted\n", n_bo_created_, n_bo_promoted_);
+    if (p_.map_two_tier)
+        out_->event("two-tier: %d created, %d promoted (%.1f%%), %d dropped, total_alloc_mps %zu\n",
+                    n_tier_created_, n_tier_promoted_,
+                    n_tier_created_ > 0 ? 100.0 * n_tier_promoted_ / n_tier_created_ : 0.0,
+                    n_tier_dropped_, map_.total_allocated_points());
     out_->event("finish: %zu keyframes, %zu points\n", map_.n_keyframes(), map_.points().size());
 }
 

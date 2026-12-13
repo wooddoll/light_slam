@@ -21,8 +21,8 @@
 - [x] **경량 동적 물체 마스킹** (`track.dyn_mask`, `reports/M7.md` 8.8절): 로봇 `office1-4` `cov 0.83→0.99`·`cid_office_3` `sdrift90 18.4→4.4%` 큰 개선, 단 EuRoC 고속 블러에서 리셋 4→9 → **로봇/동적 환경 opt-in 유지(기본 `0`)**
 - [x] **회전 보상 시차 기반 KF 판단** (`tri.rot_comp_px`, `reports/M7.md` 8.8절): 기존 `tri.min_baseline`+`min_parallax_deg`가 이미 순수 회전을 차단해 5/6 시퀀스 비트 동일 → **기각(기본 `0`)**
 - [x] **불확실도 기반 탐색 반경** (`track.cov_radius`, `reports/M7.md` 8.8절): EuRoC `V2_03` 리셋 4→6, 로봇 `office1-4` `ate6 0.041→0.083 m` 악화 → **기각(기본 `0`)**
-- [ ] **원거리 저시차 점 bearing-only 처리** (`considerations` 2.2-6)
-- [ ] **2계층 점 승격** (`considerations` 2.1-8): 트랙 길이·시차·재투영 조건을 만족한 점만 영구 `MapPoint`로 승격(메모리 압박 확인 시 검토)
+- [x] **원거리 저시차 점 bearing-only 처리** (`tri.bearing_only`, `reports/M7.md` 8.10절, `run_seq_g73`): 평면 로봇 정확도 개선(`cid_office_3` `sim3 0.108→0.061 m`·`sdrift90 5.5→3.2%`·0 FA, `office1-4` `ate6 0.045→0.031 m`), 단 EuRoC `sim3` 악화(`+14~17%`)·`V1_03` FA 5건·`V2_03` 리셋 `4→5` → **기본값 기각 / 로봇 opt-in 유지(기본 `0`)**
+- [x] **2계층 점 승격** (`map.two_tier`, `reports/M7.md` 8.11절, `run_seq_g74`): 단기 2-view 점 75~86% 사전 차단으로 `ba_ms` p50 **−41~−71%**·`total_ms` 평균 **−47~−63%** 절감 및 로봇 2개 0리셋(`cid_office_3` `1→0`·`ate6 0.263→0.232`), 단 고속 EuRoC 추적 약화(`V1_03` 리셋 `0→2`, `V2_03` 리셋 `4→11`·`cov 0.85→0.66`) → **기본값 기각 / 연산·메모리 제약 로봇 opt-in 유지(기본 `0`)**
 - [ ] **(조건부) 평면 주행 중력 soft prior:** roll/pitch 드리프트나 `ba_z`–중력 공선성이 확인될 때만
 
 ### 3. 장기 확장 · 데이터셋 · 하드웨어 확정 후

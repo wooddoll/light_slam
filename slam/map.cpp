@@ -61,7 +61,7 @@ double KeyFrame::median_depth() const
 {
     std::vector<double> z;
     for (auto *p : mps)
-        if (p && !p->bad) z.push_back((T_cw * p->X).z());
+        if (p && !p->bad && !p->bearing_only) z.push_back((T_cw * p->X).z());
     if (z.empty()) return 1.0;
     std::nth_element(z.begin(), z.begin() + z.size() / 2, z.end());
     return z[z.size() / 2];
@@ -179,9 +179,14 @@ void Map::add_descriptor(MapPoint *p, KeyFrame *k, int idx, const Pyramid &pyr) 
 {
     MapPoint::Desc d;
     std::memcpy(d.d, k->f->d(idx), 32);
-    const Vec3 v = p->X - k->T_cw.center();
-    d.dist = v.norm();
-    d.n = d.dist > 0 ? Vec3(v / d.dist) : Vec3::UnitZ();
+    if (p->bearing_only) {
+        d.dist = 1.0;
+        d.n = p->X;
+    } else {
+        const Vec3 v = p->X - k->T_cw.center();
+        d.dist = v.norm();
+        d.n = d.dist > 0 ? Vec3(v / d.dist) : Vec3::UnitZ();
+    }
     d.octave = k->f->kps[idx].octave;
     if (p->descs.empty()) {
         p->descs.push_back(d);
@@ -212,6 +217,12 @@ void Map::add_descriptor(MapPoint *p, KeyFrame *k, int idx, const Pyramid &pyr) 
 void Map::update_normal_depth(MapPoint *p, const Pyramid &pyr) const
 {
     if (p->bad || p->obs.empty()) return;
+    if (p->bearing_only) {
+        p->normal = p->X;
+        p->min_dist = 0.0;
+        p->max_dist = 1e9;
+        return;
+    }
     Vec3 n = Vec3::Zero();
     for (auto &o : p->obs) n += (p->X - o.first->T_cw.center()).normalized();
     p->normal = n.normalized();
@@ -305,7 +316,7 @@ void Map::transform(const SE3 &T_dst_src)
     }
     for (auto &p : mps_) {
         if (p->bad) continue;
-        p->X = T_dst_src * p->X;
+        p->X = p->bearing_only ? Vec3((T_dst_src.R * p->X).normalized()) : (T_dst_src * p->X);
         p->normal = T_dst_src.R * p->normal;
         for (auto &d : p->descs) d.n = T_dst_src.R * d.n;
     }

@@ -50,6 +50,7 @@ public:
     long first_kf = 0;
     int n_visible = 1, n_found = 1, n_consec_miss = 0;
     bool bad = false;
+    bool bearing_only = false;  // far/low-parallax unit world bearing in X (rotation-only until promoted)
     MapPoint *replaced = nullptr;
     // viewing statistics (ORB-SLAM: scale invariance range and mean normal)
     Vec3 normal = Vec3::UnitZ();
@@ -115,6 +116,7 @@ public:
     std::vector<KeyFrame *> keyframes() const;  // good ones, id order
     std::vector<MapPoint *> points() const;
     size_t n_keyframes() const;
+    size_t total_allocated_points() const { return mps_.size(); }
     void clear();
 
     // rigid transform (X_dst = T_dst_src * X_src) and submap merge (M6)

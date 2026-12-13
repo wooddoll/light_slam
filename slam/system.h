@@ -208,6 +208,10 @@ struct SystemParams {
     bool front_grav_brief = false;      // gravity-aligned BRIEF patch rotation (0 = upright)
     bool track_dyn_mask = false;        // 8x6 grid clustered-outlier dynamic object masking (0 = off)
     double tri_rot_comp_px = 0.0;       // min rotation-compensated parallax (px) for triangulation (0 = off)
+    bool tri_bearing_only = false;      // far/low-parallax points as bearing-only rotation constraints until promoted (0 = off)
+    bool map_two_tier = false;          // 2-tier point promotion: hold 2-view triangulations as candidates until >= tier_min_obs KFs
+    int map_tier_min_obs = 3;           // 2-tier: minimum KF observations to promote to permanent MapPoint
+    int map_tier_max_age = 3;           // 2-tier: maximum KF age before discarding unpromoted candidate
     bool track_cov_radius = false;      // pose-covariance-scaled search_local radius (0 = off)
     // M7-6: own float32 KLT + photometric invariance kernel (default opencv)
     std::string klt_kernel = "opencv";  // opencv | own
@@ -486,6 +490,24 @@ private:
     int n_submap_merges_ = 0;
     int n_coast_out_ = 0;
     int n_cell_culled_ = 0;
+    int n_bo_created_ = 0;
+    int n_bo_promoted_ = 0;
+    // 2-tier point promotion (map.two_tier)
+    struct PointCand {
+        Vec3 X = Vec3::Zero();
+        KeyFrame *ref = nullptr;
+        long first_kf = 0;
+        std::vector<std::pair<KeyFrame *, int>> obs;
+        uint8_t desc[32] = {};
+        int ref_oct = 0;
+        double min_dist = 0.0, max_dist = 0.0;
+        Vec3 normal = Vec3::UnitZ();
+    };
+    std::deque<PointCand> cands_;
+    int n_tier_created_ = 0;
+    int n_tier_promoted_ = 0;
+    int n_tier_dropped_ = 0;
+    void promote_candidates(KeyFrame *kf);
     // Async tracking / mapping split (sys.async=1; default 0 = single-threaded deterministic)
     std::thread bg_thread_;
     std::mutex bg_mtx_;
