@@ -26,7 +26,7 @@
 - [ ] **(조건부) 평면 주행 중력 soft prior:** roll/pitch 드리프트나 `ba_z`–중력 공선성이 확인될 때만
 
 ### 3. 장기 확장 · 데이터셋 · 하드웨어 확정 후
-- [ ] **면적 기준 KF 예산:** 같은 구간 반복 주행에서 KF 수가 시간이 아니라 면적에 비례하도록 제한(재방문 인식 + 중복 culling + 바닥 격자 × 방향 셀당 KF 상한; 필요 시 마지널라이제이션 + NFR, `considerations` 2.3-3)
+- [x] **면적 기준 KF 예산** (`kfcull.cell_m=0.5`, `cell_yaw_deg=60`, `cell_max=2`, `reports/M7.md` 8.9절, `run_seq_g72`): 장기 반복 3개(`V1_01_03`, `V2_01_03`, `cid_office_3`)에서 KF **−72~−84%**(`2,008→321`)·점 **−51~−68%**·O(Area) 포화 달성, `loop_ms` **−47~−70%**, `total_ms` **−24~−31%**, `V2_01_03` 리셋 `9→5`/`ate6 −29%`, `cid_office_3` `sim3 −49%` (**PASS**, 장기/제품 권장 옵션, 기본 `0` 유지)
 - [ ] **착탈식 Sparse Stereo 옵션 검증**
 - [ ] **KAIST urban32 → EuRoC 형식 변환** (여유 있을 때): Bayer BGGR 디베이어, `/imu/data_raw`, 휠 엔코더(캘리브 `~/Workspace/open_vins/config/kaist`, GT `vio_data/kaist_urban/urban32.txt`)
 - [ ] **제품 센서 `prior σ`(`track.vi_prior_r`, `track.vi_prior_p`) 튜닝:** 제품 IMU·동기·프레임률 확정 후 `tools/imu_noise_k.py` 프레임 간격 예측 오차 분포로 결정

@@ -113,6 +113,10 @@ struct SystemParams {
     double cull_found_ratio = 0.25;
     int cull_max_miss = 0;  // M5: > 0 culls mature points after N consecutive visible misses
     double kf_redundant = 0.9;
+    // Area-based KF budget (floor grid cell_m x cell_m x yaw_deg, default 0 = off)
+    double kf_cell_m = 0.0;
+    double kf_cell_yaw_deg = 60.0;
+    int kf_cell_max = 2;
     int local_kf_max = 80;
     // visual-inertial alignment (M3 step 3b, slam/vi_init.h): after vi_init_s seconds of map,
     // the map is rotated to gravity and scaled to metres ("frame change at <t>" in events.log)
@@ -481,6 +485,7 @@ private:
     int merge_cand_streak_ = 0;
     int n_submap_merges_ = 0;
     int n_coast_out_ = 0;
+    int n_cell_culled_ = 0;
     // Async tracking / mapping split (sys.async=1; default 0 = single-threaded deterministic)
     std::thread bg_thread_;
     std::mutex bg_mtx_;

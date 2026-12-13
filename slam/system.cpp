@@ -174,6 +174,9 @@ void SystemParams::declare(Config *c)
     c->declare("cull.found_ratio", "0.25", "map point culling: found / visible minimum");
     c->declare("cull.max_miss", "0", "M5: map point aging: cull after N consecutive visible-but-unmatched frames (0 = off)");
     c->declare("kfcull.redundant", "0.9", "keyframe culling: share of points seen by >= 3 others");
+    c->declare("kfcull.cell_m", "0", "area-based KF budget: floor grid cell size in meters (0 = off)");
+    c->declare("kfcull.cell_yaw_deg", "60", "area-based KF budget: yaw bin size in degrees");
+    c->declare("kfcull.cell_max", "2", "area-based KF budget: max KFs per (x, y, yaw) cell");
     c->declare("diag.map_dump", "0", "write map_dump.csv at every reset and at the end: keyframe poses, keypoints with descriptors and point ids, points with all descriptors (M4 revisit recall gate, tools/revisit_recall.py)");
     c->declare("diag.points", "0", "write points.csv (new points, final observations) for GT depth checks");
     c->declare("map.save", "", "M5: save lightweight map binary on finish (empty = off)");
@@ -321,6 +324,9 @@ SystemParams SystemParams::from(const Config &c)
     p.cull_found_ratio = c.num("cull.found_ratio");
     p.cull_max_miss = c.integer("cull.max_miss");
     p.kf_redundant = c.num("kfcull.redundant");
+    p.kf_cell_m = c.num("kfcull.cell_m");
+    p.kf_cell_yaw_deg = std::max(1.0, c.num("kfcull.cell_yaw_deg"));
+    p.kf_cell_max = std::max(1, c.integer("kfcull.cell_max"));
     p.diag_points = c.integer("diag.points") != 0;
     p.diag_map_dump = c.integer("diag.map_dump") != 0;
     p.reloc_prev = c.integer("reloc.prev");
@@ -2715,6 +2721,48 @@ void System::cull_keyframes(KeyFrame *kf)
             map_.set_bad(k);
         }
     }
+    // Area-based KF budget: cap KFs per (floor_x, floor_y, yaw) cell after VI alignment
+    // so total map size scales O(Area) rather than O(Time) in repeated visits.
+    if (vi_done_ && p_.kf_cell_m > 0.0 && p_.kf_cell_max > 0) {
+        const std::vector<KeyFrame *> all = map_.keyframes();
+        const int protect_recent = p_.ba.max_free + 5;
+        if ((int)all.size() > protect_recent + 2) {
+            const long min_protect_id = all[all.size() - (size_t)protect_recent]->id;
+            const long first_id = all.front()->id;
+            const int n_yaw = std::max(1, (int)std::lround(360.0 / p_.kf_cell_yaw_deg));
+            std::map<std::tuple<int, int, int>, std::vector<KeyFrame *>> cells;
+            for (KeyFrame *k : all) {
+                if (k->bad) continue;
+                const SE3 Twb = k->T_cw.inv() * cam_.T_bc.inv();
+                const int gx = (int)std::floor(Twb.t.x() / p_.kf_cell_m);
+                const int gy = (int)std::floor(Twb.t.y() / p_.kf_cell_m);
+                double yaw_deg = std::atan2(Twb.R(1, 0) - Twb.R(0, 1), Twb.R(0, 0) + Twb.R(1, 1)) * 180.0 / M_PI;
+                if (yaw_deg < 0.0) yaw_deg += 360.0;
+                const int gyaw = std::min(n_yaw - 1, (int)(yaw_deg * n_yaw / 360.0));
+                cells[{gx, gy, gyaw}].push_back(k);
+            }
+            for (auto &kv : cells) {
+                auto &vec = kv.second;
+                if ((int)vec.size() <= p_.kf_cell_max) continue;
+                std::vector<std::pair<int, KeyFrame *>> cands;
+                for (KeyFrame *k : vec) {
+                    if (k->bad || k->id == 0 || k->id == first_id || k->id >= min_protect_id ||
+                        k == kf || k == ref_kf_ || k == last_kf_)
+                        continue;
+                    cands.push_back({k->n_tracked(2), k});
+                }
+                std::sort(cands.begin(), cands.end(), [](const auto &a, const auto &b) {
+                    return a.first != b.first ? a.first < b.first : a.second->id < b.second->id;
+                });
+                int excess = (int)vec.size() - p_.kf_cell_max;
+                for (size_t i = 0; i < cands.size() && excess > 0; i++) {
+                    map_.set_bad(cands[i].second);
+                    n_cell_culled_++;
+                    excess--;
+                }
+            }
+        }
+    }
 }
 
 void System::dump_keyframes() { dump_keyframes(map_); }
@@ -4235,6 +4283,7 @@ void System::finish()
     if (p_.track_vi_prior_weak > 0) out_->event("vi prior used on %d weak pose solves\n", n_prior_used_);
     if (p_.wheel_enable && has_wheel_)
         out_->event("wheel: %d used, %d slip-rejected, final scale %.4f\n", n_wheel_used_, n_wheel_slip_, wheel_scale_);
+    if (n_cell_culled_ > 0) out_->event("area kf budget: %d culled (cell %.2fm x %.0fdeg, max %d)\n", n_cell_culled_, p_.kf_cell_m, p_.kf_cell_yaw_deg, p_.kf_cell_max);
     out_->event("finish: %zu keyframes, %zu points\n", map_.n_keyframes(), map_.points().size());
 }
 
