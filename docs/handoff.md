@@ -1,16 +1,17 @@
 # 인수인계 안내
 
-이 문서만 읽고 light_slam 개발을 이어받을 수 있도록, 목적·현재 상태·규칙·환경·코드 구조·실험 절차·남은 일을 한곳에 모았다. 세부 수치와 판단 근거는 각 절에 적은 문서에 있다. 2026-12-09 기준이다.
+이 문서만 읽고 light_slam 개발을 이어받을 수 있도록, 목적·현재 상태·규칙·환경·코드 구조·실험 절차·남은 일을 한곳에 모았다. 세부 수치와 판단 근거는 각 절에 적은 문서에 있다. 2026-12-13 기준(M0~M7 완료 + 후속 최적화/확장 검증 완료)이다.
 
 ## 1. 무엇을 만드는가
 
-- **목표:** 같은 공간을 오래 반복 주행하는 실내 로봇(목표 제품: 로봇청소기, 나중에 임베디드 벡터 DSP)용 경량 하이브리드 단안 Visual-Inertial SLAM.
+- **목표:** 같은 공간을 오래 반복 주행하는 실내 로봇(목표 제품: 로봇청소기, 나중에 임베디드 벡터 DSP — 256b VPU×2, 800 MHz, 256 KB IDM)용 경량 하이브리드 단안 Visual-Inertial SLAM (향후 Sparse Stereo / ToF / LiDAR ICP 착탈식 확장).
 - **설계 문서:** [`docs/dev_plan.md`](dev_plan.md). 마일스톤 M0~M7, 아키텍처(KLT 전용·ORB 전용·공용 특징점, 점당 다중 descriptor, 매 프레임 경로와 KF 경로 분리, MIH 루프 클로저), 평가 원칙(1.3절)이 있다.
-- **할 일 목록:** [`docs/TODO.md`](TODO.md). 마일스톤별 체크리스트이고, 완료 항목에는 날짜·결과·근거 문서가 붙어 있다.
-- **마일스톤 보고서:** [`reports/M0.md`](../reports/M0.md) ~ [`reports/M4.md`](../reports/M4.md). 각 보고서는 목표, 구현, 정량 표, 실패 원인, 채택/기각 판정, 재현 명령 순서다(`dev_plan.md` 4절 규약).
+- **전체 옵션 레퍼런스:** [`docs/options.md`](options.md). 선언된 전체 232개 옵션의 기본값, M7 3종 프리셋 적용값, 구현 위치, M1–M7 데이터셋별 A/B 결과 및 채택·opt-in·기각 근거, 상황별 권장 조합표(Quick Recipe)를 정리했다.
+- **할 일 목록:** [`docs/TODO.md`](TODO.md). 상단 "미구현 · 후속 과제"에 남은 항목을 모았고, 완료 항목에는 결과·근거 문서가 붙어 있다.
+- **마일스톤 보고서:** [`reports/M0.md`](../reports/M0.md) ~ [`reports/M7.md`](../reports/M7.md). 각 보고서는 목표, 구현, 정량 표, 실패 원인, 채택/기각 판정, 재현 명령 순서다(`dev_plan.md` 4절 규약).
 - **데이터셋 안내:** [`docs/datasets.md`](datasets.md). 데이터셋별 특징, 변환·보정한 것, 주의사항, 판정 방법.
 
-## 2. 현재 상태 (2026-12-11)
+## 2. 현재 상태 (2026-12-13)
 
 | 마일스톤 | 상태 | 요약 |
 |---|---|---|
@@ -21,21 +22,14 @@
 | M4 MIH 루프 클로저 | **완료 (2026-12-11)** | `slam/mih.{h,cpp}`, `slam/pnp4dof.{h,cpp}`, `slam/pose_graph.{h,cpp}`, `reloc.prev=1`, `loop.enable=1` + 하드웨어 `popcnt`·연령 게이트 MIH(`loop_ms` idle p50 `1.66–6.72 ms`) + twist-yaw 짐벌락 수정(`m4l3`/`m4l3.p`: 섭동 100 붕괴 0·리셋 147, EuRoC GT 오수락 **0/3,016**, `kf_traj` ATE6 gmean 0.0753 m / `rev_t90` gmean 0.0731 m, `odom` RPE 악화 0%) **채택 → `config/m4_*.cfg`**. `reports/M4.md` 2~5절 |
 | M5 장기 주행·다중 세션 | **완료 (2026-12-11)** | 이어 붙인 시퀀스(`MH_01_05`, `V1_01_03`, `V2_01_03` 붕괴 0), 지도 직렬화(`LSMAP001`, `map.save`/`load`)·재세션 재위치(GT 오수락 0/41), ZUPT 재설계(**채택 → `config/m5_robot.cfg`**), 휠 오도메트리 약결합(`m5_w_soft` 로봇 16 전체 루프 오수락 **0/275**, `sim3 ate6` −6.0%, `cid_office_3` `0.237→0.163 m`, **채택 → `config/m5_robot_wheel.cfg`**). `reports/M5.md` |
 | M6 추적 실패 복구 | **완료 (2026-12-12)** | `--blackout` 하네스, 상태 플래그·6-DoF 포즈 공분산(`out.state=1`, `state.csv`)·coast 출력(`track.coast_output=1`), Health Gate 보강(`health.*`, 누적 스케일 드리프트 차단), 원시 IMU `up_c` 2-pt 4-DoF PnP 재위치(`reloc.pnp4=1`), Atlas 서브맵 분할·병합(`submap.max_count=4`, `Map::merge_from`, `PoseGraph` `seq_break`). 암전 0.5 s/3.0 s·kidnapped 8 s/15 s M6 24회 붕괴 **0**, 클린 27개 루프 GT 오수락 **0/473**(**채택 → `config/m6_*.cfg`**). `reports/M6.md` |
-| M7 자체 커널·DSP | **완료 (2026-12-12)** | 핫패스 Ceres·OpenCV 호출 **0** 달성(`slam/kernel/`: `ba_kernel`, `klt_kernel`, `feat_kernel`, `pnp_kernel`, `slam/camera.cpp`). `ba.kernel=f32`, `track.pose_kernel=f32`, `ba.model_stop=2e-4`, `klt.kernel=own`(`mean_norm`, `win=15`), `front.feat_kernel=own`(GFTT+BRIEF), `cam.kernel=own`(RADTAN/KB4), `reloc.pnp_kernel=own`(Lambda Twist P3P) + `coast` 가드. 풀스택 27개: EuRoC 11 붕괴 0 · `sim3 ate6 −12.0%`, 로봇 16 `office1-3` 포함 16/16 완주 · `sim3 ate6 −16.6%`, `pyr 8×`/`orb 1.8–1.9×`/`ba 2.2–2.6×` 단축, 전체 연산 **`1,319 MOPS` (1.32 GOPS)** (**채택 → `config/m7_*.cfg`**). `reports/M7.md` |
+| M7 자체 커널·DSP & 후속 확장 | **완료 (2026-12-13)** | 핫패스 Ceres·OpenCV 호출 **0** 달성(`slam/kernel/`: `ba_kernel`, `klt_kernel`, `feat_kernel`, `pnp_kernel`, `slam/camera.cpp`). 풀스택 27개: EuRoC 11 붕괴 0 · `sim3 ate6 −12.0%`, 로봇 16 16/16 완주 · `sim3 ate6 −16.6%`, `pyr 8×`/`orb 1.8–1.9×`/`ba 2.2–2.6×` 단축, 전체 연산 `1,319 MOPS` (**채택 → `config/m7_*.cfg`**). M7-11 무손실 Streaming Schur(`ba_idm_kb` max **`202.3 KB` < 256 KB IDM**) + `ba.max_pts_grid`, §8.1–8.11 후속 최적화/확장 전수 A/B 완료(권장 opt-in: `kfcull.cell_m=0.5`, `loop.mih_bits=14`, `cam.kb4_lut=1`, `init.sfm+vi.init_guard`, `track.dyn_mask`, `map.two_tier`, `tri.bearing_only` — 상세는 [`docs/options.md`](options.md)). `reports/M7.md` |
 
-- **지금 하던 일:** M3 5단계(추적에 IMU 넣기) + 리셋 원인 분해 기반 보강.
-  - 5a(`track.vi_bg`): 중립, 설정에 넣지 않음(`reports/M3.md` 11절).
-  - 5b(`track.vi_pred` IMU 포즈 예측 + `track.vi_prior_*` pose-only prior): 처음 형태는 **기각**(prior가 건강 게이트의 독립성을 없애 섭동 붕괴, 12절). 재설계(약한 프레임에서만 prior, 예측은 prior에만: `track.vi_pred=2 track.vi_prior_r=0.5 track.vi_prior_p=0.02 track.vi_prior_weak=50`)는 붕괴 0, 섭동 리셋 −8%, 로봇 ATE −12%(15절). coast와 결합해 **채택**(17절).
-  - 5c(`vi.realign_keep_g` 재정렬 시 중력 유지): 보류(13절). `vi.realign_grav` 2°: 기각, MH_02 재정렬 항목 종결(14절).
-  - 어안(KB4) KLT 재왜곡(`klt.pred_distort`, 기본 `0`, `slam/camera.{h,cpp}`, `slam/system.{h,cpp}`, `tests/test_m0.cpp`): OpenLORIS 14 + CID 2 A/B에서 KLT 추적 중립(ATE4 0.177→0.201, 리셋 44→44) → 기본 off 옵션으로 유지(16절).
-  - 5d(`track.vi_coast_s` 0.5 s IMU coast-through + `track.vi_motion_map` IMU 포즈 폴백, 기본 `0`, `slam/system.{h,cpp}`): 리셋 원인 분해(~50% `quick_fail_pre_vi` 연쇄, ~45% `State::Lost` 미복구) 기반으로 M6에서 앞당겨 구현 완료. A/B 결과 **붕괴 0**, EuRoC clean 11 리셋 12 → **9 (−25%)**, V1_03+V2_03 섭동 ×20 리셋 110 → **88 (−20%)**, 로봇 16 리셋 44 → 44(16.3절).
-  - 5b 재설계 + 5d 결합 판정(`m5g`, 17절, 2026-12-10): 붕괴 0, 섭동 리셋 263 → 189(−28%), 깨끗한 EuRoC 리셋 12 → 7(ATE 0.127 → 0.125 m), 로봇 ATE 0.169 → 0.144 m(리셋 44 → 44). coast 단독(`m5h`)은 섭동 218, 로봇 무변화. **채택: `config/m3p_euroc.cfg`, `config/m3p_robot.cfg`**(= `m3_*.cfg` + 6개 키). 이후 판정 기준선은 `m5g`/`m5g.p`.
-  - M4 시작 게이트 **통과** (2026-12-10, `reports/M4.md` 2절): 이전 지도 재위치 2 s 창 성공률 EuRoC 86%, 로봇 79%. EPnP 거울 해 → C++ PnP에 깊이 부호 검사 필수.
-  - M4 1단계 직전 지도 재위치 **채택** (2026-12-10, `reports/M4.md` 3절): `slam/mih.{h,cpp}` + `reloc.prev=1` (`m4r1`: 섭동 100 붕괴 0, 리셋 189 → 149(V2_03 121 → 81), 로봇 16 리셋 44 → 41 / ATE 0.144 → 0.142 m). `config/m4_euroc.cfg`, `config/m4_robot.cfg` 추가. 이후 판정 기준선은 `m4r1`/`m4r1.p`.
-  - M4 2단계 증분 MIH 루프 클로저 + 2-pt 4-DoF PnP + 경쟁 가설 + 4-DoF Pose Graph **채택** (2026-12-11, `reports/M4.md` 4절): `slam/pnp4dof.{h,cpp}`, `slam/pose_graph.{h,cpp}`, `tools/loop_check.py`, `loop.enable=1` (`m4l2`: 붕괴 0/27, gross 오수락 0/457, EuRoC `kf_traj` ATE6 gmean 0.082→0.076 m / `rev_t90` 0.114→0.091 m, `odom` 26/27 바이트 동일).
-  - M4 마감 및 **완료** (2026-12-11, `reports/M4.md` 5절): 하드웨어 `popcnt` + 연령 게이트 MIH + 대표 descriptor 1개 색인(`loop.mih_rep_desc=1`, `vote_ham=40`, `query_kps=350`, `stop=32`)으로 단독 idle `loop_ms` p50 `1.66–6.72 ms`(7–10× 단축), world-+z twist yaw + 지오데식 `yaw_mo`로 EuRoC 짐벌락 오수락 6건 해소(**EuRoC 0/3,016 오수락**), `loop.fuse=1` A/B **기각**(기본 off), `m4l3.p` 섭동 100회 **붕괴 0 / 리셋 147** 확인. `config/m4_euroc.cfg`, `config/m4_robot.cfg` 반영. 이후 판정 기준선은 `m4l3`/`m4l3.p`.
-  - **다음:** M5 진입(이어 붙인 시퀀스 `MH_01→05`·`V1_01→03`·`V2_01→03`, 경량 지도 직렬화 및 재세션 MIH 재위치, `cid_office_3` 고정 KF 스케일 구속 해소, 관성 정렬 bias MAP 및 ZUPT 재설계, OpenLORIS 장기 반복 주행 및 메모리·KF당 시간 O(1) 검증). M3 후속은 prior σ·문턱 하드웨어별 결정, V2_03 섭동 sdrift 분리, 게이트 보강.
-- **제품 기본 설정:** `config/m5_robot.cfg`(지상 로봇, 2026-12-11부터; `m4_robot.cfg` + 재설계 ZUPT `vi.zupt=1`, `vi.zupt_acc_std=0.05`, `vi.zupt_gyr_max=0.03`, `vi.zupt_sigma=0.1`, `vi.zupt_huber=3.0`). 개발·회귀용은 `config/m4_euroc.cfg`(드론). `m3_*.cfg`·`m3p_*.cfg`·`m4_robot.cfg`는 이전 기준선 재현용으로 남긴다. 두 설정은 알고리즘 키가 같고 플랫폼 키(정지 시작, ZUPT)만 다르다. 플랫폼마다 움직임이 달라 파라미터를 공유하지 않는다는 것이 사용자 방침이다.
+- **현재 공식 프리셋 (2026-12-13 기준):**
+  - `config/m7_euroc.cfg` (드론/고동적 VIO, 100% 자체 커널)
+  - `config/m7_robot.cfg` (지상 로봇 VIO + 정지 시작 + ZUPT, 100% 자체 커널)
+  - `config/m7_robot_wheel.cfg` (지상 로봇 VIO + 휠 오도메트리 약결합, 100% 자체 커널)
+  - 이전 `m2_gftt.cfg`~`m6_*.cfg`는 상속 체인 및 과거 기준선 재현용으로 유지한다(`m6_clean` `V1_01_easy` 바이트 동일성 기준).
+  - 운용 조건별 opt-in 조합(장기 주행 `kfcull.cell_m`, 256 KB IDM `ba.max_pts_grid`, 저RAM MIH `loop.mih_bits=14`, 동적 로봇 `track.dyn_mask`, 연산 제약 로봇 `map.two_tier` 등)은 [`docs/options.md`](options.md) 2절 참조.
 
 ## 3. 규칙 (사용자 합의, 바꾸지 않는다)
 
@@ -210,10 +204,8 @@ docker/run.sh "cd /light_slam && build/apps/run_seq --seq /data/euroc/V1_01_easy
 
 판정 실행은 실행 중 코드가 바뀌어도 같은 바이너리를 쓰도록 `build_snap/run_seq_gNN`으로 돌린다. 각 실행의 `run.txt`에 바이너리와 커밋이 남는다. 스냅샷은 커밋되지 않으므로, 다른 머신에서 재현하려면 `run.txt`의 커밋을 체크아웃해 빌드한다. `-dirty`는 그 커밋 위의 작업 트리라는 뜻이고, 해당 코드는 바로 다음 커밋에 들어 있다(`reports/M3.md` 재현 절에 실행별로 정리).
 
-## 7. 지금 가장 중요한 미해결 문제 (자세한 것은 TODO.md M3)
+## 7. 다음 확장 과제 (상세는 `docs/TODO.md` 상단 "미구현 · 후속 과제")
 
-- **M3 완료 조건 미달 (`reports/M3.md` 10절):** 섭동 리셋 263회(리셋 난 실행 73/100) 대 E8 VIO 2/110. 깨끗한 EuRoC RPE 기하평균 1 m +10.5%, 5 m +40%. 원인은 매 프레임 추적이 순수 시각이라는 것이다. 5b·5c가 그 대책이다.
-- **CID apartment1_3 리셋 37회 내외:** 바닥 가까운 카메라, 잦은 제자리 회전. 5b(IMU prior)가 대상.
-- **CID office_3 스케일 축소:** check 스케일이 GT 국소 스케일을 잘 따르므로 실제 시각 지도 스케일이 줄어든다. 고정 KF가 스케일을 붙잡는 가설(TODO).
-- **ZUPT 재설계 (M5):** 지상 로봇 저속 주행(약 0.03 m/s)이 정지로 오판된다. 지금은 두 설정 모두 off.
-- **VI 정렬 전 odom 출력 여부:** 사용자 결정 사항(M5까지).
+- **착탈식 다중 센서 결합 (Sparse Stereo / ToF / LiDAR ICP):** 기존 단안 파이프라인의 80% 이상을 유지하면서 2개 공통 인터페이스(① KF 깊이 보강 `(depth, depth_sigma)` — Sparse Stereo / ToF 공용 1프레임 미터 초기화·근거리 삼각측량·BA 잔차, ② 외부 상대 포즈 Factor `(kf_i, kf_j, ΔT, Λ_6x6)` — 2D/3D LiDAR ICP Hessian 정보 행렬 기반 퇴화 자동 보완 및 4-DoF PG 결합)로 확장.
+- **제품 하드웨어 확정 후 튜닝:** 실기 IMU·동기·프레임률 확정 후 `tools/imu_noise_k.py`로 `track.vi_prior_r`/`p` 결정, 실기 20 Hz 페이싱 환경에서 `sys.async` 재튜닝.
+- **추가 데이터셋:** KAIST `urban32` → EuRoC ASL 변환(Bayer BGGR, IMU, 휠).

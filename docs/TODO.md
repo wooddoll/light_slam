@@ -25,9 +25,14 @@
 - [x] **2계층 점 승격** (`map.two_tier`, `reports/M7.md` 8.11절, `run_seq_g74`): 단기 2-view 점 75~86% 사전 차단으로 `ba_ms` p50 **−41~−71%**·`total_ms` 평균 **−47~−63%** 절감 및 로봇 2개 0리셋(`cid_office_3` `1→0`·`ate6 0.263→0.232`), 단 고속 EuRoC 추적 약화(`V1_03` 리셋 `0→2`, `V2_03` 리셋 `4→11`·`cov 0.85→0.66`) → **기본값 기각 / 연산·메모리 제약 로봇 opt-in 유지(기본 `0`)**
 - [ ] **(조건부) 평면 주행 중력 soft prior:** roll/pitch 드리프트나 `ba_z`–중력 공선성이 확인될 때만
 
-### 3. 장기 확장 · 데이터셋 · 하드웨어 확정 후
+### 3. 장기 확장 · 다중 센서 · 데이터셋 · 하드웨어 확정 후
 - [x] **면적 기준 KF 예산** (`kfcull.cell_m=0.5`, `cell_yaw_deg=60`, `cell_max=2`, `reports/M7.md` 8.9절, `run_seq_g72`): 장기 반복 3개(`V1_01_03`, `V2_01_03`, `cid_office_3`)에서 최종/피크 KF **−62.6~−83.8%**(`1,982→321`)·점 **−43~−70%**·O(Area) 포화 달성, `total_ms` 평균 **−40~−54%**, 3개 모두 `ate6`·`sim3`·`sdrift90` 개선(`V2_01_03` `0.914→0.092 m`, `cid_office_3` `sdrift90 18.4→6.4%`, 단 `cid_office_3` 리셋 0→1 및 FA 7/274 트레이드오프; **PASS**, 장기/제품 권장 옵션, 기본 `0` 유지)
-- [ ] **착탈식 Sparse Stereo 옵션 검증**
+- [ ] **착탈식 다중 센서(Sparse Stereo / ToF / LiDAR ICP) 결합 아키텍처 확장** (기존 단안 파이프라인 80%+ 재사용, 센서 부재 시 단안 경로 유지):
+  - [ ] **공통 깊이 보강 인터페이스 (Sparse Stereo / ToF 공용):** KF 특징점에 선택적 `(depth, depth_sigma)` 부착
+    - **초기화 단순화:** `if (has_stereo || has_tof)` 1프레임 즉시 미터 스케일 3D 초기화 + `vi_init`에서 `scale` 미지수 제거(`s=1` 고정, 정지 0.5 s 중력·`bg` 정렬)
+    - **Sparse Stereo 옵션 검증:** KF 프레임에서만 좌측 특징점(400~800점)을 우측 epipolar 선상 매칭(비키프레임은 단안 KLT 유지), 근·중거리(`depth < 40×b`) 단일 KF 즉시 삼각측량 + 원거리 단안 폴백, Local BA/Pose-Only 우측 관측 잔차(`T_rw = T_rl · T_cw`) 추가. (EuRoC `cam0+cam1`, OpenLORIS T265 `fisheye1+2`로 검증)
+    - **ToF 깊이 주입 옵션:** 외부 캘리브(`T_cam_tof`) 기반 근거리(`0.3~3.5 m`) 특징점 깊이 lookup으로 1프레임 초기화·삼각측량·BA 깊이/가상시차 잔차에 공용 연결(원거리/유리 반사 구간은 단안 폴백)
+  - [ ] **외부 상대 포즈 Factor 인터페이스 (2D/3D LiDAR ICP · 휠 공용):** `(kf_i, kf_j, ΔT, Λ_6x6)` 상대 포즈 + **ICP Hessian 정보 행렬 `Λ`**를 `optimize_pose`(PosePrior), `ba_kernel.cpp`(`RelPoseCost`), `posegraph.cpp`(4-DoF 엣지)에 주입 → 긴 복도 등 LiDAR 퇴화 방향은 고유값 가중치로 자동 완화하고 VIO가 진행 방향을 상호 보완. *(2D LiDAR 360~720점은 필요 시 point-to-line 잔차를 `ba_kernel.cpp`에 직접 통합하는 Tightly-Coupled 확장도 256 KB IDM 내 가능)*
 - [ ] **KAIST urban32 → EuRoC 형식 변환** (여유 있을 때): Bayer BGGR 디베이어, `/imu/data_raw`, 휠 엔코더(캘리브 `~/Workspace/open_vins/config/kaist`, GT `vio_data/kaist_urban/urban32.txt`)
 - [ ] **제품 센서 `prior σ`(`track.vi_prior_r`, `track.vi_prior_p`) 튜닝:** 제품 IMU·동기·프레임률 확정 후 `tools/imu_noise_k.py` 프레임 간격 예측 오차 분포로 결정
 
