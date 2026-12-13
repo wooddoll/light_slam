@@ -66,6 +66,11 @@ struct SystemParams {
     int init_multi = 0, init_multi_min = 2;
     bool init_multi_keep = true;  // init.multi: keep intermediate keyframes
     bool init_multi_parallax = false;  // init.multi: pick intermediate frames by parallax increment (1 = on)
+    // True multi-view sliding-window KLT SfM initialization (VINS-Mono style, default off)
+    bool init_sfm = false;
+    int init_sfm_min_frames = 5;       // minimum window frames before attempting SfM (max W=10)
+    double init_sfm_min_px = 20.0;     // minimum median pixel parallax between anchor l and newest frame
+    int init_sfm_max_kfs = 5;          // max KFs promoted to initial Map
     double init_reuse_s = 0;      // init.multi: seconds of keyframe frames reused after a reset  // multi-frame initialization
     double gyro_bias_ema = 0;     // online gyro bias EMA weight (0: bias 0)
     bool track_vi_bg = false;     // gyro prediction bias from the VI keyframe state (M3 5a)
@@ -142,6 +147,9 @@ struct SystemParams {
     double vi_zupt_acc_std = 0.0, vi_zupt_gyr_max = 0.0, vi_zupt_huber = 0.0;
     bool vi_gate = false;
     double vi_gate_jump = 0.3, vi_gate_grav = 10.0;
+    // vi_init effective moving span + conditioning guard (default off)
+    bool vi_init_guard = false;
+    double vi_init_max_cond = 80.0;
     bool diag_points = false;  // points.csv: new points and final observations (GT depth check)
     bool diag_map_dump = false;  // map_dump.csv for the M4 revisit recall gate
     // M4: relocalize into a frozen previous map after a reset (reports/M4.md 3)
@@ -370,6 +378,26 @@ private:
     // initialization
     bool have_init_ref_ = false;
     Frame init_ref_;
+    // Sliding-window KLT SfM initializer (init.sfm)
+    struct SfmObs {
+        int tid = -1;
+        Vec2 u_undist = Vec2::Zero();
+        int kp_idx = -1;  // snapped index in f->kps (-1 if not snapped)
+    };
+    struct SfmFrame {
+        long id = 0;
+        double t = 0.0;
+        std::shared_ptr<const Features> f;
+        std::vector<SfmObs> obs;
+    };
+    std::deque<SfmFrame> sfm_win_;
+    std::vector<int> sfm_tids_;
+    std::vector<cv::Point2f> sfm_pts_;
+    std::vector<cv::Mat> sfm_prev_pyr_;
+    kern::KltPyr sfm_prev_own_pyr_;
+    int next_sfm_tid_ = 1;
+    void sfm_clear();
+    void initialize_sfm(const std::vector<cv::Mat> &pyr, const cv::Mat &img);
     // tracking
     KeyFrame *ref_kf_ = nullptr;
     long last_kf_frame_ = 0;

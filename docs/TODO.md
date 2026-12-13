@@ -179,7 +179,7 @@
     - 좌표계 변경 시 `odom`이 Sim3로 점프한다(스케일은 `map → odom` 4-DoF로 흡수할 수 없다). 평가는 "frame change at" 구간 절단으로 처리한다. 실제 출력은 VI 정렬 전에는 `odom`을 내지 않거나 미정렬 플래그를 단다. 정렬 후 재정렬·지연 정밀화의 보정분은 `map → odom`으로 보낸다 (considerations `55a37c5` 2.1 점프 처리)
 - [x] 정지 ZUPT: M5에서 재설계·채택 완료 (`vi.zupt`, `vi.zupt_acc_std`, `vi.zupt_gyr_max`, `vi.zupt_sigma`, `reports/M5.md` 3.4절)
 - [x] 관성 정렬 MAP bias prior: M5에서 `vi.init_ba_prior` 옵션 구현 (`reports/M5.md` 3.3절)
-- [x] 다중 프레임 초기화 (`init.multi`, M2 시험 후 M7 VI 재판정 완료, `reports/M7.md` 8.5절): 자체 Lambda Twist P3P + `init.multi_parallax` 구현 및 재판정(`run_seq_g68`). M7 VI에서 M2의 MH 회귀는 해소되어 `m7_im3_time`(`init.multi=3, keep=0`)이 EuRoC 5개 리셋 `8→4`·quick fail `4→1`·`ate6 −8.5%`·FA 0 달성(opt-in 옵션 유지). `init.multi_parallax=1`은 `MH_05` 정지 시작 약한 초기화가 퇴화 `vi_init`(`cond=107`)로 살아남고 `keep=0`에서 루프 FA 27건 발생 → **기각(기본 `0` 유지)**
+- [x] 다중 프레임 초기화 (`init.multi` · `init.sfm` + `vi.init_guard`, `reports/M7.md` 8.5~8.6절): 자체 Lambda Twist P3P 연동 `init.multi_parallax` + `vi.init_guard`(유효 이동 스팬·조건수 가드로 `MH_05` `0.5 s` 퇴화 정렬 완전 해소, `ate6 0.813→0.265 m`) + VINS-Mono식 슬라이딩 윈도우 KLT SfM(`init.sfm=1`) 구현·검증(`run_seq_g69`). `m7_sfm2`(`init.sfm=1, vi.init_guard=1`)는 EuRoC 5개 `ate6 −23.2%`(`0.153→0.118 m`)·`sim3 −14.6%`·`rpe1 −15.5%`·`sdrift90 −17.9%`·리셋 `8→6`·FA **0/120**, `cid_office_3` `sim3 −33%`·`sdrift90 18.4→4.8%`·FA **0/171** 달성(저가속 평면 `office1-4` 스케일 편향으로 기본 `0` opt-in 유지)
 - [x] 지연 스케일 재정밀화: M3 4b `vi.realign`으로 구현·채택 완료 (`reports/M3.md` 14절)
 - *(미구현 항목: 중력 정렬 BRIEF → 상단 2절; 초기화 검증 구간·전환 조건 튜닝·섭동 리셋 2/110·고정 KF 없는 BA → 상단 4절로 이동)*
 - [x] 진입 시 OpenLORIS 카메라-IMU 시간 오프셋(`td`)과 GT 지연을 IMU 로더·사전적분 연결과 함께 확인 (M0 잔여 항목; M5에서 알고리즘 오차와 동기 오차가 섞이지 않게) → `results/M3/td_check.md` (2026-12-08)
