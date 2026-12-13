@@ -1286,7 +1286,7 @@ void test_cam()
 {
     auto eval_model = [](CamModel model, int w, int h, double fx, double fy, double cx, double cy,
                          const double d[4], double x0, double x1, double y0, double y1,
-                         double *out_vs_cv, double *out_rt) {
+                         double *out_vs_cv, double *out_rt, double *out_lut_err) {
         Camera c;
         c.model = model;
         c.width = w;
@@ -1337,20 +1337,45 @@ void test_cam()
         EXPECT(max_rt < 1e-3);
         *out_vs_cv = max_vs_cv;
         *out_rt = max_rt;
+
+        if (out_lut_err) {
+            PinholeCamera cam_lut;
+            cam_lut.init(c, "own", true);
+            std::vector<cv::KeyPoint> kps_lut = kps;
+            kps_lut.emplace_back(30.0f, (float)cy, 1.0f);
+            kps_lut.emplace_back((float)(w - 30), (float)cy, 1.0f);
+            kps_lut.emplace_back((float)cx, 30.0f, 1.0f);
+            kps_lut.emplace_back((float)cx, (float)(h - 30), 1.0f);
+            const std::vector<Vec2> u_exact = cam_own.undistort(kps_lut);
+            const std::vector<Vec2> u_lut = cam_lut.undistort(kps_lut);
+            EXPECT(u_exact.size() == kps_lut.size() && u_lut.size() == kps_lut.size());
+            double max_lut = 0.0;
+            bool lut_finite = true;
+            for (size_t i = 0; i < kps_lut.size(); i++) {
+                if (!u_exact[i].allFinite() || !u_lut[i].allFinite()) {
+                    lut_finite = false;
+                    continue;
+                }
+                max_lut = std::max(max_lut, (u_lut[i] - u_exact[i]).norm());
+            }
+            EXPECT(lut_finite);
+            EXPECT(max_lut < 5e-3);
+            *out_lut_err = max_lut;
+        }
     };
 
     const double d_radtan[4] = {-0.28340811, 0.07395907, 0.00019359, 1.76187114e-05};
     double radtan_vs_cv = 0.0, radtan_rt = 0.0;
     eval_model(CamModel::Radtan, 752, 480, 458.654, 457.296, 367.215, 248.375, d_radtan, 60.0, 690.0, 50.0, 430.0,
-               &radtan_vs_cv, &radtan_rt);
+               &radtan_vs_cv, &radtan_rt, nullptr);
 
     const double d_kb4[4] = {-0.008, 0.045, -0.042, 0.008};
-    double kb4_vs_cv = 0.0, kb4_rt = 0.0;
+    double kb4_vs_cv = 0.0, kb4_rt = 0.0, kb4_lut_err = 0.0;
     eval_model(CamModel::KB4, 848, 800, 285.7, 285.7, 420.0, 400.0, d_kb4, 120.0, 720.0, 120.0, 680.0,
-               &kb4_vs_cv, &kb4_rt);
+               &kb4_vs_cv, &kb4_rt, &kb4_lut_err);
 
-    std::printf("9 cam_kernel: radtan(vs_cv=%.2e, rt=%.2e px), kb4(vs_cv=%.2e, rt=%.2e px)\n",
-                radtan_vs_cv, radtan_rt, kb4_vs_cv, kb4_rt);
+    std::printf("9 cam_kernel: radtan(vs_cv=%.2e, rt=%.2e px), kb4(vs_cv=%.2e, rt=%.2e px, kb4_lut_err=%.2e px)\n",
+                radtan_vs_cv, radtan_rt, kb4_vs_cv, kb4_rt, kb4_lut_err);
 }
 
 // ----------------------------------------------------------------------------
@@ -1450,6 +1475,46 @@ void test_pnp()
                 p3p_rot, p3p_t, n_inl1, ransac_rot, ransac_t);
 }
 
+// ----------------------------------------------------------------------------
+// 11. ba_dogleg (Powell Dogleg trust-region vs LM in float32)
+// ----------------------------------------------------------------------------
+void test_ba_dogleg()
+{
+    const ArcScene sc = build_arc_scene();
+    kern::KProblem P;
+    P.fx = sc.cam.fx, P.fy = sc.cam.fy, P.cx = sc.cam.cx, P.cy = sc.cam.cy;
+    P.huber = std::sqrt(5.991), P.point_dim = 3;
+    for (int k = 0; k < 6; k++) P.cams.push_back(make_kcam(sc.T_init[k], k >= 2 ? 1 : 0));
+    for (const Vec3 &X : sc.X_init) {
+        kern::KPoint kp;
+        kp.X[0] = X.x(), kp.X[1] = X.y(), kp.X[2] = X.z();
+        P.pts.push_back(kp);
+    }
+    for (const auto &o : sc.obs) P.obs.push_back({o.pt, o.cam, o.u.x(), o.u.y(), 1.0, 1});
+
+    kern::KOptions ko_lm, ko_dl;
+    ko_lm.max_iters = 10;
+    ko_dl = ko_lm;
+    ko_dl.dogleg = true;
+    kern::KProblem Plm = P, Pdl = P;
+    const kern::KResult r_lm = kern::ba_solve<float>(Plm, ko_lm);
+    const kern::KResult r_dl = kern::ba_solve<float>(Pdl, ko_dl);
+
+    double max_c_diff = 0.0;
+    for (int k = 2; k < 6; k++) {
+        max_c_diff = std::max(max_c_diff, (kcam_to_se3(Pdl.cams[k]).center() - kcam_to_se3(Plm.cams[k]).center()).norm());
+    }
+    const double cost_rel = std::abs(r_dl.cost1 - r_lm.cost1) / std::max(1.0, r_lm.cost1);
+
+    EXPECT(r_lm.usable);
+    EXPECT(r_dl.usable);
+    EXPECT(cost_rel < 1e-3);
+    EXPECT(max_c_diff < 1e-3);
+
+    std::printf("11 ba_dogleg: cost_rel=%.2e, c_diff=%.2e m, it=%d/%d, arena=%zu B\n",
+                cost_rel, max_c_diff, r_dl.iterations, r_lm.iterations, r_dl.arena_bytes);
+}
+
 }  // namespace
 
 int main()
@@ -1464,6 +1529,7 @@ int main()
     test_feat();
     test_cam();
     test_pnp();
+    test_ba_dogleg();
     std::printf("%s (%d failures)\n", fails ? "FAILED" : "OK", fails);
     return fails ? 1 : 0;
 }

@@ -8,13 +8,51 @@
 
 namespace ls {
 
-void PinholeCamera::init(const Camera &c, const std::string &kernel)
+void PinholeCamera::init(const Camera &c, const std::string &kernel, bool kb4_lut)
 {
     model_ = c.model;
     kernel_ = kernel;
+    kb4_lut_on_ = (kb4_lut && model_ == CamModel::KB4);
+    kb4_lut_.clear();
     width = c.width, height = c.height;
     fx = c.fx, fy = c.fy, cx = c.cx, cy = c.cy;
     for (int i = 0; i < 4; i++) d_[i] = c.d[i];
+    if (kb4_lut_on_) {
+        // 1D 1024-entry float32 LUT for smooth theta(td) (4 KB total; avoids tan() pole curvature)
+        constexpr int kLutN = 1024;
+        const double inv_fx = 1.0 / fx, inv_fy = 1.0 / fy;
+        double td_max = 0.0;
+        for (int cy_i = 0; cy_i <= 1; cy_i++)
+            for (int cx_i = 0; cx_i <= 1; cx_i++) {
+                const double mx = ((cx_i ? width - 1 : 0) - cx) * inv_fx;
+                const double my = ((cy_i ? height - 1 : 0) - cy) * inv_fy;
+                td_max = std::max(td_max, std::hypot(mx, my));
+            }
+        kb4_td_max_ = std::max(1.0, td_max * 1.15);
+        kb4_inv_step_ = (kLutN - 1) / kb4_td_max_;
+        kb4_lut_.resize(kLutN);
+        const double tol = 1e-10;
+        kb4_lut_[0] = 0.0f;
+        for (int i = 1; i < kLutN; i++) {
+            const double td = kb4_td_max_ * i / (kLutN - 1);
+            double t = td;
+            bool ok = false;
+            for (int it = 0; it < 20; it++) {
+                const double t2 = t * t, t4 = t2 * t2;
+                const double f = t * (1.0 + d_[0] * t2 + d_[1] * t4 + d_[2] * t4 * t2 + d_[3] * t4 * t4) - td;
+                const double df = 1.0 + t2 * (3.0 * d_[0] + t2 * (5.0 * d_[1] + t2 * (7.0 * d_[2] + t2 * 9.0 * d_[3])));
+                if (!(df > 1e-6)) break;
+                const double step = f / df;
+                t -= step;
+                if (t < 0.0) t = 0.0;
+                if (std::abs(step) < tol) {
+                    ok = true;
+                    break;
+                }
+            }
+            kb4_lut_[i] = (float)std::min(ok ? t : td, 1.569);
+        }
+    }
     K_ = (cv::Mat_<double>(3, 3) << fx, 0, cx, 0, fy, cy, 0, 0, 1);
     D_ = (cv::Mat_<double>(1, 4) << c.d[0], c.d[1], c.d[2], c.d[3]);
     T_bc = SE3::from_rowmajor(c.T_bc);
@@ -42,6 +80,38 @@ std::vector<Vec2> PinholeCamera::undistort(const std::vector<cv::KeyPoint> &kps)
 {
     std::vector<Vec2> out(kps.size());
     if (kps.empty()) return out;
+    if (kb4_lut_on_ && model_ == CamModel::KB4 && !kb4_lut_.empty()) {
+        const double inv_fx = 1.0 / fx, inv_fy = 1.0 / fy;
+        const int n_lut = (int)kb4_lut_.size();
+        const float *lut = kb4_lut_.data();
+        for (size_t i = 0; i < kps.size(); i++) {
+            const double mx = (kps[i].pt.x - cx) * inv_fx;
+            const double my = (kps[i].pt.y - cy) * inv_fy;
+            const double td = std::hypot(mx, my);
+            if (td < 1e-10) {
+                out[i] = Vec2(cx, cy);
+                continue;
+            }
+            const double fidx = td * kb4_inv_step_;
+            double t;
+            if (fidx < n_lut - 1) {
+                const int idx = (int)fidx;
+                const double a = fidx - idx;
+                t = (1.0 - a) * (double)lut[idx] + a * (double)lut[idx + 1];
+            } else {
+                t = (double)lut[n_lut - 1];
+            }
+            // 1 branchless Newton polish step: squares LUT error (~1e-6 rad -> ~1e-12 rad)
+            const double t2 = t * t, t4 = t2 * t2;
+            const double f = t * (1.0 + d_[0] * t2 + d_[1] * t4 + d_[2] * t4 * t2 + d_[3] * t4 * t4) - td;
+            const double df = 1.0 + t2 * (3.0 * d_[0] + t2 * (5.0 * d_[1] + t2 * (7.0 * d_[2] + t2 * 9.0 * d_[3])));
+            if (df > 1e-6) t = std::max(0.0, t - f / df);
+            const double tc = std::min(t, 1.569);
+            const double s = std::tan(tc) / td;
+            out[i] = Vec2(fx * mx * s + cx, fy * my * s + cy);
+        }
+        return out;
+    }
     if (kernel_ == "own") {
         // M7-8 pure cmath iterative unprojection (ported from vio_test core/src/camera.cpp, commit 7c6288e)
         const double inv_fx = 1.0 / fx, inv_fy = 1.0 / fy;

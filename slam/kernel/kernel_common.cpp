@@ -25,8 +25,8 @@ const char *phase_name(int p)
 
 Arena &global_arena(size_t min_capacity)
 {
-    static std::vector<unsigned char> mem;
-    static Arena a;
+    static thread_local std::vector<unsigned char> mem;
+    static thread_local Arena a;
     if (mem.size() < min_capacity || mem.empty()) {
         size_t cap = mem.empty() ? (size_t(4) << 20) : mem.size();
         while (cap < min_capacity) cap *= 2;

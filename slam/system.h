@@ -9,9 +9,13 @@
 #ifndef LIGHT_SLAM_SYSTEM_H
 #define LIGHT_SLAM_SYSTEM_H
 
+#include <atomic>
+#include <condition_variable>
 #include <deque>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <opencv2/core.hpp>
@@ -203,7 +207,9 @@ struct SystemParams {
     int klt_own_win = 11;
     // M7-8: own camera undistortion (RADTAN/KB4) & Lambda Twist P3P (default opencv)
     std::string cam_kernel = "opencv";  // opencv | own
+    bool cam_kb4_lut = false;           // 1D 1024-entry float32 KB4 undistort LUT (4 KB, default off)
     std::string pnp_kernel = "opencv";  // opencv | own
+    bool sys_async = false;             // async KF backend thread (KLT+pose-only stays wait-free, default 0 = sync)
     // M5: ground-robot wheel odometry weak coupling (default off)
     bool wheel_enable = false;
     double wheel_sigma_v = 0.05;
@@ -235,6 +241,7 @@ struct SystemParams {
 class System {
 public:
     System(const Camera &cam, const SystemParams &p, Output *out);
+    ~System();
     // one image; returns true and the body pose (world = first camera of the current map) when
     // tracking is good
     bool track(double t, const cv::Mat &img, SE3 *T_wb);
@@ -370,6 +377,7 @@ private:
     std::vector<cv::Point2f> klt_pts_;
     std::vector<MapPoint *> klt_mps_;  // null: a track without a map point (gftt)
     std::vector<Vec2> klt_kpu_;        // undistorted klt_pts_
+    std::vector<Vec3> klt_snap_X_;     // sys.async: thread-local snapshot of klt_mps_[i]->X (race-free KLT frames)
     int klt_seed_n_ = 0;               // tracks with map points at the last keyframe frame
     // KLT tracks of the frame before ORB was extracted (carried over if ORB does not re-find them)
     std::vector<cv::Point2f> klt_carry_pts_;
@@ -469,6 +477,21 @@ private:
     int merge_cand_streak_ = 0;
     int n_submap_merges_ = 0;
     int n_coast_out_ = 0;
+    // Async tracking / mapping split (sys.async=1; default 0 = single-threaded deterministic)
+    std::thread bg_thread_;
+    std::mutex bg_mtx_;
+    std::condition_variable bg_cv_;
+    mutable std::mutex imu_mtx_;
+    std::atomic<bool> bg_busy_{false};
+    bool bg_stop_ = false;
+    KeyFrame *bg_kf_ = nullptr;
+    double bg_kf_t_ = 0.0;
+    double bg_last_ms_ = 0.0;
+    void run_kf_backend(KeyFrame *kf);
+    void bg_worker_loop();
+    void launch_bg(KeyFrame *kf);
+    void wait_bg();
+    void stop_bg();
 };
 
 }  // namespace ls

@@ -101,6 +101,7 @@ struct Ba {
     St<T> cur, cand;
     // M7-11a streaming Schur: packed lower-triangle S (N*(N+1)/2), no Hcc/Wt/Hpp/Hinv/gp/Dp/Wh/dp!
     T *S, *gc, *Dc, *rhs, *sc, *ftmp, *fd, *finv, *dc;
+    T *dc_gn = nullptr, *dc_sd = nullptr;  // Powell dogleg cached steps (allocated only when opt.dogleg)
     int *lcol;
     T *wtmp;  // 1-point streaming scratch: (max_pobs + 1) * 6 * pd (~2.5 KB)
     int no_free = 0;
@@ -549,6 +550,262 @@ struct Ba {
         }
 
         // Pass 2: Streaming point back-substitution + apply into cand + model cost change
+        return backsub_apply(mu, Pout, model, step_norm, x_norm);
+    }
+
+    // Factor once for Powell Dogleg: computes lightly-damped GN step (dc_gn) and Cauchy step (dc_sd)
+    // in Jacobi-scaled coordinates, returning their scaled norms so rejected steps reuse both in O(N).
+    bool factor_dogleg(T mu_gn, T *gmax_out, T *gn_norm_s, T *sd_norm_s, T *sd_model)
+    {
+        if (N <= 0) {
+            *gmax_out = T(0.0), *gn_norm_s = T(0.0), *sd_norm_s = T(0.0), *sd_model = T(0.0);
+            return true;
+        }
+        const size_t n_pack = (size_t)N * (size_t)(N + 1) / 2;
+        for (size_t i = 0; i < n_pack; i++) S[i] = T(0.0);
+        for (int i = 0; i < N; i++) gc[i] = T(0.0), Dc[i] = T(0.0), rhs[i] = T(0.0);
+        T gmax = T(0.0);
+        {
+            PhaseScope ph(PH_BA_SCHUR);
+            for (int p = 0; p < np; p++) {
+                T Hpp_p[9] = {}, gp_p[3] = {}, Dp_p[3] = {}, Hi_p[9] = {};
+                int nl = 0;
+                const int hc = pd == 1 ? pose_col[phost[p]] : -1;
+                if (hc >= 0) {
+                    lcol[0] = hc;
+                    for (int k = 0; k < 6 * pd; k++) wtmp[k] = T(0.0);
+                    nl = 1;
+                }
+                for (int j = pbeg[p]; j < pbeg[p + 1]; j++) {
+                    if (!obs_active(j)) continue;
+                    T r[2], Jt[12], Jh[12], Jp[6];
+                    if (!vis(cur, p, j, r, Jt, pd == 1 ? Jh : nullptr, Jp)) continue;
+                    const T w = huber_sqrt_w(r[0] * r[0] + r[1] * r[1], delta);
+                    if (w < T(1.0)) {
+                        r[0] = r[0] * w, r[1] = r[1] * w;
+                        for (int k = 0; k < 12; k++) Jt[k] = Jt[k] * w;
+                        if (pd == 1)
+                            for (int k = 0; k < 12; k++) Jh[k] = Jh[k] * w;
+                        for (int k = 0; k < 2 * pd; k++) Jp[k] = Jp[k] * w;
+                    }
+                    for (int a = 0; a < pd; a++) {
+                        gp_p[a] += Jp[a] * r[0] + Jp[pd + a] * r[1];
+                        for (int b = 0; b < pd; b++) Hpp_p[a * pd + b] += Jp[a] * Jp[b] + Jp[pd + a] * Jp[pd + b];
+                    }
+                    const int tc = pose_col[ocam[j]];
+                    if (tc >= 0) {
+                        for (int a = 0; a < 6; a++) {
+                            const T j0 = Jt[a], j1 = Jt[6 + a];
+                            gc[tc + a] += j0 * r[0] + j1 * r[1];
+                            Dc[tc + a] += j0 * j0 + j1 * j1;
+                            const size_t ri = (size_t)(tc + a) * (size_t)(tc + a + 1) / 2 + (size_t)tc;
+                            for (int b = 0; b <= a; b++) S[ri + b] += j0 * Jt[b] + j1 * Jt[6 + b];
+                        }
+                        int slot = -1;
+                        for (int s = 0; s < nl; s++)
+                            if (lcol[s] == tc) {
+                                slot = s;
+                                break;
+                            }
+                        if (slot < 0) {
+                            slot = nl++;
+                            lcol[slot] = tc;
+                            T *ws = wtmp + (size_t)slot * 6 * pd;
+                            for (int k = 0; k < 6 * pd; k++) ws[k] = T(0.0);
+                        }
+                        T *ws = wtmp + (size_t)slot * 6 * pd;
+                        for (int a = 0; a < 6; a++) {
+                            const T j0 = Jt[a], j1 = Jt[6 + a];
+                            for (int b = 0; b < pd; b++) ws[a * pd + b] += j0 * Jp[b] + j1 * Jp[pd + b];
+                        }
+                    }
+                    if (hc >= 0) {
+                        for (int a = 0; a < 6; a++) {
+                            const T j0 = Jh[a], j1 = Jh[6 + a];
+                            gc[hc + a] += j0 * r[0] + j1 * r[1];
+                            Dc[hc + a] += j0 * j0 + j1 * j1;
+                            const size_t ri = (size_t)(hc + a) * (size_t)(hc + a + 1) / 2 + (size_t)hc;
+                            for (int b = 0; b <= a; b++) S[ri + b] += j0 * Jh[b] + j1 * Jh[6 + b];
+                        }
+                        if (tc >= 0 && tc != hc) {
+                            const int r0 = tc > hc ? tc : hc, c0 = tc > hc ? hc : tc;
+                            const T *Jr = tc > hc ? Jt : Jh, *Jc = tc > hc ? Jh : Jt;
+                            for (int a = 0; a < 6; a++) {
+                                const size_t ri = (size_t)(r0 + a) * (size_t)(r0 + a + 1) / 2 + (size_t)c0;
+                                const T j0 = Jr[a], j1 = Jr[6 + a];
+                                for (int b = 0; b < 6; b++) S[ri + b] += j0 * Jc[b] + j1 * Jc[6 + b];
+                            }
+                        }
+                        T *ws = wtmp;
+                        for (int a = 0; a < 6; a++) ws[a] += Jh[a] * Jp[0] + Jh[6 + a] * Jp[1];
+                    }
+                }
+                for (int a = 0; a < pd; a++) {
+                    gmax = vmax(gmax, vabs(gp_p[a]));
+                    Dp_p[a] = clampd(Hpp_p[a * pd + a]);
+                }
+                if (pd == 1) {
+                    const T h = Hpp_p[0] + Dp_p[0] * mu_gn;
+                    if (!(h > T(0.0))) return false;
+                    Hi_p[0] = T(1.0) / h;
+                } else {
+                    for (int a = 0; a < 3; a++) Hpp_p[4 * a] += Dp_p[a] * mu_gn;
+                    if (!inv3_spd(Hpp_p, Hi_p)) return false;
+                }
+                T hgp[3] = {};
+                for (int a = 0; a < pd; a++)
+                    for (int b = 0; b < pd; b++) hgp[a] += Hi_p[a * pd + b] * gp_p[b];
+                for (int s = 0; s < nl; s++) {
+                    const int ci = lcol[s];
+                    const T *wi = wtmp + (size_t)s * 6 * pd;
+                    T wih[18] = {};
+                    for (int a = 0; a < 6; a++) {
+                        for (int k = 0; k < pd; k++) {
+                            T v = T(0.0);
+                            for (int b = 0; b < pd; b++) v += wi[a * pd + b] * Hi_p[b * pd + k];
+                            wih[a * pd + k] = v;
+                        }
+                        T rg = T(0.0);
+                        for (int b = 0; b < pd; b++) rg += wi[a * pd + b] * hgp[b];
+                        rhs[ci + a] += rg;
+                    }
+                    for (int t = 0; t <= s; t++) {
+                        const int cj = lcol[t];
+                        const T *wj = wtmp + (size_t)t * 6 * pd;
+                        if (ci == cj) {
+                            for (int a = 0; a < 6; a++) {
+                                const size_t ri = (size_t)(ci + a) * (size_t)(ci + a + 1) / 2 + (size_t)ci;
+                                for (int b = 0; b <= a; b++) {
+                                    T v = T(0.0);
+                                    for (int k = 0; k < pd; k++) v += wih[a * pd + k] * wj[b * pd + k];
+                                    S[ri + b] -= v;
+                                }
+                            }
+                        } else if (ci > cj) {
+                            for (int a = 0; a < 6; a++) {
+                                const size_t ri = (size_t)(ci + a) * (size_t)(ci + a + 1) / 2 + (size_t)cj;
+                                for (int b = 0; b < 6; b++) {
+                                    T v = T(0.0);
+                                    for (int k = 0; k < pd; k++) v += wih[a * pd + k] * wj[b * pd + k];
+                                    S[ri + b] -= v;
+                                }
+                            }
+                        } else {
+                            for (int b = 0; b < 6; b++) {
+                                const size_t ri = (size_t)(cj + b) * (size_t)(cj + b + 1) / 2 + (size_t)ci;
+                                for (int a = 0; a < 6; a++) {
+                                    T v = T(0.0);
+                                    for (int k = 0; k < pd; k++) v += wih[a * pd + k] * wj[b * pd + k];
+                                    S[ri + a] -= v;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        {
+            PhaseScope ph(PH_BA_IMU);
+            for (const KImu &f : P.imus) {
+                T r[15], Jpi[90], Jvi[135], Jpj[90], Jvj[135];
+                imu(cur, f, r, Jpi, Jvi, Jpj, Jvj);
+                const int cols[4] = {pose_col[f.ci], vb_col[f.vi], pose_col[f.cj], vb_col[f.vj]};
+                const int dims[4] = {6, 9, 6, 9};
+                const T *Js[4] = {Jpi, Jvi, Jpj, Jvj};
+                acc_res_packed(S, Dc, gc, 15, r, 4, cols, dims, Js, dims);
+            }
+            for (const KZupt &f : P.zupts) {
+                const int c = vb_col[f.vb];
+                if (c < 0) continue;
+                const T *v = cur.vb + 9 * f.vb;
+                const T w = T(f.w);
+                T r[3] = {w * v[0], w * v[1], w * v[2]};
+                const T sw = huber_sqrt_w(r[0] * r[0] + r[1] * r[1] + r[2] * r[2], T(f.huber));
+                const T ww = w * sw;
+                for (int k = 0; k < 3; k++) {
+                    S[pack_idx(c + k, c + k)] += ww * ww;
+                    Dc[c + k] += ww * ww;
+                    gc[c + k] += ww * r[k] * sw;
+                }
+            }
+            for (const KWheel &f : P.wheels) {
+                T r[3], Jp[18], Jv[27];
+                wheel(cur, f, r, Jp, Jv);
+                const T sw = huber_sqrt_w(r[0] * r[0] + r[1] * r[1] + r[2] * r[2], T(f.huber));
+                for (int k = 0; k < 3; k++) r[k] = r[k] * sw;
+                for (int k = 0; k < 18; k++) Jp[k] = Jp[k] * sw;
+                for (int k = 0; k < 27; k++) Jv[k] = Jv[k] * sw;
+                const int cols[2] = {pose_col[f.cam], vb_col[f.vb]}, dims[2] = {6, 9};
+                const T *Js[2] = {Jp, Jv};
+                acc_res_packed(S, Dc, gc, 3, r, 2, cols, dims, Js, dims);
+            }
+        }
+        for (int i = 0; i < N; i++) {
+            gmax = vmax(gmax, vabs(gc[i]));
+            Dc[i] = clampd(Dc[i]);
+            S[pack_idx(i, i)] += Dc[i] * mu_gn;
+            rhs[i] -= gc[i];
+        }
+        *gmax_out = gmax;
+
+        {
+            PhaseScope ph(PH_BA_SOLVE);
+            for (int i = 0; i < N; i++) {
+                const T d = S[pack_idx(i, i)];
+                if (!(d > T(0.0))) return false;
+                sc[i] = T(1.0) / vsqrt(d);
+            }
+            for (int i = 0; i < N; i++) {
+                const size_t ri = (size_t)i * (size_t)(i + 1) / 2;
+                int e = i;
+                for (int j = 0; j < i; j++)
+                    if (to_d(S[ri + j]) != 0.0) {
+                        e = j;
+                        break;
+                    }
+                env[i] = e;
+                for (int j = e; j <= i; j++) S[ri + j] = S[ri + j] * sc[i] * sc[j];
+            }
+            // Cauchy step in Jacobi-scaled space BEFORE LDL^T overwrites S
+            T gs2 = T(0.0), gSg = T(0.0);
+            for (int i = 0; i < N; i++) {
+                const T gi = -rhs[i] * sc[i];
+                ftmp[i] = gi;
+                gs2 += gi * gi;
+            }
+            for (int i = 0; i < N; i++) {
+                const size_t ri = (size_t)i * (size_t)(i + 1) / 2;
+                const T gi = ftmp[i];
+                T row_s = S[ri + i] * gi;
+                for (int j = env[i]; j < i; j++) {
+                    const T s_ij = S[ri + j];
+                    row_s += s_ij * ftmp[j];
+                    gSg += s_ij * gi * ftmp[j];
+                }
+                gSg += gi * row_s;
+            }
+            const T alpha = (gSg > T(1e-30)) ? (gs2 / gSg) : T(1.0);
+            for (int i = 0; i < N; i++) dc_sd[i] = -alpha * ftmp[i] * sc[i];
+            *sd_norm_s = alpha * vsqrt(gs2);
+            *sd_model = T(0.5) * alpha * gs2;
+
+            if (ldlt_factor_env_packed(N, S, env, finv, ftmp, fd) != 0) return false;
+            for (int i = 0; i < N; i++) dc_gn[i] = rhs[i] * sc[i];
+            ldlt_solve_env_packed(N, S, env, finv, dc_gn);
+            T gns2 = T(0.0);
+            for (int i = 0; i < N; i++) {
+                if (!is_finite(dc_gn[i])) return false;
+                gns2 += dc_gn[i] * dc_gn[i];
+                dc_gn[i] = dc_gn[i] * sc[i];
+            }
+            *gn_norm_s = vsqrt(gns2);
+        }
+        return true;
+    }
+
+    bool backsub_apply(T mu, KProblem &Pout, T *model, T *step_norm, T *x_norm)
+    {
+        // Pass 2: Streaming point back-substitution + apply into cand + model cost change
         {
             PhaseScope ph(PH_BA_BACKSUB);
             for (int i = 0; i < N; i++)
@@ -697,6 +954,7 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
         B.S = a.array<T>(n_pack);
         B.gc = a.array<T>(N), B.Dc = a.array<T>(N), B.rhs = a.array<T>(N), B.sc = a.array<T>(N);
         B.ftmp = a.array<T>(N), B.fd = a.array<T>(N), B.finv = a.array<T>(N), B.dc = a.array<T>(N);
+        if (opt.dogleg) B.dc_gn = a.array<T>(N), B.dc_sd = a.array<T>(N);
         B.lcol = a.array<int>(max_pobs + 1);
         B.wtmp = a.array<T>((size_t)(max_pobs + 1) * 6 * pd);
         const size_t before_obs = a.used;
@@ -800,7 +1058,107 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
     const long long ops_per_iter =
         (long long)no * (pd == 3 ? 450 : 520) + (long long)no_free * (pd == 3 ? 900 : 350) + (long long)N * N * N / 6 + 1;
     long long ops_est = 0;
-    while (res.iterations < opt.max_iters) {
+    if (opt.dogleg) {
+        // Powell Dogleg trust-region: factors Schur/LDLT ONCE per accepted state; rejected steps
+        // shrink trust radius delta and re-blend h_sd / h_gn in O(N) without re-factoring S.
+        const T mu_gn = T(1e-6);
+        T delta = T(1e2);
+        bool need_factor = true;
+        T gn_norm = T(0.0), sd_norm = T(0.0), sd_mod = T(0.0), gmax = T(0.0);
+        while (res.iterations < opt.max_iters) {
+            if (opt.max_ops > 0 && res.iterations > 0 && ops_est >= opt.max_ops) {
+                res.message = "max ops";
+                break;
+            }
+            res.iterations++;
+            if (need_factor) {
+                ops_est += ops_per_iter;
+                const bool fok = B.factor_dogleg(mu_gn, &gmax, &gn_norm, &sd_norm, &sd_mod);
+                if (gmax <= T(opt.gradient_tol)) {
+                    res.message = "gradient tolerance";
+                    break;
+                }
+                if (!fok) {
+                    res.invalid++;
+                    if (++invalid_run >= opt.max_invalid) {
+                        res.usable = false;
+                        res.message = "too many consecutive invalid steps";
+                        break;
+                    }
+                    delta = delta * T(0.25);
+                    continue;
+                }
+                need_factor = false;
+                if (res.iterations == 1 && gn_norm > T(0.0)) delta = vmax(T(1.0), gn_norm);
+            }
+            T step_s_norm = T(0.0);
+            if (gn_norm <= delta) {
+                for (int i = 0; i < N; i++) B.dc[i] = B.dc_gn[i];
+                step_s_norm = gn_norm;
+            } else if (sd_norm >= delta && sd_norm > T(0.0)) {
+                const T k = delta / sd_norm;
+                for (int i = 0; i < N; i++) B.dc[i] = k * B.dc_sd[i];
+                step_s_norm = delta;
+            } else {
+                T a = T(0.0), b = T(0.0), c = sd_norm * sd_norm - delta * delta;
+                for (int i = 0; i < N; i++) {
+                    const T inv_sc = T(1.0) / B.sc[i];
+                    const T s_i = B.dc_sd[i] * inv_sc;
+                    const T d_i = (B.dc_gn[i] - B.dc_sd[i]) * inv_sc;
+                    a += d_i * d_i;
+                    b += s_i * d_i;
+                }
+                const T disc = vmax(T(0.0), b * b - a * c);
+                const T beta = a > T(1e-30) ? ((-b + vsqrt(disc)) / a) : T(0.0);
+                for (int i = 0; i < N; i++) B.dc[i] = B.dc_sd[i] + beta * (B.dc_gn[i] - B.dc_sd[i]);
+                step_s_norm = delta;
+            }
+            T model = T(0.0), sn = T(0.0), xn = T(0.0);
+            const bool bok = B.backsub_apply(mu_gn, P, &model, &sn, &xn);
+            if (!bok || !(model > T(0.0)) || !is_finite(model)) {
+                delta = delta * T(0.5);
+                if (delta < T(1e-8)) {
+                    res.message = "radius underflow";
+                    break;
+                }
+                continue;
+            }
+            invalid_run = 0;
+            if (opt.model_stop > 0.0 && model <= T(opt.model_stop) * cost) {
+                res.message = "model stop";
+                break;
+            }
+            if (sn <= T(opt.parameter_tol) * (xn + T(opt.parameter_tol))) {
+                res.message = "parameter tolerance";
+                break;
+            }
+            T new_cost;
+            const bool valid = B.cost(B.cand, &new_cost);
+            if (valid) {
+                const T change = cost - new_cost;
+                if (vabs(change) <= T(opt.function_tol) * cost) {
+                    res.message = "function tolerance";
+                    break;
+                }
+            }
+            const T quality = valid ? (cost - new_cost) / model : T(-1.0);
+            if (valid && quality > T(kMinRelDecrease)) {
+                std::swap(B.cur, B.cand);
+                cost = new_cost;
+                if (quality > T(0.75)) delta = vmax(delta, T(3.0) * step_s_norm);
+                else if (quality < T(0.25)) delta = delta * T(0.5);
+                if (delta > T(kMaxRadius)) delta = T(kMaxRadius);
+                res.successful++;
+                need_factor = true;
+            } else {
+                delta = delta * T(0.5);
+                if (delta < T(1e-8)) {
+                    res.message = "radius underflow";
+                    break;
+                }
+            }
+        }
+    } else while (res.iterations < opt.max_iters) {
         if (opt.max_ops > 0 && res.iterations > 0 && ops_est >= opt.max_ops) {
             res.message = "max ops";
             break;

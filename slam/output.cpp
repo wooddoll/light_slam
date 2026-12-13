@@ -6,6 +6,12 @@
 
 namespace ls {
 
+namespace {
+thread_local bool g_out_bg_thread = false;
+}
+
+void Output::set_bg_thread(bool on) { g_out_bg_thread = on; }
+
 Output::~Output() { close(); }
 
 bool Output::open(const std::string &dir, std::string *err)
@@ -44,11 +50,13 @@ void Output::kf_pose(double t, const double q[4], const double p[3])
 
 void Output::map_odom(double t, const double xyz[3], double yaw)
 {
+    std::lock_guard<std::mutex> lk(mtx_);
     std::fprintf(mo_, "%.9f %.6f %.6f %.6f %.9f\n", t, xyz[0], xyz[1], xyz[2], yaw);
 }
 
 void Output::event(const char *fmt, ...)
 {
+    std::lock_guard<std::mutex> lk(mtx_);
     va_list a, b;
     va_start(a, fmt);
     va_copy(b, a);
@@ -80,7 +88,7 @@ void Output::begin_frame(double t, bool is_kf)
 
 void Output::value(const std::string &col, double v)
 {
-    if (!in_row_) return;
+    if (g_out_bg_thread || !in_row_) return;
     auto it = col_idx_.find(col);
     if (it == col_idx_.end()) {
         std::fprintf(stderr, "output: undeclared timing column '%s'\n", col.c_str());

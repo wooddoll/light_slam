@@ -12,9 +12,9 @@
 *(M0~M7 마일스톤은 모두 완료되었으며, 아래에 실제 미구현 기능과 잔여 분석 백로그만 모았다.)*
 
 ### 1. 실시간 · DSP 최적화
-- [ ] **추적·매핑 경로 비동기 분리** (`considerations` `55a37c5` 2.1): KLT + IMU pose-only 매 프레임 8~10 ms 고정, KF 백엔드 비동기 스레드 처리(평가용 동기·결정적 모드 기본 유지)
-- [ ] **KB4 왜곡 LUT** (`considerations` 2.1-13): 어안 카메라 반복 `unproject()` 비용이 프로파일에 보일 때 이중선형 LUT 치환
-- [ ] **BA 추가 최적화 후보** (`vio_test` E2/E3/E6, `considerations` 2.3-4): Powell dogleg, warm start, 후반 redescending polish·MAD 적응 Huber, phase 간 arena 시분할
+- [x] **KB4 왜곡 LUT** (`cam.kb4_lut`, `reports/M7.md` 8.7절): 4 KB float32 `theta(td)` LUT + 1-step branchless Newton 보정 (`test_m7` `kb4_lut_err=1.66e-8 px`). `office1-4` 정확도 동일(`ate6 0.041 m`), `total_ms` p50 −4.4% / p90 −9.8% (**PASS**, 기본 `0` opt-in 유지)
+- [x] **BA Powell Dogleg** (`ba.dogleg`, `reports/M7.md` 8.7절): `test_m7` `2.57 µm` 일치, `ba_ms` p50 −25~40% 단축이나 저시차 점 고정 `mu_gn=1e-6` 특이로 `ba_reject` 급증(`0→59/78`) → **기각(기본 `0` LM 유지)**. *(warm start / redescending polish는 후속 후보)*
+- [x] **추적·매핑 경로 비동기 분리 1차** (`sys.async`, `reports/M7.md` 8.7절): `thread_local` Arena + 스냅샷 KLT + 백그라운드 KF 스레드 구현. 비키프레임 `6.6–10.7 ms` wait-free 확인했으나 오프라인 무대기 재생에서 `wait_bg()` 경합·스냅샷 지연으로 정확도 악화 → **기본 `0` 동기 유지**(실기 20 Hz 페이싱 + 비블로킹 KF 큐는 실기 통합 시 보강)
 
 ### 2. 로봇 · 정확도 확장
 - [ ] **중력 정렬 BRIEF 패치** (`considerations` 2.1-3): 중력을 영상에 투영한 각으로 BRIEF 패치 회전, 현재 upright BRIEF와 재방문 재현율 비교(로봇청소기는 roll이 작아 EuRoC보다 이득이 작을 수 있음)

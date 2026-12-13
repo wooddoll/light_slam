@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cstdio>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -38,6 +39,7 @@ public:
     void begin_frame(double t, bool is_kf);
     void value(const std::string &col, double v);  // added to the current row (sums repeats)
     void end_frame();
+    static void set_bg_thread(bool on);  // suppresses value() from async backend thread
 
     // extra diagnosis file in the run directory, opened on first use (nullptr without a directory)
     std::FILE *aux(const std::string &name);
@@ -57,6 +59,7 @@ private:
         double t, q[4], p[3];
     };
     std::vector<KfLine> kf_;
+    std::mutex mtx_;
 };
 
 // Scoped phase timer: adds the elapsed ms to column `col` of the current timing row.

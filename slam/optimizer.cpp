@@ -540,6 +540,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
     ko.max_iters = iters1;
     ko.model_stop = p.model_stop;
     ko.max_ops = p.max_ops;
+    ko.dogleg = p.dogleg;
     kern::KResult r1 = kern_ba(code, P, ko), r = r1;
     st.cost0 = r1.cost0;
     KernelStats &ks = kernel_stats();

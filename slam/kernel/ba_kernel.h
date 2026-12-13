@@ -87,6 +87,7 @@ struct KOptions {
     int max_invalid = 5;
     double model_stop = 0.0;   // M7-4: early stop when predicted decrease <= model_stop * cost (0 = off)
     long long max_ops = 0;     // M7-4: early stop when estimated BA ops >= max_ops (0 = off)
+    bool dogleg = false;       // Powell dogleg trust-region (reuses Schur/LDLT on rejected steps)
 };
 
 struct KResult {
