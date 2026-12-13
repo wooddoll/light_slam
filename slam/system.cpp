@@ -8,6 +8,7 @@
 #include <stdexcept>
 
 #include "kernel/opcount.h"
+#include "kernel/pnp_kernel.h"
 
 #include <opencv2/calib3d.hpp>
 #include <opencv2/imgproc.hpp>
@@ -56,6 +57,7 @@ void SystemParams::declare(Config *c)
     c->declare("init.multi", "0", "multi-frame initialization: intermediate frames between the two-view pair registered by PnP and refined in one BA (0 = two-view only)");
     c->declare("init.multi_min", "2", "init.multi: intermediate frames that must register (PnP inliers) or the attempt is rejected and retried with the next frame");
     c->declare("init.multi_keep", "1", "init.multi: keep the intermediate frames as keyframes (1) or use them only for the check and the BA, then drop them (0)");
+    c->declare("init.multi_parallax", "0", "init.multi: select intermediate frames by median pixel parallax increment instead of uniform time (1 = on)");
     c->declare("init.reuse_s", "0", "init.multi: after a reset, the keyframe frames of the last S seconds seed the next initialization (reference + candidates) instead of starting empty (0 = off)");
     c->declare("init.min_parallax_deg", "1.0", "initialization: parallax of the 50th smallest point");
     c->declare("track.th_motion", "15", "motion model search radius (px at level 0)");
@@ -384,6 +386,7 @@ SystemParams SystemParams::from(const Config &c)
     p.init_multi_min = c.integer("init.multi_min");
     p.init_reuse_s = c.num("init.reuse_s");
     p.init_multi_keep = c.integer("init.multi_keep") != 0;
+    p.init_multi_parallax = c.integer("init.multi_parallax") != 0;
     p.gyro_bias_ema = c.num("track.gyro_bias_ema");
     p.track_vi_bg = c.integer("track.vi_bg") != 0;
     p.track_vi_pred_mode = c.integer("track.vi_pred");
@@ -1156,11 +1159,13 @@ void System::initialize()
     if (!have_init_ref_) {
         if ((int)cf.size() > p_.init_min_kps) init_ref_ = cur_, have_init_ref_ = true;
         init_buf_.clear();
+        init_disp_.clear();
         return;
     }
     if ((int)cf.size() <= p_.init_min_kps) {
         have_init_ref_ = false;
         init_buf_.clear();
+        init_disp_.clear();
         return;
     }
     std::vector<int> m12;
@@ -1168,26 +1173,35 @@ void System::initialize()
     if (nm < p_.init_min_matches) {
         init_ref_ = cur_;  // restart from this frame
         init_buf_.clear();
+        init_disp_.clear();
         return;
     }
     // init.multi: a failed attempt keeps the reference, and this frame joins the candidates
     // between the reference and later frames (bounded: halved by decimation when full)
+    double cur_med_disp = 0.0;
     struct KeepFrame {
         System *s;
+        const double *disp;
         bool on = true;
         ~KeepFrame()
         {
             if (!on || s->p_.init_multi <= 0) return;
             if (s->init_buf_.size() >= 40) {
                 std::deque<Frame> d;
-                for (size_t i = 0; i < s->init_buf_.size(); i += 2) d.push_back(s->init_buf_[i]);
+                std::deque<double> dd;
+                for (size_t i = 0; i < s->init_buf_.size(); i += 2) {
+                    d.push_back(s->init_buf_[i]);
+                    dd.push_back(i < s->init_disp_.size() ? s->init_disp_[i] : 0.0);
+                }
                 s->init_buf_.swap(d);
+                s->init_disp_.swap(dd);
             }
             Frame f;
             f.id = s->cur_.id, f.t = s->cur_.t, f.f = s->cur_.f;
             s->init_buf_.push_back(f);
+            s->init_disp_.push_back(*disp);
         }
-    } keep_frame{this};
+    } keep_frame{this, &cur_med_disp};
     std::vector<cv::Point2f> p1, p2;
     std::vector<int> i1;
     for (int i = 0; i < (int)m12.size(); i++)
@@ -1196,12 +1210,15 @@ void System::initialize()
             p2.emplace_back((float)cf.kpu[m12[i]].x(), (float)cf.kpu[m12[i]].y());
             i1.push_back(i);
         }
-    if (p_.vi_static && !p1.empty()) {  // still at the reference pose?
+    if ((p_.vi_static || (p_.init_multi > 0 && p_.init_multi_parallax)) && !p1.empty()) {
         std::vector<float> d(p1.size());
         for (size_t k = 0; k < p1.size(); k++) d[k] = std::hypot(p2[k].x - p1[k].x, p2[k].y - p1[k].y);
         std::nth_element(d.begin(), d.begin() + d.size() / 2, d.end());
-        if (vi_static_ref_ != init_ref_.t) vi_static_ref_ = init_ref_.t, vi_static_end_ = init_ref_.t;
-        if (d[d.size() / 2] < p_.vi_static_px && vi_static_end_ >= last_init_t_) vi_static_end_ = cur_.t;
+        cur_med_disp = d[d.size() / 2];
+        if (p_.vi_static) {  // still at the reference pose?
+            if (vi_static_ref_ != init_ref_.t) vi_static_ref_ = init_ref_.t, vi_static_end_ = init_ref_.t;
+            if (cur_med_disp < p_.vi_static_px && vi_static_end_ >= last_init_t_) vi_static_end_ = cur_.t;
+        }
     }
     last_init_t_ = cur_.t;
     const cv::Mat K = (cv::Mat_<double>(3, 3) << cam_.fx, 0, cam_.cx, 0, cam_.fy, cam_.cy, 0, 0, 1);
@@ -1262,43 +1279,104 @@ void System::initialize()
     if (p_.init_multi > 0) {
         const double span = cur_.t - init_ref_.t;
         std::vector<const Frame *> cand;
-        for (int m = 1; m <= p_.init_multi; m++) {  // evenly spaced in time, nearest buffered frame
-            const double tm = init_ref_.t + span * m / (p_.init_multi + 1);
-            const Frame *best = nullptr;
-            for (const Frame &f : init_buf_)
-                if (!best || std::abs(f.t - tm) < std::abs(best->t - tm)) best = &f;
-            if (best && best->t > init_ref_.t + 0.15 * span && best->t < cur_.t - 0.15 * span &&
-                (cand.empty() || cand.back() != best))
-                cand.push_back(best);
+        if (p_.init_multi_parallax && cur_med_disp > 2.0 && init_disp_.size() == init_buf_.size()) {
+            // Select intermediate frames spaced by median pixel parallax increment from init_ref_
+            // so stationary-start frames are skipped automatically.
+            double last_t = init_ref_.t;
+            for (int m = 1; m <= p_.init_multi; m++) {
+                const double td = cur_med_disp * m / (p_.init_multi + 1);
+                const Frame *best = nullptr;
+                double best_err = 1e18;
+                for (size_t bi = 0; bi < init_buf_.size(); bi++) {
+                    const Frame &f = init_buf_[bi];
+                    const double dp = init_disp_[bi];
+                    if (f.t <= last_t || f.t >= cur_.t) continue;
+                    if (dp < std::max(1.5, 0.15 * cur_med_disp) || dp > 0.85 * cur_med_disp) continue;
+                    const double err = std::abs(dp - td);
+                    if (err < best_err) best_err = err, best = &f;
+                }
+                if (best) {
+                    cand.push_back(best);
+                    last_t = best->t;
+                }
+            }
+        } else {
+            for (int m = 1; m <= p_.init_multi; m++) {  // evenly spaced in time, nearest buffered frame
+                const double tm = init_ref_.t + span * m / (p_.init_multi + 1);
+                const Frame *best = nullptr;
+                for (const Frame &f : init_buf_)
+                    if (!best || std::abs(f.t - tm) < std::abs(best->t - tm)) best = &f;
+                if (best && best->t > init_ref_.t + 0.15 * span && best->t < cur_.t - 0.15 * span &&
+                    (cand.empty() || cand.back() != best))
+                    cand.push_back(best);
+            }
         }
         const cv::Mat K = (cv::Mat_<double>(3, 3) << cam_.fx, 0, cam_.cx, 0, cam_.fy, cam_.cy, 0, 0, 1);
         for (const Frame *f : cand) {
             std::vector<int> mf;
             matcher_.search_init(*init_ref_.f, *f->f, p_.init_window, &mf);
-            std::vector<cv::Point3f> P3;
-            std::vector<cv::Point2f> P2;
             std::vector<std::pair<int, int>> pk;
             for (size_t k = 0; k < p1.size(); k++) {
                 if (!good[k]) continue;
                 const int j = mf[i1[k]];
                 if (j < 0) continue;
-                P3.emplace_back((float)X[k].x(), (float)X[k].y(), (float)X[k].z());
-                P2.emplace_back((float)f->f->kpu[j].x(), (float)f->f->kpu[j].y());
                 pk.emplace_back((int)k, j);
             }
-            if ((int)P3.size() < 30) continue;
-            cv::Mat rv, tv2, inl;
-            if (!cv::solvePnPRansac(P3, P2, K, cv::Mat(), rv, tv2, false, 100, 2.0, 0.99, inl, cv::SOLVEPNP_EPNP)) continue;
-            if (inl.rows < 30 || inl.rows < 0.6 * (int)P3.size()) continue;
-            cv::Mat Rm;
-            cv::Rodrigues(rv, Rm);
+            if ((int)pk.size() < 30) continue;
             Mid md;
             md.f = f;
-            for (int r = 0; r < 3; r++) {
-                for (int c = 0; c < 3; c++) md.T.R(r, c) = Rm.at<double>(r, c);
-                md.T.t[r] = tv2.at<double>(r);
+            if (p_.pnp_kernel == "own") {
+                const int n = (int)pk.size();
+                std::vector<kern::PnpObs> pobs((size_t)n);
+                for (int r = 0; r < n; r++) {
+                    const Vec3 &Xk = X[pk[r].first];
+                    const Vec2 &uj = f->f->kpu[pk[r].second];
+                    pobs[r] = {{Xk.x(), Xk.y(), Xk.z()}, uj.x(), uj.y()};
+                }
+                kern::PnpParams pp;
+                pp.fx = cam_.fx, pp.fy = cam_.fy, pp.cx = cam_.cx, pp.cy = cam_.cy;
+                pp.reproj_px = 2.0;
+                pp.min_depth = 0.05;
+                pp.max_iters = 100;
+                pp.min_inliers = 30;
+                pp.rng_seed = (uint64_t)cur_.id * 1000003ULL + (uint64_t)f->id + 1ULL;
+                double R_cw[9], t_cw[3];
+                std::vector<uint8_t> inl_m((size_t)n, 0);
+                const int n_inl = kern::pnp_ransac_6dof(pobs.data(), n, pp, R_cw, t_cw, inl_m.data());
+                if (n_inl < 30 || n_inl < 0.6 * n) continue;
+                for (int r = 0; r < 3; r++) {
+                    for (int c = 0; c < 3; c++) md.T.R(r, c) = R_cw[3 * r + c];
+                    md.T.t[r] = t_cw[r];
+                }
+                if (!md.T.R.allFinite() || !md.T.t.allFinite()) continue;
+                md.T.orthonormalize();
+                for (int r = 0; r < n; r++)
+                    if (inl_m[r]) md.obs.push_back(pk[r]);
+            } else {
+                std::vector<cv::Point3f> P3;
+                std::vector<cv::Point2f> P2;
+                P3.reserve(pk.size()), P2.reserve(pk.size());
+                for (const auto &pr : pk) {
+                    const Vec3 &Xk = X[pr.first];
+                    const Vec2 &uj = f->f->kpu[pr.second];
+                    P3.emplace_back((float)Xk.x(), (float)Xk.y(), (float)Xk.z());
+                    P2.emplace_back((float)uj.x(), (float)uj.y());
+                }
+                cv::Mat rv, tv2, inl;
+                if (!cv::solvePnPRansac(P3, P2, K, cv::Mat(), rv, tv2, false, 100, 2.0, 0.99, inl, cv::SOLVEPNP_EPNP)) continue;
+                if (inl.rows < 30 || inl.rows < 0.6 * (int)P3.size()) continue;
+                cv::Mat Rm;
+                cv::Rodrigues(rv, Rm);
+                for (int r = 0; r < 3; r++) {
+                    for (int c = 0; c < 3; c++) md.T.R(r, c) = Rm.at<double>(r, c);
+                    md.T.t[r] = tv2.at<double>(r);
+                }
+                for (int r = 0; r < inl.rows; r++) {
+                    const auto pr = pk[inl.at<int>(r)];
+                    if ((md.T * X[pr.first]).z() > 0.05) md.obs.push_back(pr);
+                }
+                if ((int)md.obs.size() < 30 || (int)md.obs.size() < 0.6 * (int)P3.size()) continue;
             }
-            for (int r = 0; r < inl.rows; r++) md.obs.push_back(pk[inl.at<int>(r)]);
             mids.push_back(md);
         }
         if ((int)mids.size() < std::min(p_.init_multi_min, (int)cand.size()) || (int)cand.size() < std::min(p_.init_multi_min, p_.init_multi)) {
@@ -1347,6 +1425,7 @@ void System::initialize()
         map_.clear();
         have_init_ref_ = false;
         init_buf_.clear();
+        init_disp_.clear();
         return;
     }
     const double s = 1.0 / md;
@@ -2315,6 +2394,7 @@ bool System::try_reloc_prev(bool from_uninit_map)
         have_vel_ = false;
         have_init_ref_ = false;
         init_buf_.clear();
+        init_disp_.clear();
         recent_kff_.clear();
         recent_mps_.clear();
         local_kfs_.clear();
@@ -2576,6 +2656,7 @@ bool System::try_reloc_submap()
             have_vel_ = false;
             have_init_ref_ = false;
             init_buf_.clear();
+        init_disp_.clear();
             recent_kff_.clear();
             recent_mps_.clear();
             local_kfs_.clear();
@@ -2871,7 +2952,10 @@ void System::reset(const std::string &reason)
             recent_kff_.pop_front();
         if (!recent_kff_.empty()) {
             init_ref_ = recent_kff_.front(), have_init_ref_ = true;
-            for (size_t i = 1; i < recent_kff_.size(); i++) init_buf_.push_back(recent_kff_[i]);
+            for (size_t i = 1; i < recent_kff_.size(); i++) {
+                init_buf_.push_back(recent_kff_[i]);
+                init_disp_.push_back(0.0);
+            }
             out_->event("init reuse at %.6f: reference %.6f, %zu candidates\n", cur_.t, init_ref_.t, init_buf_.size());
         }
     }

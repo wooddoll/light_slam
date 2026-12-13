@@ -65,6 +65,7 @@ struct SystemParams {
     int fuse_max_targets = 0;     // 0: no cap on fuse target keyframes
     int init_multi = 0, init_multi_min = 2;
     bool init_multi_keep = true;  // init.multi: keep intermediate keyframes
+    bool init_multi_parallax = false;  // init.multi: pick intermediate frames by parallax increment (1 = on)
     double init_reuse_s = 0;      // init.multi: seconds of keyframe frames reused after a reset  // multi-frame initialization
     double gyro_bias_ema = 0;     // online gyro bias EMA weight (0: bias 0)
     bool track_vi_bg = false;     // gyro prediction bias from the VI keyframe state (M3 5a)
@@ -352,6 +353,7 @@ private:
     uint8_t eq_lut_[256] = {};
     int eq_frames_ = 0;
     std::deque<Frame> init_buf_;
+    std::deque<double> init_disp_;  // median pixel displacement from init_ref_ per init_buf_ entry
     std::deque<Frame> recent_kff_;  // init.reuse_s: recent keyframe frames  // init.multi: frames between the init reference and now
     Vec3 gyro_bias_ = Vec3::Zero();  // body frame, rad/s; survives reset()
     Mat3 gb_acc_ = Mat3::Identity(), gb_R_wb_ = Mat3::Identity();  // gyro rotation / pose at the last keyframe frame
