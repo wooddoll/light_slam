@@ -201,6 +201,10 @@ struct SystemParams {
     std::string pose_kernel = "ceres";  // M7 track.pose_kernel
     int track_pose_passes = 2;          // TODO L109: pose-only outlier reclassification passes (default 2)
     double tri_floor_z = 0.0;           // TODO L217: floor-reflection filter below O1.z - tri_floor_z after VI (0 = off)
+    bool front_grav_brief = false;      // gravity-aligned BRIEF patch rotation (0 = upright)
+    bool track_dyn_mask = false;        // 8x6 grid clustered-outlier dynamic object masking (0 = off)
+    double tri_rot_comp_px = 0.0;       // min rotation-compensated parallax (px) for triangulation (0 = off)
+    bool track_cov_radius = false;      // pose-covariance-scaled search_local radius (0 = off)
     // M7-6: own float32 KLT + photometric invariance kernel (default opencv)
     std::string klt_kernel = "opencv";  // opencv | own
     std::string klt_photo = "none";     // none | mean_norm | affine
@@ -492,6 +496,11 @@ private:
     void launch_bg(KeyFrame *kf);
     void wait_bg();
     void stop_bg();
+    // Robot / accuracy extensions (default off)
+    uint8_t dyn_grid_[48] = {};  // 8x6 dynamic mask TTL frames (track.dyn_mask)
+    int dyn_cell(const cv::Point2f &pt) const;
+    void update_dyn_mask();
+    float grav_brief_angle() const;
 };
 
 }  // namespace ls

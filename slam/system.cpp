@@ -50,6 +50,9 @@ void SystemParams::declare(Config *c)
     c->declare("klt.photo", "none", "M7-6 own KLT photometric invariance: none | mean_norm | affine");
     c->declare("klt.own_win", "11", "M7-6 own KLT odd patch width (5..21, default 11)");
     c->declare("front.feat_kernel", "opencv", "M7-7 GFTT+BRIEF extractor: opencv | own (float32/Arena active-octave)");
+    c->declare("front.grav_brief", "0", "gravity-aligned BRIEF patch rotation in own feat_kernel (0 = upright)");
+    c->declare("track.dyn_mask", "0", "8x6 grid clustered-outlier dynamic object masking (1 = on)");
+    c->declare("track.cov_radius", "0", "pose-covariance-scaled search_local radius (1 = on)");
     c->declare("cam.kernel", "opencv", "M7-8 camera undistortion: opencv | own (pure cmath RADTAN/KB4 Newton)");
     c->declare("cam.kb4_lut", "0", "KB4 fisheye 1D 1024-entry float32 undistortion LUT (4 KB, 1 = on)");
     c->declare("reloc.pnp_kernel", "opencv", "M7-8 6-DoF reloc PnP: opencv | own (Lambda Twist P3P + MSAC RANSAC)");
@@ -166,6 +169,7 @@ void SystemParams::declare(Config *c)
     c->declare("tri.min_baseline_starved", "0.01", "pair baseline / depth minimum while the map is starved");
     c->declare("tri.min_parallax_deg", "1.0", "new point minimum parallax");
     c->declare("tri.floor_z", "0", "floor-reflection filter: discard triangulated points below cam_z - floor_z after VI (m, 0 = off)");
+    c->declare("tri.rot_comp_px", "0", "min rotation-compensated pixel parallax for triangulation (px, 0 = off)");
     c->declare("cull.min_obs", "3", "map point culling: observations needed 2 keyframes after creation");
     c->declare("cull.found_ratio", "0.25", "map point culling: found / visible minimum");
     c->declare("cull.max_miss", "0", "M5: map point aging: cull after N consecutive visible-but-unmatched frames (0 = off)");
@@ -276,6 +280,9 @@ SystemParams SystemParams::from(const Config &c)
     p.gftt_p.kernel = c.str("front.feat_kernel");
     if (p.gftt_p.kernel != "opencv" && p.gftt_p.kernel != "own") throw std::runtime_error("front.feat_kernel: opencv | own");
     p.gftt_p.count_ops = (p.ba.kernel == "f32c" || p.pose_kernel == "f32c");
+    p.front_grav_brief = c.integer("front.grav_brief") != 0;
+    p.track_dyn_mask = c.integer("track.dyn_mask") != 0;
+    p.track_cov_radius = c.integer("track.cov_radius") != 0;
     p.cam_kernel = c.str("cam.kernel");
     p.cam_kb4_lut = c.integer("cam.kb4_lut") != 0;
     p.pnp_kernel = c.str("reloc.pnp_kernel");
@@ -309,6 +316,7 @@ SystemParams SystemParams::from(const Config &c)
     p.tri_starve_points = c.integer("tri.starve_points");
     p.tri_min_baseline_starved = c.num("tri.min_baseline_starved");
     p.tri_floor_z = c.num("tri.floor_z");
+    p.tri_rot_comp_px = c.num("tri.rot_comp_px");
     p.cull_min_obs = c.integer("cull.min_obs");
     p.cull_found_ratio = c.num("cull.found_ratio");
     p.cull_max_miss = c.integer("cull.max_miss");
@@ -740,7 +748,9 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                     tm.push_back(klt == 1 && cur_.mps[i] && !cur_.outlier[i] ? cur_.mps[i] : nullptr);
                 }
             std::vector<int> ti;
-            cur_.f = extract_gftt(img, cam_, p_.gftt_p, tp, &ti);
+            GfttParams gp = p_.gftt_p;
+            if (p_.front_grav_brief) gp.brief_angle = grav_brief_angle();
+            cur_.f = extract_gftt(img, cam_, gp, tp, &ti);
             cur_.reset_matches();
             for (size_t i = 0; i < ti.size(); i++)
                 if (ti[i] >= 0 && tm[i]) cur_.mps[ti[i]] = tm[i];
@@ -2391,7 +2401,16 @@ void System::search_local_points()
         p->n_consec_miss++;
         n_vis++;
     }
-    if (n_vis > 0) matcher_.search_local(cur_, local_mps_, p_.gftt ? p_.gftt_radius : 1.0);
+    double th = p_.gftt ? p_.gftt_radius : 1.0;
+    if (p_.track_cov_radius && have_cov_) {
+        const double sp = std::sqrt(std::max(0.0, last_cov_wb_.topLeftCorner<3, 3>().trace()));
+        const double sr = std::sqrt(std::max(0.0, last_cov_wb_.bottomRightCorner<3, 3>().trace()));
+        const double ref_d = ref_kf_ ? std::max(0.5, ref_kf_->median_depth()) : 2.0;
+        const double sig_px = cam_.fx * (sp / ref_d + sr);
+        const double scale_r = std::max(0.75, std::min(2.0, sig_px / 3.0));
+        th *= scale_r;
+    }
+    if (n_vis > 0) matcher_.search_local(cur_, local_mps_, th);
 }
 
 bool System::track_local_map()
@@ -2399,6 +2418,7 @@ bool System::track_local_map()
     update_local_map();
     search_local_points();
     opt_pose();
+    if (p_.track_dyn_mask) update_dyn_mask();
     n_inliers_ = 0;
     for (size_t i = 0; i < cur_.mps.size(); i++) {
         MapPoint *p = cur_.mps[i];
@@ -2587,7 +2607,12 @@ int System::create_points(KeyFrame *kf)
         for (auto &pr : m) {
             const int i = pr.first, j = pr.second;
             if (kf->mps[i] || nb->mps[j]) continue;
+            if (p_.track_dyn_mask && dyn_grid_[dyn_cell(kf->f->kps[i].pt)] > 0) continue;
             const Vec2 x1 = cam_.normalize(kf->f->kpu[i]), x2 = cam_.normalize(nb->f->kpu[j]);
+            if (p_.tri_rot_comp_px > 0.0) {
+                const Vec3 r_rot = kf->T_cw.R * (nb->T_cw.R.transpose() * Vec3(x2.x(), x2.y(), 1.0));
+                if (r_rot.z() > 1e-6 && (kf->f->kpu[i] - cam_.project(r_rot)).norm() < p_.tri_rot_comp_px) continue;
+            }
             const Vec3 r1 = kf->T_cw.R.transpose() * Vec3(x1.x(), x1.y(), 1.0), r2 = nb->T_cw.R.transpose() * Vec3(x2.x(), x2.y(), 1.0);
             const double cpar = r1.dot(r2) / (r1.norm() * r2.norm());
             if (cpar > cos_min) continue;
@@ -2939,6 +2964,7 @@ bool System::try_reloc_prev(bool from_uninit_map)
         init_buf_.clear();
         init_disp_.clear();
         recent_kff_.clear();
+    std::memset(dyn_grid_, 0, sizeof dyn_grid_);
         recent_mps_.clear();
         local_kfs_.clear();
         local_mps_.clear();
@@ -3201,6 +3227,7 @@ bool System::try_reloc_submap()
             init_buf_.clear();
         init_disp_.clear();
             recent_kff_.clear();
+    std::memset(dyn_grid_, 0, sizeof dyn_grid_);
             recent_mps_.clear();
             local_kfs_.clear();
             local_mps_.clear();
@@ -3506,6 +3533,7 @@ void System::reset(const std::string &reason)
         }
     }
     recent_kff_.clear();
+    std::memset(dyn_grid_, 0, sizeof dyn_grid_);
     last_ = Frame();
     klt_pts_.clear(), klt_mps_.clear(), klt_kpu_.clear(), klt_pyr_.clear(), klt_own_pyr_.clear(), klt_cur_own_pyr_.clear(), klt_img_.release();
 }
@@ -4011,6 +4039,53 @@ void System::loop_step(KeyFrame *kf)
     // Queue this keyframe for age-gated MIH indexing once it passes min_kf_gap & min_time_gap.
     if (loop_pending_kfs_.empty() || loop_pending_kfs_.back().second != kf)
         loop_pending_kfs_.push_back({cur_idx, kf});
+}
+
+int System::dyn_cell(const cv::Point2f &pt) const
+{
+    const int gx = std::max(0, std::min(7, (int)(pt.x * 8.0f / std::max(1, cam_.width))));
+    const int gy = std::max(0, std::min(5, (int)(pt.y * 6.0f / std::max(1, cam_.height))));
+    return gy * 8 + gx;
+}
+
+void System::update_dyn_mask()
+{
+    for (int c = 0; c < 48; c++)
+        if (dyn_grid_[c] > 0) dyn_grid_[c]--;
+    int inl[48] = {}, outl[48] = {};
+    for (size_t i = 0; i < cur_.mps.size(); i++) {
+        if (!cur_.mps[i] || cur_.mps[i]->bad) continue;
+        const int c = dyn_cell(cur_.f->kps[i].pt);
+        if (cur_.outlier[i]) outl[c]++;
+        else inl[c]++;
+    }
+    for (int c = 0; c < 48; c++) {
+        const int tot = inl[c] + outl[c];
+        if (tot >= 4 && outl[c] * 10 >= 7 * tot) dyn_grid_[c] = 3;
+    }
+}
+
+float System::grav_brief_angle() const
+{
+    Vec3 g_c = Vec3::Zero();
+    bool ok = false;
+    if (vi_done_ && have_last_) {
+        g_c = last_.T_cw.R * Vec3(0.0, 0.0, -1.0);
+        ok = true;
+    } else if (!imu_buf_.empty()) {
+        Vec3 am = Vec3::Zero();
+        int n = 0;
+        for (const auto &s : imu_buf_)
+            if (s.t >= cur_.t - 0.15 && s.t <= cur_.t + 0.01) am += Vec3(s.acc[0], s.acc[1], s.acc[2]), n++;
+        if (n >= 3 && am.norm() > 2.0) {
+            // raw accel points UP (+g); gravity DOWN in camera frame is -R_bc^T * acc_norm
+            g_c = -cam_.T_bc.R.transpose() * am.normalized();
+            ok = true;
+        }
+    }
+    if (!ok) return 0.0f;
+    if (std::hypot(g_c.x(), g_c.y()) < 0.25) return 0.0f;
+    return (float)std::atan2(-g_c.x(), g_c.y());
 }
 
 System::~System() { stop_bg(); }

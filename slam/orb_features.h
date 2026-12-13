@@ -35,6 +35,7 @@ struct GfttParams {
                               // candidate only, instead of the full-image eigenvalue image of goodFeaturesToTrack
     std::string kernel = "opencv";  // M7-7: opencv | own (float32/Arena GFTT + upright 256-bit BRIEF)
     bool count_ops = false;         // M7-7: record PH_FEAT_DETECT / PH_FEAT_DESC opcounts
+    float brief_angle = 0.0f;       // BRIEF pattern rotation (rad, 0 = upright; gravity-aligned when non-zero)
 };
 
 // Scale pyramid factors shared by extraction, matching and optimization.

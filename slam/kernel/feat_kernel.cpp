@@ -114,10 +114,9 @@ void blur5x5(const uint8_t *src, int w, int h, int stride, uint8_t *dst, uint16_
     if (ops) *ops += (unsigned long long)w * (unsigned long long)h * 16ULL;
 }
 
-// Compute upright 256-bit BRIEF descriptor at integer pixel (ix, iy) on blurred image
-inline void compute_brief(const uint8_t *blur, int w, int ix, int iy, uint8_t desc[32])
+// Compute 256-bit BRIEF descriptor at integer pixel (ix, iy) on blurred image using pattern P
+inline void compute_brief(const uint8_t *blur, int w, int ix, int iy, const BriefPattern &P, uint8_t desc[32])
 {
-    const BriefPattern &P = brief_pattern();
     const uint8_t *center = blur + (size_t)iy * w + ix;
     for (int b = 0; b < 32; b++) {
         uint8_t byte = 0;
@@ -130,6 +129,27 @@ inline void compute_brief(const uint8_t *blur, int w, int ix, int iy, uint8_t de
         }
         desc[b] = byte;
     }
+}
+
+inline BriefPattern rotate_brief_pattern(const BriefPattern &src, float angle_rad, int max_off)
+{
+    BriefPattern dst;
+    const float c = std::cos(angle_rad), s = std::sin(angle_rad);
+    auto clamp_i8 = [&](float v) -> int8_t {
+        int iv = (int)std::lround(v);
+        if (iv < -max_off) iv = -max_off;
+        if (iv > max_off) iv = max_off;
+        return (int8_t)iv;
+    };
+    for (int i = 0; i < 256; i++) {
+        const float x1 = (float)src.dx1[i], y1 = (float)src.dy1[i];
+        const float x2 = (float)src.dx2[i], y2 = (float)src.dy2[i];
+        dst.dx1[i] = clamp_i8(c * x1 - s * y1);
+        dst.dy1[i] = clamp_i8(s * x1 + c * y1);
+        dst.dx2[i] = clamp_i8(c * x2 - s * y2);
+        dst.dy2[i] = clamp_i8(s * x2 + c * y2);
+    }
+    return dst;
 }
 
 struct Cand {
@@ -312,6 +332,14 @@ void feat_extract_gftt_brief(const uint8_t *img, int w, int h, int stride, const
     unsigned long long *p_det = opt.count_ops ? &ops_det : nullptr;
     unsigned long long *p_desc = opt.count_ops ? &ops_desc : nullptr;
 
+    // Precompute rotated BRIEF pattern once per image if gravity-aligned angle is non-zero
+    BriefPattern rot_pat;
+    const BriefPattern *pat_ptr = &brief_pattern();
+    if (opt.brief_angle != 0.0f) {
+        rot_pat = rotate_brief_pattern(*pat_ptr, opt.brief_angle, std::max(1, opt.border - 2));
+        pat_ptr = &rot_pat;
+    }
+
     out->reserve((size_t)(n_tracks + need));
     std::vector<Cand> cands;
 
@@ -359,7 +387,7 @@ void feat_extract_gftt_brief(const uint8_t *img, int w, int h, int stride, const
                     kp.response = 0.0f;
                     kp.octave = 0;
                     kp.track_id = i;
-                    compute_brief(blur, lw, ix, iy, kp.desc);
+                    compute_brief(blur, lw, ix, iy, *pat_ptr, kp.desc);
                     out->push_back(kp);
                     if (p_desc) *p_desc += 256ULL;
                 }
@@ -374,7 +402,7 @@ void feat_extract_gftt_brief(const uint8_t *img, int w, int h, int stride, const
                 kp.response = c.resp;
                 kp.octave = oct;
                 kp.track_id = -1;
-                compute_brief(blur, lw, c.x, c.y, kp.desc);
+                compute_brief(blur, lw, c.x, c.y, *pat_ptr, kp.desc);
                 out->push_back(kp);
                 if (p_desc) *p_desc += 256ULL;
             }

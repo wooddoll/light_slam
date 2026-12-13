@@ -17,10 +17,10 @@
 - [x] **추적·매핑 경로 비동기 분리 1차** (`sys.async`, `reports/M7.md` 8.7절): `thread_local` Arena + 스냅샷 KLT + 백그라운드 KF 스레드 구현. 비키프레임 `6.6–10.7 ms` wait-free 확인했으나 오프라인 무대기 재생에서 `wait_bg()` 경합·스냅샷 지연으로 정확도 악화 → **기본 `0` 동기 유지**(실기 20 Hz 페이싱 + 비블로킹 KF 큐는 실기 통합 시 보강)
 
 ### 2. 로봇 · 정확도 확장
-- [ ] **중력 정렬 BRIEF 패치** (`considerations` 2.1-3): 중력을 영상에 투영한 각으로 BRIEF 패치 회전, 현재 upright BRIEF와 재방문 재현율 비교(로봇청소기는 roll이 작아 EuRoC보다 이득이 작을 수 있음)
-- [ ] **경량 동적 물체 마스킹** (`considerations` 2.1-11): IMU 예측 대비 재투영 잔차가 군집으로 튀는 격자 셀을 일시 제외(OpenLORIS 사람·문 구간 대응)
-- [ ] **회전 보상 시차 기반 KF 판단** (`considerations` 2.1-6, VINS-Mono식): 회전 보상 시차가 작은 KF는 새 점 삼각측량을 건너뛰거나 culling 우선 대상으로 두는 변형(로봇 제자리 회전 구간)
-- [ ] **불확실도 기반 탐색 반경** (`considerations` 2.1-5): 점 깊이·포즈 공분산 기반 `search_local` 탐색 반경 vs 고정 반경 비교
+- [x] **중력 정렬 BRIEF 패치** (`front.grav_brief`, `reports/M7.md` 8.8절): EuRoC 루프 −68%(`197→63`)·2 FA, 로봇 `cid_office_3` 리셋 0→1 → **기각(기본 `0` upright 유지)**
+- [x] **경량 동적 물체 마스킹** (`track.dyn_mask`, `reports/M7.md` 8.8절): 로봇 `office1-4` `cov 0.83→0.99`·`cid_office_3` `sdrift90 18.4→4.4%` 큰 개선, 단 EuRoC 고속 블러에서 리셋 4→9 → **로봇/동적 환경 opt-in 유지(기본 `0`)**
+- [x] **회전 보상 시차 기반 KF 판단** (`tri.rot_comp_px`, `reports/M7.md` 8.8절): 기존 `tri.min_baseline`+`min_parallax_deg`가 이미 순수 회전을 차단해 5/6 시퀀스 비트 동일 → **기각(기본 `0`)**
+- [x] **불확실도 기반 탐색 반경** (`track.cov_radius`, `reports/M7.md` 8.8절): EuRoC `V2_03` 리셋 4→6, 로봇 `office1-4` `ate6 0.041→0.083 m` 악화 → **기각(기본 `0`)**
 - [ ] **원거리 저시차 점 bearing-only 처리** (`considerations` 2.2-6)
 - [ ] **2계층 점 승격** (`considerations` 2.1-8): 트랙 길이·시차·재투영 조건을 만족한 점만 영구 `MapPoint`로 승격(메모리 압박 확인 시 검토)
 - [ ] **(조건부) 평면 주행 중력 soft prior:** roll/pitch 드리프트나 `ba_z`–중력 공선성이 확인될 때만

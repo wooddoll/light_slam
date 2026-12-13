@@ -161,6 +161,7 @@ std::shared_ptr<Features> extract_gftt(const cv::Mat &img, const PinholeCamera &
         fo.level_step = p.level_step;
         fo.scale = (float)p.scale;
         fo.count_ops = p.count_ops;
+        fo.brief_angle = p.brief_angle;
         std::vector<kern::FeatTrack> ftr(tracks.size());
         for (size_t i = 0; i < tracks.size(); i++) ftr[i] = {tracks[i].x, tracks[i].y};
         std::vector<kern::FeatKp> out;
