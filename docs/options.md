@@ -1,0 +1,361 @@
+# `light_slam` 전체 옵션 레퍼런스
+
+본 문서는 `light_slam`에 선언된 모든 설정 옵션의 기본값, M7 공식 프리셋 적용값, 구현 위치, 그리고 M1–M7 마일스톤 A/B 실험 결과 및 채택·비적용 근거를 정리한 통합 레퍼런스입니다.
+
+---
+
+## 1. 개요 및 범례
+
+- **총 선언 옵션 수:** **232개**
+  - `slam/system.cpp` (`SystemParams::declare`): **225개**
+  - `apps/run_seq.cpp` (`declare_options`): **7개** (`run.mode`, `run.max_frames`, `run.load_images`, `run.cv_threads`, `gt.scale`, `gt.kf_every`, `imu.td`)
+- **M7 프리셋 상속 구조:** 상위 프리셋이 하위 마일스톤 프리셋을 `include` 체인으로 상속하며, 동일 키는 가장 마지막에 선언된 값이 최종 적용됩니다.
+  - **`config/m7_euroc.cfg`** (드론/고동적 VIO + 100% 자체 커널):
+    `m7_euroc.cfg` → `m6_euroc.cfg` → `m4_euroc.cfg` → `m3p_euroc.cfg` → `m3_euroc.cfg` → `m2_gftt.cfg`
+  - **`config/m7_robot.cfg`** (지상 로봇 VIO + ZUPT/정지 초기화 + 자체 커널):
+    `m7_robot.cfg` → `m6_robot.cfg` → `m5_robot.cfg` → `m4_robot.cfg` → `m3p_robot.cfg` → `m3_robot.cfg` → `m3_euroc.cfg` → `m2_gftt.cfg`
+  - **`config/m7_robot_wheel.cfg`** (지상 로봇 VIO + 휠 오도메트리 약결합 + 자체 커널):
+    `m7_robot_wheel.cfg` → `m6_robot_wheel.cfg` → `m5_robot_wheel.cfg` → `m5_robot.cfg` → `m4_robot.cfg` → `m3p_robot.cfg` → `m3_robot.cfg` → `m3_euroc.cfg` → `m2_gftt.cfg`
+- **표기 규칙:** `M7 (EuRoC / Robot / Wheel)` 열에서 코드 기본값과 다른 프리셋 오버라이드 값은 **굵게** 표시합니다.
+
+### 상태 범례
+
+| 상태 | 의미 |
+|---|---|
+| `채택(M7)` | 3종 M7 프리셋(`m7_euroc.cfg`, `m7_robot.cfg`, `m7_robot_wheel.cfg`) 모두에서 채택·활성화된 값 |
+| `채택(로봇)` | 지상 로봇 프리셋(`m7_robot.cfg`, `m7_robot_wheel.cfg`)에서만 활성화되고 EuRoC(`m7_euroc.cfg`)에서는 비활성인 값 |
+| `채택(휠)` | 휠 오도메트리 장착 로봇 전용 프리셋(`m7_robot_wheel.cfg`)에서만 활성화된 값 |
+| `opt-in` | 기본값은 off(또는 표준값)이지만 특정 하드웨어·환경·요구사항에서 조건부 활성화가 검증되어 권장되는 옵션 |
+| `기각` | A/B 실험 결과 정확도·안정성·비용 트레이드오프로 비적용 결정된 옵션 (바이트 동일성 비교 또는 하위 호환용 기본 off로 잔존) |
+| `실험적` | 기능은 구현·부분 검증되었으나 판별 로직 또는 실기 페이싱 조건 재튜닝이 필요해 보류된 옵션 |
+| `기본(인프라)` | 기본값이 이미 시스템 표준이거나, 실행/진단/출력 제어 및 상위 기능의 튜닝 하위 파라미터로 쓰이는 옵션 |
+
+---
+
+## 2. 상황별 권장 Opt-in 조합 (Quick Recipe)
+
+기본 M7 프리셋 위에 운용 환경이나 타깃 DSP 제약에 맞춰 아래 옵션을 추가 설정합니다.
+
+| 운용 상황 / 목표 | 권장 옵션 조합 | 핵심 효과 및 주의사항 | 근거 |
+|---|---|---|---|
+| **장기 반복 주행 (O(Area) 예산)** | `kfcull.cell_m=0.5`, `kfcull.cell_yaw_deg=60`, `kfcull.cell_max=2` | 장기 주행 피크/최종 KF −63~−84%, `total_ms` −40~−54%, `V2_01_03` `ate6` −89.9%. 단 `cid_office_3` 리셋 0→1·루프 FA 7/274(2.6%) 트레이드오프 | M7 §8.9 |
+| **256 KB IDM 완전 상주 / 초저지연 BA** | `ba.max_pts_grid=600`, `ba.max_free=12` (또는 균형형 `ba.max_pts_grid=800`) | 8×6 격자 균형 상한. `600+free=12` 시 `ba_arena` max 205.4 KB(<256 KB DMA 없이 완전 상주), `ba_ms` p50 63.0→35.5 ms. 무손실 Streaming Schur(`0`)도 `ba_idm_kb` max 202.3 KB(<256 KB) 충족 | M7 §7.3 |
+| **저RAM 임베디드 MIH (루프/재위치)** | `loop.mih_bits=14` | MIH 테이블 메모리 8.0 MB → 2.25 MB(3.56× 절감), EuRoC 정확도·리셋 0 손실(`ate6 0.118 m` 동일, `rpe1 3.35→3.01%`, `loop_ms 7.23→8.41 ms`). `12`비트는 리셋·오차 악화로 비권장 | M7 §8.2–8.4 |
+| **KB4 어안(Fisheye) 카메라 가속** | `cam.kb4_lut=1` | 4 KB float32 1024-entry LUT + 1-step branchless Newton. `test_m7` 1.66e-8 px 오차, `office1-4` `ate6` 동일하며 `total_ms` p50 −4.4% / p90 −9.8% | M7 §8.7 |
+| **동적 환경 지상 로봇** | `track.dyn_mask=1` | 8×6 격자 3프레임 연속 outlier ≥70% 셀 마스킹. 로봇 `office1-4` cov 0.83→0.99, `cid_office_3` `sdrift90` 18.4→4.4%. 드론 고속 블러(EuRoC)에서는 오탐 리셋 증가(4→9)로 금물 | M7 §8.8 |
+| **연산/메모리 제약 지상 로봇** | `map.two_tier=1` (`tier_min_obs=3`, `tier_max_age=3`), `map.max_desc=1` | `two_tier=1`: 단기 점 75~86% 차단, `ba_ms` −53~−71%, `office1-4` cov 0.83→1.00(EuRoC 고속 환경엔 리셋 급증). `max_desc=1`: 로봇 `loop_ms` −28%·FA 0(EuRoC는 루프 수 반감) | M7 §8.2–8.4, §8.11 |
+| **고동적 VIO 초기화 강화** | `init.sfm=1`, `vi.init_guard=1` | KLT 다중 뷰 SfM 초기화 + 유효 이동 스팬/조건수(`vi.init_max_cond=80`) 가드. EuRoC 5종 `ate6` −23.2%·리셋 8→6·`0 FA`. 저가속 평면 로봇(`office1-4`)에서는 편향 발생으로 비권장 | M7 §8.6 |
+| **다중 세션 지도 저장·재사용** | `map.save=<path>` → `map.load=<path>` | `LSMAP001` 경량 바이너리. `MH_01→MH_02` `ate6` −58%, `V1_01→V1_02` `rev_t90` −30%(교차 오수락 0/41), 미겹침(`office1-1→1-2`) 안전 폴백 | M5 §3.1–3.2 |
+| **부가 조건부 Opt-in** | `init.multi=3` (`keep=0, par=0`) / `tri.floor_z=0.4` / `tri.bearing_only=1` / `klt.own_win=11` / `ba.max_ops` | `init.multi=3`: EuRoC `ate6` −8.5%·리셋 8→4. `floor_z=0.4`·`bearing_only=1`: 광택 바닥/평면 로봇 전용(FA 트레이드오프). `own_win=11`: 1 GOPS DSP에서 KLT 연산 ~46% 추가 절감 | M7 §7.2, §8.1–8.5, §8.10 |
+
+---
+
+## 3. 커널 조건부 / 그림자 옵션 및 암묵적 결합 주의사항
+
+코드 구현상 특정 커널·모드 선택에 따라 하위 옵션이 무시(no-op)되거나 암묵적으로 강제 덮어쓰기되는 결합 사항입니다.
+
+1. **자체 커널 치환에 따른 조건부 무효화 (M7 프리셋 기준)**
+   - **`klt.gain` 및 `klt.gain_max` 우회:** `m7_*.cfg`가 `klt.kernel=own`과 `klt.photo=mean_norm`을 함께 설정하므로, `System::klt_track`에서 `klt.photo == "none"`일 때만 적용되는 `klt.gain=1` (M2 상속)과 `klt.gain_max`는 실제 실행 시 우회(`ko.gain = 1.0`)됩니다.
+   - **`klt.win` vs `klt.own_win`:** `klt.win=21`은 `klt.kernel=opencv` 경로(및 `System::initialize_sfm`의 OpenCV KLT)에서만 사용됩니다. `klt.kernel=own`인 M7 프리셋의 `System::klt_track`은 `klt.own_win=15`를 사용합니다.
+   - **`gftt.fast` OpenCV 전용:** `slam/orb_features.cpp`의 `extract_gftt` 중 `front.feat_kernel == "opencv"` 분기에서만 동작합니다. `front.feat_kernel=own` (`feat_extract_gftt_brief`)에서는 `fast` 필드가 없어 무시됩니다.
+   - **`front.grav_brief` 자체 커널 전용:** `front.feat_kernel=own` 경로에서만 중력 방향 BRIEF 회전을 적용하며, `opencv` 분기에서는 무시됩니다.
+   - **`ba.model_stop`, `ba.max_ops`, `ba.cull_sigma`, `ba.dogleg` 자체 BA 커널 전용:** `ba.kernel`이 `f64`/`f32`/`f32c` (`run_ba_kern` / `ba_solve`)일 때만 동작하며, `ba.kernel=ceres`에서는 무시됩니다.
+   - **`orb.n_features`, `orb.fast_th`, `orb.fast_min` 미사용:** `front.detector=gftt`에서는 `extract_orb`가 호출되지 않아 위 3개는 미실행됩니다. 단, `orb.scale`과 `orb.levels`는 공용 `Pyramid pyr_` 및 `gftt` 옥타브 검증에 계속 사용됩니다.
+2. **암묵적 결합 및 자동 오버라이드 (`SystemParams::from`)**
+   - `front.detector=gftt` 지정 시 `front.klt`가 `0`이라도 내부 `p.klt = true`가 강제 활성화됩니다.
+   - `ba.kernel=f32c` 또는 `track.pose_kernel=f32c` 지정 시 `gftt_p.count_ops = true` 및 KLT 피라미드/추적(`klt_build_pyr`, `klt_track_fb`)의 연산량 카운팅이 자동 활성화됩니다.
+   - `track.vi_pred` 파싱 시 모드 정수(`track_vi_pred_mode`: `0|1|2`)와 불리언(`track_vi_pred`: `mode != 0`)이 동시에 설정됩니다.
+3. **비선언 하드코딩 상수 및 TODO 상태 옵션**
+   - `SystemParams::declare`로 노출되지 않은 하드코딩 상수: `init_min_kps = 100`, `init_window = 100.0`, `local_kf_max = 80`, `OrbParams::cell_px = 40`, `GfttParams::block = 3`, `MatchParams::{th_high=100, ratio_init=0.9, check_orientation=true}`, `BaParams::{iters1=5, iters2=10, huber2=5.991}`, `PoseGraphParams::{nseq=2, sp_per_m=0.02, sp_min=0.005, sth_min_deg=0.05, gn_iters=10}`.
+   - `map.replace_clean`은 코드 내 `TODO L94`로 표기되어 있으며 M7 A/B 기각 후 기본 `0` 유지.
+   - `run.mode`의 코드 기본값은 `gt`이나 모든 SLAM 프리셋(`m2_gftt.cfg` 상속)이 `slam`으로 덮어씁니다.
+
+---
+
+## 4. 서브시스템별 전체 옵션 레퍼런스 (232개 전수 수록)
+
+### 4.1 실행·출력·진단·스레딩 (`run.*`, `gt.*`, `out.*`, `diag.*`, `sys.*` — 10개)
+
+| 옵션 | 기본값 | M7 (EuRoC / Robot / Wheel) | 상태 | 목적 | 구현 위치 | 데이터셋별 A/B 결과 및 적용/비적용 이유 |
+|---|---|---|---|---|---|---|
+| `sys.async` | `0` | `0` / `0` / `0` | `실험적` | 비동기 KF 백엔드 스레드 활성화 (전경 KLT+pose-only wait-free 실행, `0`=동기 결정론적) | `slam/system.cpp`: `System::System`, `klt_seed`, `klt_track`, `run_kf_backend`, `track`, `vi_frame_predict`, `vi_frame_update`, `vi_step`, `wait_bg` | **M7 §8.7** (EuRoC 3+로봇 2): 비키프레임 6.6–10.7 ms wait-free 달성했으나 오프라인 무대기 재생 시 `wait_bg()` 블로킹으로 KLT 비율 반감(`V1_03` 825→398), `sdrift90` 51~54% 붕괴, `cid_office_3` FA 13건. 실기 20 Hz 페이싱 환경 재튜닝 전까지 보류. |
+| `diag.map_dump` | `0` | `0` / `0` / `0` | `기본(인프라)` | 매 리셋 및 종료 시 `map_dump.csv` 기록 (KF 포즈, 기술자, 맵 포인트 ID; M4 revisit recall 게이트용) | `slam/system.cpp`: `System::dump_map` | 진단 전용 덤프 플래그(`tools/revisit_recall.py` 검증용). 런타임 비활성 유지. |
+| `diag.points` | `0` | `0` / `0` / `0` | `기본(인프라)` | GT 깊이 검증용 `points.csv` 출력 (신규 점 및 최종 관측 기록) | `slam/system.cpp`: `System::create_points`, `dump_points` | 진단 전용 출력 플래그. 일반 주행/벤치마크에서는 비활성. |
+| `out.state` | `0` | **`1`** / **`1`** / **`1`** | `채택(M7)` | 프레임별 `state.csv` 기록 (추적 상태 플래그, `submap_id`, `coast_s`, 포즈, 6-DoF 표준편차) | `slam/system.cpp`: `System::track` | **M6 §2–3**: 추적 실패 방어 계층 상태 관측성 확보를 위해 `m6_*.cfg`에서 채택. |
+| `run.mode` | `gt` | **`slam`** / **`slam`** / **`slam`** | `채택(M7)` | 실행 모드 선택 (`gt` \| `slam`) | `apps/run_seq.cpp`: `main` | `gt` 모드는 I/O 및 평가 자가 점검용 기본값; `m2_gftt.cfg`~`m7_*.cfg`에서 `slam` 지정. |
+| `run.max_frames` | `0` | `0` / `0` / `0` | `기본(인프라)` | 지정 프레임 수 이후 조기 종료 (`0`=전체 시퀀스) | `apps/run_seq.cpp`: `main` | 디버깅·단축 실행용 CLI/설정 파라미터. |
+| `run.load_images` | `1` | `1` / `1` / `1` | `기본(인프라)` | 매 프레임 이미지 디코딩 여부 (`gt` 모드에서 I/O 비용 측정 겸용) | `apps/run_seq.cpp`: `main` | 기본값 `1` 유지. |
+| `run.cv_threads` | `1` | `1` / `1` / `1` | `기본(인프라)` | OpenCV 내부 스레드 수 (`1`=결정론적 실행 보장) | `apps/run_seq.cpp`: `main` | 재현성 및 DSP/단일 스레드 기준선 유지를 위해 `1` 고정. |
+| `gt.scale` | `1.0` | `1.0` / `1.0` / `1.0` | `기본(인프라)` | `gt` 모드에서 첫 포즈 기준 위치 스케일링 (평가 스크립트 자가 점검용) | `apps/run_seq.cpp`: `main` | 평가 파이프라인 검증용 인프라 옵션. |
+| `gt.kf_every` | `10` | `10` / `10` / `10` | `기본(인프라)` | `gt` 모드에서 N프레임마다 `kf_traj.txt` 기록 | `apps/run_seq.cpp`: `main` | `gt` 모드 기준선 생성용 인프라 옵션. |
+
+---
+
+### 4.2 영상·카메라·프론트엔드 (`img.*`, `cam.*`, `front.*`, `orb.*`, `gftt.*`, `klt.*` — 43개)
+
+| 옵션 | 기본값 | M7 (EuRoC / Robot / Wheel) | 상태 | 목적 | 구현 위치 | 데이터셋별 A/B 결과 및 적용/비적용 이유 |
+|---|---|---|---|---|---|---|
+| `orb.n_features` | `1000` | `1000` / `1000` / `1000` | `기본(인프라)` | 프레임당 추출 ORB 특징점 수 | `slam/orb_features.cpp`: `extract_orb` | M1 ORB 모드 기본값. M7 프리셋에서는 `front.detector=gftt` 사용으로 미호출. |
+| `orb.scale` | `1.2` | `1.2` / `1.2` / `1.2` | `기본(인프라)` | 이미지 피라미드 스케일 인자 (`gftt_p.scale` 공유) | `slam/kernel/feat_kernel.cpp`: `feat_extract_gftt_brief`; `slam/orb_features.cpp`: `extract_gftt`, `extract_orb`; `slam/system.cpp` | `Pyramid pyr_` 및 `gftt` 옥타브 검증에서도 공용으로 사용. |
+| `orb.levels` | `8` | `8` / `8` / `8` | `기본(인프라)` | 피라미드 옥타브 레벨 수 | `slam/orb_features.cpp`: `extract_orb`; `slam/system.cpp`: `System::System` | 공용 `Pyramid pyr_` 초기화에 사용. |
+| `orb.fast_th` | `20` | `20` / `20` / `20` | `기본(인프라)` | ORB 1차 FAST 코너 임계값 | `slam/orb_features.cpp`: `extract_orb` | M1 ORB 모드 기본값(`front.detector=gftt` 시 미사용). |
+| `orb.fast_min` | `7` | `7` / `7` / `7` | `기본(인프라)` | ORB 특징점 부족 시 재시도 FAST 임계값 | `slam/orb_features.cpp`: `extract_orb` | M1 ORB 모드 기본값(`front.detector=gftt` 시 미사용). |
+| `klt.kernel` | `opencv` | **`own`** / **`own`** / **`own`** | `채택(M7)` | KLT 추적기 커널 선택 (`opencv` \| `own` float32 IC-LK + Arena) | `slam/kernel/klt_kernel.cpp`: `klt_build_pyr`, `klt_track_fb`; `slam/system.cpp`: `finish_reloc_prev`, `initialize_sfm`, `kernel_report`, `klt_track`, `track` | **M7 §7.1–7.2**: OpenCV 대비 `pyr_ms` 8×(`0.580→0.073 ms` EuRoC, `1.029→0.131 ms` Robot), `lk_ms` 13–23% 단축, EuRoC `sim3 ate6` −12~13% 개선으로 채택. |
+| `klt.photo` | `none` | **`mean_norm`** / **`mean_norm`** / **`mean_norm`** | `채택(M7)` | 자체 KLT 패치 광도 불변 모드 (`none` \| `mean_norm` \| `affine`) | `slam/kernel/klt_kernel.cpp`: `track_one_level`; `slam/system.cpp`: `initialize_sfm`, `klt_track` | **M7 §7.1, TODO §M7 2차**: `test_m7` 1.7× 노출 점프 오차 `mean_norm 0.022 px` vs `affine 0.034 px`. `mean_norm`이 노출 변화 강건성과 연산 효율에서 최선이라 채택. |
+| `klt.own_win` | `11` | **`15`** / **`15`** / **`15`** | `채택(M7)` | 자체 KLT 홀수 패치 폭 (`5..21`) | `slam/kernel/klt_kernel.cpp`: `klt_track_points`; `slam/system.cpp`: `initialize_sfm`, `klt_track` | **M7 §7.2**: 풀스택(2 GOPS 내 여유 34%) 기준 `15` 채택. `11`은 1 GOPS 타깃 시 `KLT_TRACK` 연산 ~46% 추가 절감 가능한 opt-in 대안. |
+| `front.feat_kernel` | `opencv` | **`own`** / **`own`** / **`own`** | `채택(M7)` | GFTT+BRIEF 추출기 커널 (`opencv` \| `own` float32/Arena active-octave) | `slam/kernel/feat_kernel.cpp`: `feat_extract_gftt_brief`; `slam/orb_features.cpp`: `extract_gftt`; `slam/system.cpp`: `kernel_report` | **M7 §7.1–7.2**: `orb_ms` 3.0–4.9× 단축(`V1_01` 36.9→11.6 ms, `office1-4` 105.3→21.3 ms), `V1_01 sim3 0.019→0.014 m`, 붕괴 0·FA 0으로 채택. |
+| `front.grav_brief` | `0` | `0` / `0` / `0` | `기각` | 자체 `feat_kernel`에서 중력 정렬 BRIEF 패치 회전 적용 (`0`=upright) | `slam/kernel/feat_kernel.cpp`: `feat_extract_gftt_brief`; `slam/orb_features.cpp`: `extract_gftt`; `slam/system.cpp`: `track` | **M7 §8.8** (EuRoC 3 + 로봇 2): EuRoC 루프 수 197→63(−68%) 감소 및 `V1_03` 2 FA 발생; 로봇 `cid_office_3` 리셋 0→1. upright BRIEF가 일관되게 우월해 기각. |
+| `cam.kernel` | `opencv` | **`own`** / **`own`** / **`own`** | `채택(M7)` | 카메라 왜곡 보정 커널 (`opencv` \| `own` 순수 `cmath` RADTAN/KB4 Newton) | `slam/camera.cpp`: `PinholeCamera::init`, `undistort`; `slam/system.cpp`: `System::System` | **M7 §7.2**: OpenCV 런타임 의존 제거 풀스택에서 `0` 회귀·수치 동등성 검증되어 채택. |
+| `cam.kb4_lut` | `0` | `0` / `0` / `0` | `opt-in` | KB4 어안 카메라 1D 1024-entry float32 왜곡 보정 LUT (4 KB, `1`=on) | `slam/camera.cpp`: `PinholeCamera::init`, `undistort`; `slam/system.cpp`: `System::System` | **M7 §8.7**: `test_m7` `1.66e-8 px` 오차. `office1-4` `ate6 0.041 m` 동일, `total_ms` p50 −4.4% / p90 −9.8%, `klt_ms` −2.8%. KB4 카메라용 opt-in. |
+| `front.detector` | `orb` | **`gftt`** / **`gftt`** / **`gftt`** | `채택(M7)` | 특징점 검출기 (`orb` \| `gftt` + upright BRIEF; `gftt` 시 `front.klt` 강제 활성) | `slam/system.cpp`: `finish_reloc_prev`, `klt_seed`, `klt_track`, `search_local_points`, `track` | **M2 §5.2**: EuRoC 11 clean에서 3레벨 GFTT 적용 시 M1 ORB 대비 ATE −43%, RPE 1 m −42%, sdrift90 −48%, 붕괴 0 달성. `m2_gftt.cfg` 채택. |
+| `gftt.n` | `400` | **`800`** / **`800`** / **`800`** | `채택(M7)` | 이미지당 목표 GFTT 키포인트 수 (트랙 + 신규 코너) | `slam/kernel/feat_kernel.cpp`: `feat_extract_gftt_brief`; `slam/orb_features.cpp`: `extract_gftt` | **M2 §5.3, §6.1**: `400`은 저텍스처 붕괴(4초 만에 스케일 30배 축소), `1200`은 `V1_03` 섭동 붕괴 5/10 발생. `800`에서 안정성 최적. |
+| `gftt.min_dist` | `12` | **`8`** / **`8`** / **`8`** | `채택(M7)` | 신규 코너 간 및 기존 트랙 주변 최소 거리 (px) | `slam/kernel/feat_kernel.cpp`: `feat_extract_gftt_brief`; `slam/orb_features.cpp`: `extract_gftt` | **M2 §5.2–5.3**: 800점 균일 확보를 위해 `12`에서 `8` px로 완화(`m2_gftt.cfg`). |
+| `gftt.keep_tracks` | `1` | **`0`** / **`0`** / **`0`** | `채택(M7)` | KLT 트랙을 KF 키포인트로 재사용 여부 (`0`=신규 코너 추출 후 기술자로 맵점 재탐색) | `slam/system.cpp`: `klt_seed`, `klt_track`, `track` | **M2 §5.3** (`V1_01`): `keep_tracks=1` ATE 0.251 m / RPE1 6.9% vs `0` **0.045 m / 2.3%**. `keep=0`이 서브픽셀 드리프트 누적을 차단해 채택. |
+| `gftt.levels` | `1` | **`3`** / **`3`** / **`3`** | `채택(M7)` | GFTT 검출 피라미드 레벨 수 (`1`=단일 레벨, `>1`=옥타브 `0, step, ...`) | `slam/kernel/feat_kernel.cpp`: `feat_extract_gftt_brief`; `slam/orb_features.cpp`: `extract_gftt` | **M2 §5.2**: 1레벨 대비 3레벨({0,2,4}) 적용 시 `MH_01` 붕괴 해소, 리셋 50→18, ATE −43%로 채택. |
+| `gftt.level_step` | `2` | `2` / `2` / `2` | `기본(인프라)` | `gftt.levels > 1`일 때 검출 옥타브 간 스텝 | `slam/kernel/feat_kernel.cpp`: `feat_extract_gftt_brief`; `slam/orb_features.cpp`: `extract_gftt` | M2 §5.2 3레벨 구성({0, 2, 4} 옥타브)의 기본 스텝 `2` 유지. |
+| `gftt.radius` | `1.0` | **`2`** / **`2`** / **`2`** | `채택(M7)` | `gftt` 모드 로컬 맵 투영 탐색 반경 배율 | `slam/system.cpp`: `System::search_local_points` | **M2 §5.2**: 단일 레벨 대비 `radius=2` 적용 시 리셋 59→50, RPE 1 m +7%→−6% 개선(`m2_gftt.cfg`). |
+| `gftt.quality` | `0.01` | **`0.005`** / **`0.005`** / **`0.005`** | `채택(M7)` | Shi-Tomasi 최소 고유값 상대 임계값 | `slam/kernel/feat_kernel.cpp`: `feat_extract_gftt_brief`; `slam/orb_features.cpp`: `extract_gftt` | **M2 §5.2–5.3**: 저텍스처 구간 800점 확보를 위해 `0.01→0.005` 채택(`m2_gftt.cfg`). |
+| `gftt.fast` | `0` | `0` / `0` / `0` | `기각` | `>0`일 때 FAST 임계값으로 후보 추출 후 Shi-Tomasi 순위화 (OpenCV 분기 전용) | `slam/orb_features.cpp`: `extract_gftt` | **M2 §5.5**: 추출 20.1→8.8 ms 단축되나 clean 11 ATE +67%, `V1_03`/`V2_03` 붕괴, 섭동 리셋 40→137로 기각. 자체 커널(`own`)에서는 미지원. |
+| `front.klt` | `0` | `0` / `0` / `0` | `기각` | ORB 키프레임 + 비키프레임 KLT 브리지 (`1`=on; `detector=gftt` 시 내부 강제 on) | `slam/system.cpp`: `finish_reloc_prev`, `track` | **M2 §5.1**: ORB+KLT 조합(`front.klt=1`)은 상위 옥타브 FAST가 LK에 부적합해 리셋 증가로 기각. GFTT 모드에서 내부 강제 활성. |
+| `klt.fb_px` | `0.5` | `0.5` / `0.5` / `0.5` | `기본(인프라)` | KLT 전방-후방(FB) 일관성 허용 오차 (px; `0`=후방 패스 생략) | `slam/kernel/klt_kernel.cpp`: `klt_track_fb`; `slam/system.cpp`: `initialize_sfm`, `klt_track` | 아웃라이어 트랙 차단용 기본 FB 임계값 `0.5 px` 유지. |
+| `klt.win` | `21` | `21` / `21` / `21` | `기본(인프라)` | OpenCV KLT 탐색 윈도우 크기 (px) | `slam/system.cpp`: `initialize_sfm`, `klt_track`, `track` | **M2 §8**: `15`+`fb_levels=1` 시 `V2_03 sdrift90` 58%로 기각, OpenCV 기준 `21` 유지. M7(`klt.kernel=own`)에서는 `klt.own_win=15` 사용. |
+| `klt.fb_levels` | `-1` | `-1` / `-1` / `-1` | `기본(인프라)` | KLT 후방 패스 피라미드 레벨 (`-1`=`klt.levels`) | `slam/kernel/klt_kernel.cpp`: `klt_track_fb`; `slam/system.cpp`: `initialize_sfm`, `klt_track` | **M2 §8**: `1`로 축소 시 RPE 악화 및 `V2_03` 붕괴로 `-1`(전체 레벨) 유지. |
+| `klt.iters` | `30` | `30` / `30` / `30` | `기본(인프라)` | 피라미드 레벨당 KLT 최대 반복 횟수 | `slam/kernel/klt_kernel.cpp`: `track_one_level`; `slam/system.cpp`: `klt_track` | KLT 수렴 상한 기본값 유지. |
+| `klt.levels` | `3` | `3` / `3` / `3` | `기본(인프라)` | 기저 이미지 위 KLT 피라미드 레벨 수 | `slam/kernel/klt_kernel.cpp`: `klt_build_pyr`, `klt_track_fb`, `klt_track_points`; `slam/system.cpp` | 고속 프레임 간 큰 픽셀 변위 대응 기본값 `3` 유지. |
+| `klt.kf_ratio` | `0.7` | **`0.8`** / **`0.8`** / **`0.8`** | `채택(M7)` | KLT 인라이어가 시드 트랙 × 비율 미만일 때 KF 생성 트리거 | `slam/system.cpp`: `System::klt_track` | **M2 §6.1, §8**: `0.7`은 clean ATE +12%·리셋 20→33, `0.9`는 `V1_03` 섭동 붕괴 8/10. 균형점인 `0.8` 채택(`m2_gftt.cfg`). |
+| `klt.min` | `50` | `50` / `50` / `50` | `기본(인프라)` | KLT 인라이어 수가 이 미만이면 즉시 키프레임 전환 | `slam/system.cpp`: `System::klt_track`, `track` | KLT 최소 트랙 수 기본 하한 `50`. |
+| `klt.keep_fallback` | `0` | `0` / `0` / `0` | `기각` | KLT 포즈 유지 중 KF 기술자 재탐색 실패 시 KLT 위치를 키포인트로 재추출 (`1`=on) | `slam/system.cpp`: `System::track` | **M2 §6.2, §8**: quick fail은 감소하나 전체 섭동 `V2_03` 붕괴 1건 발생해 기각. |
+| `klt.motion_map` | `0` | **`1`** / **`1`** / **`1`** | `채택(M7)` | KLT 손실 후 모션모델 포즈 주변에 직전 프레임 맵점 투영 복구 (`1`=on) | `slam/system.cpp`: `System::track` | **M2 §6.1**: `starved=0`과 결합 시 `V1_03`/`V2_03` 섭동 붕괴 0/10·0/10 달성, clean `sdrift90` 42%/27% → 5.3%/5.5%로 채택. |
+| `klt.fallback_min` | `0` | `0` / `0` / `0` | `기각` | `klt.fallback` 시 포즈 유지에 필요한 최소 KLT 인라이어 (`0`=`klt.min`) | `slam/system.cpp`: `System::track` | **M2 §6.2**: `30` 시험 시 quick fail 개선 효과 없음(89 vs 93)으로 기각. |
+| `klt.blur_dps` | `0` | `0` / `0` / `0` | `기각` | 자이로 각속도가 이 값(deg/s) 초과 시 KLT 프레임의 KF 생성을 유예 (`0`=off) | `slam/system.cpp`: `System::track` | **M2 §6.2, §8**: `40`/`60` deg/s 시험 시 quick fail 93→136/101로 악화되어 기각. |
+| `klt.seed_local` | `0` | `0` / `0` / `0` | `기각` | KF 기술자 재탐색 실패 시 포기 전 전체 로컬 맵 탐색 시도 (`1`=on) | `slam/system.cpp`: `System::track` | **M2 §6.2**: quick fail 93→93으로 개선 효과 없어 기각. |
+| `klt.seed_radius` | `1.0` | `1.0` / `1.0` / `1.0` | `기각` | KF의 KLT 맵점 기술자 재탐색 반경 배율 | `slam/system.cpp`: `System::track_seeded` | **M2 §6.2**: `2.0` 시험 시 quick fail 93→95로 효과 없어 기본 `1.0` 유지. |
+| `klt.gain` | `0` | **`1`** / **`1`** / **`1`** | `채택(M7)` | KLT 밝기 이득 보정 (이전/현재 평균 3% 이상 차이 시 4×4 서브샘플 스케일링) | `slam/kernel/klt_kernel.cpp`: `klt_track_fb`, `track_one_level`; `slam/system.cpp`: `klt_track` | **M2 §6.4**: clean ATE gm 0.079→0.071 m, 섭동 100 붕괴 2→1. **주의**: M7 `klt.kernel=own` + `klt.photo=mean_norm`에서는 우회됨(§3 참조). |
+| `klt.gain_max` | `0` | `0` / `0` / `0` | `기각` | `\|gain - 1\|` 초과 시 밝기 보정 건너뜀 (`0`=무제한) | `slam/system.cpp`: `System::klt_track` | **M2 §6.4** (`V1_03`+`V2_03` 40회): `0.3` 설정 시 붕괴 2회(`klt.gain` 단독 1회 대비 악화)로 기각. |
+| `img.eq` | `0` | `0` / `0` / `0` | `기각` | 검출·KLT 전 밝기 정규화 (`0`=없음, `1`=`equalizeHist`, `2`=지연 히스토그램 LUT) | `slam/system.cpp`: `System::normalize_brightness` | **M2 §6.4**: `1`/`2` 모두 clean ATE 0.079→0.124/0.128 m, 리셋 20→30, 섭동 `V1_03`/`V2_03` 다수 붕괴로 기각. |
+| `img.eq_ema` | `0.5` | `0.5` / `0.5` / `0.5` | `기본(인프라)` | `img.eq=2` 사용 시 이전 프레임 히스토그램 EMA 가중치 | `slam/system.cpp`: `System::normalize_brightness` | `img.eq=2` 종속 파라미터(`img.eq=0`으로 비활성). |
+| `klt.fallback` | `0` | `0` / `0` / `0` | `기각` | KF 추적 실패 시 KLT 포즈가 유지되면(`>= klt.min`) KF 없이 KLT 포즈 유지 (`1`=on) | `slam/system.cpp`: `System::track` | **M2 §6.2**: `MH_05` 리셋 1→3, `MH_01` ATE 0.024→0.088 m 악화로 기각. |
+| `klt.carry` | `1` | `1` / `1` / `1` | `기각` | ORB KF에서 재매칭 안 된 KLT 트랙 중 포즈에 부합하는 트랙 유지 (`1`=on; `gftt` 미사용) | `slam/system.cpp`: `System::klt_seed` | **M2 §5.1**: ORB+KLT 브리지(`front.klt=1`) 경로에서 혼재된 결과로 `front.klt`와 함께 사실상 비사용. |
+| `klt.predict` | `1` | `1` / `1` / `1` | `채택(M7)` | 모션 모델 포즈로부터 KLT 초기 픽셀 흐름 예측 (`1`=on) | `slam/system.cpp`: `System::klt_track` | M2부터 코드 기본 `1`로 채택되어 고속 회전 시 KLT 탐색 반경 부담 경감. |
+| `klt.pred_distort` | `0` | `0` / `0` / `0` | `기각` | `klt.predict` 시 KB4/어안 왜곡 재투영으로 초기 LK 흐름 계산 (`1`=on) | `slam/system.cpp`: `System::klt_track` | **M3 §16.2** (로봇 16): ATE4 0.177→0.201 m, RPE1 7.98→8.38% 악화로 기각. |
+
+---
+
+### 4.3 매칭·추적·건강 게이트 (`match.*`, `track.*`, `health.*` — 34개)
+
+| 옵션 | 기본값 | M7 (EuRoC / Robot / Wheel) | 상태 | 목적 | 구현 위치 | 데이터셋별 A/B 결과 및 적용/비적용 이유 |
+|---|---|---|---|---|---|---|
+| `match.ratio_local` | `0.8` | `0.8` / `0.8` / `0.8` | `기본(인프라)` | 로컬 맵 투영 탐색 Lowe 비율 테스트 임계값 | `slam/matcher.cpp`: `Matcher::search_local` | 표준 0.8 비율 테스트 유지. |
+| `match.ratio_tri` | `0.8` | `0.8` / `0.8` / `0.8` | `기본(인프라)` | 삼각측량 매칭 Lowe 비율 테스트 임계값 | `slam/matcher.cpp`: `Matcher::search_triangulation` | 표준 0.8 비율 테스트 유지. |
+| `match.level_win` | `1` | `1` / `1` / `1` | `기각` | 투영 탐색 옥타브 윈도우 `[lvl - w, lvl + w - 1]` (`1`=ORB 기본) | `slam/matcher.cpp`: `fuse`, `search_local`; `slam/system.cpp`: `promote_candidates` | **M2 §6.3**: `2` 설정 시 clean 리셋 20→27·ATE 0.079→0.086 m, 섭동 50회 붕괴 0→5건 발생으로 기각(`1` 유지). |
+| `match.th_low` | `50` | `50` / `50` / `50` | `기본(인프라)` | 키프레임·삼각측량·초기화 BRIEF/ORB 해밍 거리 상한 | `slam/matcher.cpp`: `fuse`, `search_init`, `search_keyframe`, `search_triangulation`; `slam/system.cpp` | 256-bit 기술자 표준 매칭 임계값 `50` 유지. |
+| `track.pose_kernel` | `ceres` | **`f32`** / **`f32`** / **`f32`** | `채택(M7)` | 프레임별 Pose-Only BA 솔버 (`ceres` \| `f64` \| `f32` \| `f32c`) | `slam/kernel/ba_kernel.cpp`: `pose_solve`; `slam/optimizer.cpp`: `optimize_pose`, `optimize_pose_kern`, `set_pose_kernel`; `slam/system.cpp` | **M7 §3.2–3.3**: Ceres 대비 `track_ms` p90 3.88→2.13 ms, EuRoC/Robot 리셋 −22%/−18% 감소 및 `sim3 ate6` −10.5%/−6.6% 향상으로 `f32` 채택. |
+| `track.pose_passes` | `2` | `2` / `2` / `2` | `기각` | Pose-Only 아웃라이어 재분류 반복 패스 수 (`2` vs ORB-SLAM3 `4`) | `slam/optimizer.cpp`: `optimize_pose`, `optimize_pose_kern`; `slam/system.cpp`: `opt_pose` | **M7 §8.1–8.4** (EuRoC 3): `4` 설정 시 `ate6` 0.118→0.141 m, 리셋 4→6, 루프 197→101(1 FA)로 악화되어 기본 `2` 유지. |
+| `track.dyn_mask` | `0` | `0` / `0` / `0` | `opt-in` | 8×6 격자 군집 아웃라이어 기반 동적 객체 마스킹 (`1`=on) | `slam/system.cpp`: `System::create_points`, `track_local_map` | **M7 §8.8**: 로봇 `office1-4` cov 0.83→0.99, `cid_office_3` `sdrift90` 18.4→4.4%. 단 EuRoC 고속 블러에서 오탐 리셋 4→9 악화로 동적 로봇 전용 opt-in. |
+| `track.cov_radius` | `0` | `0` / `0` / `0` | `기각` | 포즈 공분산 비례 `search_local` 탐색 반경 스케일링 (`1`=on) | `slam/system.cpp`: `System::search_local_points` | **M7 §8.8**: EuRoC `V2_03` 리셋 4→6, 로봇 `office1-4` `ate6` 0.041→0.083 m·`rpe1` 3.95→6.23% 대폭 악화로 기각. |
+| `track.th_motion` | `15` | `15` / `15` / `15` | `기본(인프라)` | 모션 모델 투영 탐색 반경 (레벨 0 px) | `slam/system.cpp`: `System::track_motion` | 표준 탐색 반경 기본값. |
+| `track.min_inliers` | `30` | `30` / `30` / `30` | `기본(인프라)` | 로컬 맵 추적 포즈 수락에 필요한 최소 인라이어 수 | `slam/system.cpp`: `klt_track`, `track`, `track_local_map` | 추적 성패 판정 하한 기본값 `30`. |
+| `track.lost_frames` | `20` | `20` / `20` / `20` | `기본(인프라)` | 연속 추적 실패 후 맵 리셋까지 허용 프레임 수 | `slam/system.cpp`: `System::track` | `State::Lost` 유예 윈도우(20 Hz 기준 1초). |
+| `track.reloc_kfs` | `0` | `0` / `0` / `0` | `기각` | `Lost` 시 공시성/최근 KF 대상 M1 재위치 시도 개수 (`0`=off) | `slam/system.cpp`: `System::relocalize`, `track` | **M1 §5.4**: `10` 적용 시 EuRoC 11 리셋 5→9, `V2_01`/`V1_02` 붕괴로 기각. M4 `reloc.prev`·M6 `submap`이 대체. |
+| `track.vel_dt` | `0` | `0` / `0` / `0` | `기각` | 프레임 간격 비례 모션 모델 속도 스케일링 (`1`=on; 드롭 프레임 대응) | `slam/system.cpp`: `System::predict` | **M1 §5.7** (섭동 40회): 붕괴 합 6 → **10** (`V1_03` 붕괴 1→7) 악화로 기각. |
+| `track.jump_ratio` | `0` | `0` / `0` / `0` | `기각` | 모션모델 대비 스텝 급변 의심 포즈 게이트 (`0`=off) | `slam/system.cpp`: `System::track` | **M1 §5.7**: `2`/`3` 시험 시 리셋 폭증(`V1_03` 24→38) 및 clean `V1_02`/`V2_01` 붕괴, ATE gm ×1.66 악화로 기각. |
+| `track.jump_floor` | `0.005` | `0.005` / `0.005` / `0.005` | `기본(인프라)` | `track.jump_ratio` 발동에 필요한 최소 기준 KF 중앙 깊이 대비 스텝 비율 | `slam/system.cpp`: `System::track` | `track.jump_ratio` 종속 파라미터(`jump_ratio=0`으로 비활성). |
+| `track.jump_max` | `3` | `3` / `3` / `3` | `기본(인프라)` | `track.jump_ratio` 연속 의심 프레임 허용 상한 | `slam/system.cpp`: `System::track` | `track.jump_ratio` 종속 파라미터(`jump_ratio=0`으로 비활성). |
+| `track.gyro_pred` | `0` | **`1`** / **`1`** / **`1`** | `채택(M7)` | 자이로 적분으로 모션 모델 회전 예측 (`1`=on) | `slam/system.cpp`: `System::predict` | **M2 §6.3**: GFTT+KLT에서 `gyro_pred=0`은 섭동 50회 `V1_03`/`V2_03` 각 1회 붕괴(켬=0/0), `V2_03` 리셋 118→133으로 `1` 채택. |
+| `track.gyro_gate_deg` | `0` | `0` / `0` / `0` | `기각` | 추적 회전과 자이로 적분 간 허용 오차 상한 (deg; `0`=off) | `slam/system.cpp`: `System::track` | **M2 §3**: 단안 ORB에서 `1.5°` 적용 시 `V1_03` 붕괴 2→3, 리셋 23→28 악화로 기각. |
+| `track.vi_pred` | `0` | **`2`** / **`2`** / **`2`** | `채택(M7)` | `vi.init` 후 IMU 사전적분 예측 모드 (`1`=모션모델 대체, `2`=약한 프레임 prior 전용) | `slam/system.cpp`: `klt_track`, `predict`, `vi_frame_predict`, `vi_frame_update` | **M3 §12, §15, §17**: `1`+전프레임 prior는 섭동 붕괴 0→1~4. `2`+`weak=50`(`m5g`)는 섭동 리셋 263→189(−28%), clean `V2_03` 리셋 7→4로 채택. |
+| `track.vi_prior_r` | `0` | **`0.5`** / **`0.5`** / **`0.5`** | `채택(M7)` | `track.vi_pred` Pose-Only IMU 사전 인자 회전 표준편차 (deg; `0`=off) | `slam/system.cpp`: `vi_frame_predict`; `slam/system.h`: `vi_prior` | **M3 §15, §17**: `m3p_*.cfg`의 약한 프레임(`weak=50`) IMU 회전 prior 표준편차로 채택(`0.2°` 강결합은 기각). |
+| `track.vi_prior_weak` | `0` | **`50`** / **`50`** / **`50`** | `채택(M7)` | `>0`일 때 무-prior 인라이어가 N 미만인 약한 프레임에만 IMU prior 적용 | `slam/system.cpp`: `System::finish`, `opt_pose` | **M3 §15, §17**: 정상 프레임의 `vi.check` 게이트 독립성을 보존하면서 약한 프레임만 구제해 붕괴 0·리셋 −28% 달성(`0`=전프레임은 기각). |
+| `track.vi_prior_p` | `0.02` | `0.02` / `0.02` / `0.02` | `기본(인프라)` | `track.vi_pred` Pose-Only IMU 사전 인자 카메라 중심 위치 표준편차 (m) | `slam/system.cpp`: `System::vi_frame_predict` | **M3 §15, §17**: `m5g` 약한 프레임 prior 조합의 기본 위치 표준편차(`0.01 m` 강결합은 기각). |
+| `track.vi_coast_s` | `0` | **`0.6`** / **`0.6`** / **`0.6`** | `채택(M7)` | `vi.init` 후 추적 손실 시 로컬 맵 투영 복구용 IMU 포즈 전파 최대 시간 (s) | `slam/system.cpp`: `finish`, `track`, `vi_frame_predict`, `vi_frame_update` | **M3 §17 + M6 §3**: M3 `0.5 s` 채택 후 M6에서 20 Hz 0.5 s 암전 복귀(0.55 s) 커버를 위해 `0.6 s`로 확장. |
+| `track.vi_motion_map` | `0` | **`1`** / **`1`** / **`1`** | `채택(M7)` | `vi.init` 후 KLT 실패 시 `track_motion_map`이 IMU 예측 포즈 사용 (`1`=on) | `slam/system.cpp`: `track`, `track_motion_map`, `vi_frame_predict`, `vi_frame_update` | **M3 §17**: `m5g` 코스트/복구 패키지로 채택되어 `V2_03` 리셋 및 로봇 저질감 구간 복구율 개선. |
+| `track.vi_bg` | `0` | `0` / `0` / `0` | `기각` | 자이로 예측에 최신 KF의 IMU BA/정렬 자이로 바이어스 반영 (`1`=on) | `slam/system.cpp`: `System::run_kf_backend` | **M3 §11**: 섭동 100 리셋 263→267, clean `MH_02`/`05` 혼돈성 악화로 RPE gm +13%, 로봇 차이 없음으로 기각. |
+| `track.gyro_bias_ema` | `0` | `0` / `0` / `0` | `기각` | 추적 회전 기반 온라인 자이로 바이어스 EMA 가중치 (`0`=off) | `slam/system.cpp`: `run_kf_backend`, `track` | **M2 §6.4**: `0.1` 설정 시 clean ATE 0.079→0.094 m, clean `V1_03` 및 섭동 3건 붕괴 유발로 기각. |
+| `track.reloc_min_inliers` | `50` | `50` / `50` / `50` | `기본(인프라)` | `track.reloc_kfs` 모드에서 재위치 수락에 필요한 로컬 맵 인라이어 수 | `slam/system.cpp`: `relocalize`, `track` | `track.reloc_kfs=0` 비활성 경로의 기본 파라미터. |
+| `track.coast_output` | `0` | **`1`** / **`1`** / **`1`** | `채택(M7)` | `State::Lost` 중 `track.vi_coast_s` 이내 프레임에 IMU 전파 포즈 출력 | `slam/system.cpp`: `System::finish`, `track` | **M6 §3 + M7 §4**: 0.5 s 암전(48회) 붕괴 1→0. M7에서 `fr_v_ <= health.max_vel` 및 변위 가드 추가 후 `MH_05` 섭동 붕괴 완전 해소. |
+| `health.max_vel` | `0` | **`10.0`** / **`3.0`** / **`3.0`** | `채택(M7)` | M6 건강 게이트: VI 바디 최대 속도 (m/s; `0`=off) | `slam/system.cpp`: `run_kf_backend`, `track` | **M6 §2–4**: 폭주 속도 조기 차단 및 M7 `coast_output` 속도 가드 기준. 드론(`10.0`)과 지상 로봇(`3.0`) 차등 적용. |
+| `health.max_ba` | `0` | **`10.0`** / **`10.0`** / **`10.0`** | `채택(M7)` | M6 건강 게이트: 가속도계 바이어스 노름 상한 (m/s^2; `0`=off) | `slam/system.cpp`: `System::run_kf_backend` | **M6 §4**: 초기 `3.0`/`6.0`은 `V1_01`(4.98 m/s²), `V2_02`/`V2_03`(6.51/6.19 m/s²) 착지 충격에서 오탐 발생 → `10.0` 확정 채택. |
+| `health.max_bg` | `0` | **`0.5`** / **`0.5`** / **`0.5`** | `채택(M7)` | M6 건강 게이트: 자이로 바이어스 노름 상한 (rad/s; `0`=off) | `slam/system.cpp`: `System::run_kf_backend` | **M6 §2–3**: 비정상 자이로 바이어스 발산 조기 탐지 리셋용으로 `m6_*.cfg` 채택. |
+| `health.max_dp` | `0` | **`1.5`** / **`1.5`** / **`1.5`** | `채택(M7)` | M6 건강 게이트: `dt < 0.5 s`일 때 단일 프레임 최대 위치 점프 (m; `0`=off) | `slam/system.cpp`: `System::track` | **M6 §2–3 + M7 §4**: 비정상 포즈 점프 및 `coast_output` 변위 가드용으로 `m6_*.cfg` 채택. |
+| `health.scale_hard` | `0` | **`0.45`** / **`0.45`** / **`0.45`** | `채택(M7)` | M6 건강 게이트: 중력과 무관한 하드 `\|log(scale/prev)\|` 급변 임계값 (`0`=off) | `slam/system.cpp`: `System::vi_step` | **M6 §3.1**: `bo05` 암전 `cid_office_3` `sdrift90` 52.0%→27.2%, `ate6` 0.633→0.351 m 개선·붕괴 1→0 달성에 결정적 기여. |
+| `health.max_ba_reject` | `0` | **`3`** / **`3`** / **`3`** | `채택(M7)` | M6 건강 게이트: 연속 로컬 BA 거부 시 맵 리셋 임계 횟수 (`0`=off) | `slam/system.cpp`: `System::local_mapping` | **M6 §2–3**: 로컬 BA 가드 연속 실패 상태에서의 고착 방지용으로 `m6_*.cfg` 채택. |
+
+---
+
+### 4.4 초기화 (`init.*` — 13개)
+
+| 옵션 | 기본값 | M7 (EuRoC / Robot / Wheel) | 상태 | 목적 | 구현 위치 | 데이터셋별 A/B 결과 및 적용/비적용 이유 |
+|---|---|---|---|---|---|---|
+| `init.min_matches` | `100` | `100` / `100` / `100` | `기본(인프라)` | 2뷰 초기화에 필요한 최소 특징점 매칭 수 | `slam/system.cpp`: `System::initialize` | 표준 단안 2뷰 초기화 기본 임계값. |
+| `init.min_tri` | `50` | `50` / `50` / `50` | `기각` | 초기화 수락에 필요한 최소 삼각측량 포인트 수 | `slam/system.cpp`: `initialize`, `initialize_sfm` | **M2 §6.2**: `80`/`100` 상향 시 구간 quick fail은 줄었으나 clean `MH_01` 악화, `V1_03` sdrift90 33% / 섭동 붕괴 2/10 발생으로 기본 `50` 유지. |
+| `init.gyro_gate_deg` | `0` | `0` / `0` / `0` | `기각` | 2뷰 회전해와 자이로 적분 차이 상한 (deg; `0`=off) | `slam/system.cpp`: `initialize`, `initialize_sfm` | **M2 §6.4**: `4°` 시험 시 초기화 지연으로 득실이 없어 비적용(`0` 유지). |
+| `init.multi` | `0` | `0` / `0` / `0` | `opt-in` | 다중 프레임 초기화: 2뷰 사이 중간 프레임 N개를 PnP+BA로 공동 검증 (`0`=2뷰만) | `slam/system.cpp`: `initialize`, `reset`, `run_kf_backend` | **M7 §8.5** (`multi=3, keep=0, par=0` + 자체 PnP/VI): EuRoC 5종 `ate6` 0.153→0.140 m(−8.5%), `rpe1` −12.5%, 리셋 8→4(qf 4→1). `MH_05` 소폭 트레이드오프로 opt-in. |
+| `init.multi_min` | `2` | `2` / `2` / `2` | `기본(인프라)` | `init.multi` 시 PnP 인라이어 등록을 통과해야 하는 최소 중간 프레임 수 | `slam/system.cpp`: `System::initialize` | `init.multi` 하위 파라미터. |
+| `init.multi_keep` | `1` | `1` / `1` / `1` | `기본(인프라)` | `init.multi` 시 중간 프레임을 초기 맵 키프레임으로 유지(`1`) 또는 검증·BA 후 제거(`0`) | `slam/system.cpp`: `System::initialize` | **M7 §8.5**: 시간 균등 샘플(`par=0`)에서는 `keep=0`이 권장 조합이며, `par=1, keep=1`은 `MH_05` 0.537 m+리셋 악화. |
+| `init.multi_parallax` | `0` | `0` / `0` / `0` | `기각` | `init.multi` 시 시간 균등 대신 중앙 픽셀 시차 증분으로 중간 프레임 선택 (`1`=on) | `slam/system.cpp`: `System::initialize` | **M7 §8.5**: EuRoC `ate6` 0.191 m·7 FA, 로봇 **20 FA(6.1%)**, `MH_05` 정지 시작 퇴화 정렬(`cond=107`, `0.813 m`) 유발로 기각. |
+| `init.sfm` | `0` | `0` / `0` / `0` | `opt-in` | VINS-Mono 스타일 다중 뷰 슬라이딩 윈도우 KLT SfM 초기화 (`1`=on) | `slam/system.cpp`: `System::track` | **M7 §8.6**: `vi.init_guard=1`과 결합 시 EuRoC 5종 `ate6` 0.153→0.118 m(−23.2%), 리셋 8→6, 0 FA; `cid_office_3` `sdrift90` 18.4→4.76%. 저가속 평면 로봇 회귀로 고동적 VIO opt-in. |
+| `init.sfm_min_frames` | `5` | `5` / `5` / `5` | `기본(인프라)` | `init.sfm` 시도 최소 윈도우 프레임 수 (최대 `10`) | `slam/system.cpp`: `System::initialize_sfm` | `init.sfm` 하위 파라미터(M7 §8.6 기본 검증값 `5`). |
+| `init.sfm_min_px` | `20.0` | `20.0` / `20.0` / `20.0` | `기본(인프라)` | `init.sfm` 앵커와 최신 프레임 간 최소 중앙 픽셀 시차 | `slam/system.cpp`: `System::initialize_sfm` | `init.sfm` 하위 파라미터(M7 §8.6 기본 검증값 `20.0`). |
+| `init.sfm_max_kfs` | `5` | `5` / `5` / `5` | `기본(인프라)` | `init.sfm` 시 초기 맵으로 승격할 최대 KF 수 | `slam/system.cpp`: `System::initialize_sfm` | `init.sfm` 하위 파라미터(M7 §8.6 기본 검증값 `5`). |
+| `init.reuse_s` | `0` | `0` / `0` / `0` | `기각` | 리셋 후 최근 S초의 KF 프레임으로 다음 초기화 시드 (`0`=off) | `slam/system.cpp`: `reset`, `run_kf_backend` | **M2 §6.4**: M2 단안 초기화 실험에서 효과 불충분으로 비적용(`0` 유지). |
+| `init.min_parallax_deg` | `1.0` | `1.0` / `1.0` / `1.0` | `기각` | 초기화 수락용 50번째로 작은 점의 최소 시차 각도 (deg) | `slam/system.cpp`: `initialize`, `initialize_sfm` | **M2 §6.2**: `1.5°` 상향 시험 시 초기화 지연·효용 부족으로 기본 `1.0°` 유지. |
+
+---
+
+### 4.5 키프레임·삼각측량·컬링·맵 (`kf.*`, `tri.*`, `fuse.*`, `cull.*`, `kfcull.*`, `map.*` — 32개)
+
+| 옵션 | 기본값 | M7 (EuRoC / Robot / Wheel) | 상태 | 목적 | 구현 위치 | 데이터셋별 A/B 결과 및 적용/비적용 이유 |
+|---|---|---|---|---|---|---|
+| `map.max_desc` | `4` | `4` / `4` / `4` | `채택(M7)` | 맵 포인트당 저장할 최대 다중 시점 기술자 수 (`dev_plan 2.2`) | `slam/map.cpp`: `add_descriptor`, `replace` | **M7 §8.2–8.4**: `K=2`/`1`은 EuRoC 루프 수 절반 감소(197→110/111) 및 리셋 4→5로 기본 `4` 채택. 단 로봇 평면 주행에서는 `1`이 `loop_ms` −28%·FA 0으로 opt-in. |
+| `map.desc_angle_deg` | `30` | `30` / `30` / `30` | `기본(인프라)` | 기존 기술자 대비 시점 각도 차이(deg) 초과 시 신규 기술자 추가 | `slam/map.cpp`: `add_descriptor`, `replace` | `map.max_desc` 다양성 조건의 기본 각도 임계값. |
+| `map.desc_hamming` | `35` | `35` / `35` / `35` | `기본(인프라)` | 저장된 모든 기술자와의 해밍 거리가 이 값 초과 시 신규 기술자 추가 | `slam/map.cpp`: `add_descriptor`, `replace` | `map.max_desc` 다양성 조건의 기본 해밍 거리 임계값. |
+| `map.replace_clean` | `0` | `0` / `0` / `0` | `기각` | `Map::replace` 시 기술자 다양성 강제 및 법선/깊이 재계산 (`TODO L94`, `1`=on) | `slam/map.cpp`: `Map::replace` | **M7 §8.1–8.4** (EuRoC 3): `V2_03` 리셋 4→6·cov 0.85→0.80 및 루프 1 FA 발생으로 기각(`0` 유지). |
+| `kf.sync_mps` | `0` | `0` / `0` / `0` | `기각` | 로컬 매핑 후 새 KF의 맵점을 현재 프레임 매치에 동기화해 KLT 추적 (`1`=on) | `slam/system.cpp`: `System::track` | **M2 §6.3**: `1` 시 clean 리셋 20→35·`V1_03` 붕괴(75%), 섭동 `V2_03` 붕괴 7/10으로 기각. `0`의 1-KF 지연이 2계층 안전장치 역할. |
+| `kf.min_frames` | `0` | `0` / `0` / `0` | `기각` | 연속 키프레임 간 최소 프레임 간격 | `slam/system.cpp`: `System::need_keyframe` | **M1 §5.4**: `2`/`3` 시험 시 EuRoC 11 리셋 5→9, `V2_01`/`V1_02` 붕괴, ATE gm 0.162→0.316 m 악화로 기각. |
+| `kf.min_baseline` | `0` | `0` / `0` / `0` | `기각` | 직전 KF 대비 기선/중앙 깊이 비율이 이 미만이면 KF 생성 억제 (`0`=off) | `slam/system.cpp`: `System::need_keyframe` | **M1 §5.5**: `0.05`에서 clean `V1_02` 붕괴(81.6%); `0.02`에서 섭동 `V1_02` 붕괴 5→8로 기각. |
+| `kf.young_kfs` | `0` | `0` / `0` / `0` | `기각` | `kf.min_frames`가 적용되기 시작하는 최소 맵 KF 수 | `slam/system.cpp`: `System::need_keyframe` | **M1 §5.4**: `kf.min_frames`와 함께 시험 후 전체 clean/섭동 악화로 기각. |
+| `kf.weak_ratio` | `0` | `0` / `0` / `0` | `기각` | 인라이어가 기준 KF 점 × 비율 미만이면 `kf.min_frames` 우회 (`0`=off) | `slam/system.cpp`: `System::need_keyframe` | **M1 §5.4**: `0.5`로 `kf.min_frames`와 병행 시험 후 기각. |
+| `kf.max_frames` | `20` | `20` / `20` / `20` | `기본(인프라)` | 키프레임 생성 간 최대 허용 프레임 간격 | `slam/system.cpp`: `klt_track`, `need_keyframe` | 정적/안정 구간에서의 기본 KF 최대 간격(`20` 프레임). |
+| `kf.ref_ratio` | `0.9` | `0.9` / `0.9` / `0.9` | `기본(인프라)` | 인라이어가 기준 KF 점 × 비율 미만일 때 새 키프레임 생성 | `slam/system.cpp`: `System::need_keyframe` | ORB-SLAM 계열 표준 키프레임 삽입 비율(`0.9`). |
+| `tri.neighbors` | `20` | `20` / `20` / `20` | `기본(인프라)` | 신규 점 삼각측량 및 융합 시 탐색할 공시성 이웃 KF 수 | `slam/system.cpp`: `create_points`, `fuse_neighbors` | 로컬 매핑 표준 공시성 탐색 개수 `20`. |
+| `fuse.max_targets` | `0` | `0` / `0` / `0` | `기각` | 새 KF와 맵점 융합할 이웃 KF 최대 수 (`0`=무제한) | `slam/system.cpp`: `System::fuse_neighbors` | **M2 §6.3, M5 §3.5**: `20`에서 clean `V2_03` 붕괴(62%); `30`에서 섭동 1건 붕괴·`m5_concat` 리셋 2배 증가로 기각. |
+| `tri.min_baseline` | `0.03` | `0.03` / `0.03` / `0.03` | `채택(M7)` | 신규 점 삼각측량 최소 (KF 쌍 기선 / 이웃 중앙 깊이) 비율 | `slam/system.cpp`: `create_points`, `local_mapping` | **M1 §5.2–5.3, §6**: `0.01` 대비 clean ATE −30%, 섭동 40회 붕괴 11→6 감축으로 코드 기본값(`0.03`) 채택. |
+| `tri.starve_points` | `150` | **`0`** / **`0`** / **`0`** | `기각` | 추적 점 수가 이 미만일 때 완화된 기선(`tri.min_baseline_starved`) 허용 | `slam/system.cpp`: `System::create_points` | **M1 §5.3 vs M2 §6.1**: M1에선 유효했으나 M2 GFTT에서 `V1_03` 섭동 붕괴 8/10 주원인으로 판명되어 `m2_gftt.cfg`부터 `0` 전환 기각. |
+| `tri.min_baseline_starved` | `0.01` | `0.01` / `0.01` / `0.01` | `기본(인프라)` | `tri.starve_points` 조건 발동 시 적용되는 완화된 최소 기선 비율 | `slam/system.cpp`: `System::create_points` | `tri.starve_points=0`으로 인해 M2–M7에서 미발동. |
+| `tri.min_parallax_deg` | `1.0` | `1.0` / `1.0` / `1.0` | `채택(M7)` | 신규 삼각측량 포인트 최소 시차 각도 (deg) | `slam/system.cpp`: `create_points`, `local_mapping` | **M1 §5.2**: `2°`/`3°` 상향 시 `V1_03` 리셋 1→3~4 증가로 기각, 기본 `1.0°` 유지. |
+| `tri.floor_z` | `0` | `0` / `0` / `0` | `opt-in` | VI 정렬 후 카메라 바닥(`cam_z - floor_z`) 아래 반사점 제거 필터 (m; `0`=off) | `slam/system.cpp`: `create_points`, `local_mapping` | **M7 §8.1, §8.3–8.4**: `0.4 m` 설정 시 `cid_office_3` `sdrift90` 18.4%→8.3% 개선, 단 루프 FA 0→4(`0.47–0.82 m`) 증가로 광택 바닥 로봇 전용 opt-in. |
+| `tri.rot_comp_px` | `0` | `0` / `0` / `0` | `기각` | 회전 보상 후 삼각측량 최소 픽셀 시차 (px; `0`=off) | `slam/system.cpp`: `System::create_points` | **M7 §8.8**: `5.0 px` 시험 시 EuRoC 3 및 `cid_*`에서 비트 동일(`tri.min_baseline`이 이미 차단), `office1-4` `rpe1` 소폭 악화로 기각. |
+| `tri.bearing_only` | `0` | `0` / `0` / `0` | `opt-in` | 원거리/저시차 점을 시차 확보 전까지 방위각 전용 회전 제약으로 유지 (`0`=off) | `slam/system.cpp`: `create_points`, `finish`, `local_mapping` | **M7 §8.10**: 로봇 2종 `ate6`·`sdrift90` 개선(`cid` 5.5→3.2%), 단 EuRoC `V1_03` FA 4.1%·`V2_03` 리셋 4→5 악화로 평면 로봇 전용 opt-in. |
+| `map.two_tier` | `0` | `0` / `0` / `0` | `opt-in` | 2계층 점 승격: 2뷰 삼각측량 점을 후보로 보류 후 다중 KF 관측 시 승격 (`0`=off) | `slam/system.cpp`: `create_points`, `finish`, `local_mapping` | **M7 §8.11**: 로봇 2종 `ba_ms` −53~−71%, `cid_office_3` 리셋 1→0. 단 EuRoC `V2_03` 리셋 4→11·`sdrift90` 8.4→22.4% 악화로 저연산 로봇 opt-in. |
+| `map.tier_min_obs` | `3` | `3` / `3` / `3` | `기본(인프라)` | `map.two_tier`에서 정식 `MapPoint` 승격에 필요한 최소 KF 관측 수 | `slam/system.cpp`: `System::promote_candidates` | `map.two_tier` 하위 파라미터(M7 §8.11 검증 기본값 `3`). |
+| `map.tier_max_age` | `3` | `3` / `3` / `3` | `기본(인프라)` | `map.two_tier`에서 미승격 후보를 폐기하기까지의 최대 KF 경과 수 | `slam/system.cpp`: `System::promote_candidates` | `map.two_tier` 하위 파라미터(M7 §8.11 검증 기본값 `3`). |
+| `cull.min_obs` | `3` | `3` / `3` / `3` | `기본(인프라)` | 맵 포인트 생성 2 KF 후 유지에 필요한 최소 관측 수 | `slam/system.cpp`: `System::cull_points` | ORB-SLAM 표준 단기 포인트 컬링 기준 `3`. |
+| `cull.found_ratio` | `0.25` | `0.25` / `0.25` / `0.25` | `기본(인프라)` | 맵 포인트 최소 (`found / visible`) 관측 비율 | `slam/system.cpp`: `System::cull_points` | ORB-SLAM 표준 가시성 대비 매칭률 하한 `0.25`. |
+| `cull.max_miss` | `0` | `0` / `0` / `0` | `기각` | M5 포인트 노후화: 가시 범위 내 N프레임 연속 미매칭 시 삭제 (`0`=off) | `slam/system.cpp`: `System::cull_points` | **M5 §3.5** (`V2_01_03` concat): `30`을 `ba.max_pts=400`과 병합 시험 시 프레임 시간은 단축됐으나 리셋 5→12 급증으로 기각. |
+| `kfcull.redundant` | `0.9` | `0.9` / `0.9` / `0.9` | `채택(M7)` | 중복 KF 컬링: 관측 점 중 ≥3개 타 KF가 보는 비율 임계값 | `slam/system.cpp`: `System::cull_keyframes` | **M1–M7 기본값**: 표준 중복 KF 제거 정책(0.9) 유지. |
+| `kfcull.cell_m` | `0` | `0` / `0` / `0` | `opt-in` | 면적 기반 KF 예산: 바닥 격자 셀 크기 (m; `0`=off) | `slam/system.cpp`: `cull_keyframes`, `finish` | **M7 §8.9** (`0.5 m`): 장기 반복 3종에서 최종/피크 KF −63~−84%, `total_ms` −40~−54%, `V2_01_03 ate6` −89.9%. `cid_office_3` FA 2.6%로 장기주행 opt-in. |
+| `kfcull.cell_yaw_deg` | `60` | `60` / `60` / `60` | `기본(인프라)` | 면적 기반 KF 예산: 방위각(yaw) 빈 크기 (deg) | `slam/system.cpp`: `cull_keyframes`, `finish` | `kfcull.cell_m` 하위 파라미터(M7 §8.9 검증 기본값 `60°`). |
+| `kfcull.cell_max` | `2` | `2` / `2` / `2` | `기본(인프라)` | 면적 기반 KF 예산: `(x, y, yaw)` 셀당 최대 유지 KF 수 | `slam/system.cpp`: `cull_keyframes`, `finish` | `kfcull.cell_m` 하위 파라미터(M7 §8.9 검증 기본값 `2`). |
+| `map.save` | `""` | `""` / `""` / `""` | `opt-in` | 종료 시 경량 지도 바이너리(`LSMAP001`) 저장 경로 (빈 문자열=off) | `slam/system.cpp`: `System::finish` | **M5 §3.1–3.2**: 다중 세션 지도 저장용 opt-in (`MH_01` 17 MB, `V1_01` 16 MB, `office1-1` 4.4 MB). |
+| `map.load` | `""` | `""` / `""` / `""` | `opt-in` | 시작 시 재세션 재위치용 경량 지도 바이너리 로드 경로 (빈 문자열=off) | `slam/system.cpp`: `System::System` | **M5 §3.1–3.2**: `MH_01→02` `ate6` −58%, `V1_01→02` `rev_t90` −30%(교차 FA 0/41), 미겹침 `office1-1→1-2` 안전 폴백. |
+
+---
+
+### 4.6 Local/Global BA 및 솔버 커널 (`ba.*` — 13개)
+
+| 옵션 | 기본값 | M7 (EuRoC / Robot / Wheel) | 상태 | 목적 | 구현 위치 | 데이터셋별 A/B 결과 및 적용/비적용 이유 |
+|---|---|---|---|---|---|---|
+| `ba.point` | `xyz` | `xyz` / `xyz` / `xyz` | `채택(M7)` | 로컬 BA 맵 포인트 매개변수화 (`xyz` \| `invdepth` 자유 KF host 역깊이) | `slam/kernel/ba_kernel.cpp`: `ba_eval_vis`, `ba_solve`; `slam/optimizer.cpp`: `run_ba`, `run_ba_kern` | **M1 §6, M7 §3.1**: `invdepth`는 M1 섭동 붕괴 10 vs 6, M7 EuRoC+로봇에서 GFTT 노이즈로 BA 아웃라이어 2.5×·총 연산 +23%·`cid rev_t90` 5× 악화되어 `xyz` 채택. |
+| `ba.max_free` | `15` | `15` / `15` / `15` | `채택(M7)` | 로컬 BA에서 최적화할 자유 공시성 키프레임 수 (신규 KF 제외) | `slam/optimizer.cpp`: `local_ba`; `slam/system.cpp`: `cull_keyframes` | **M1 §5.2, M7 §3.2**: `40`은 `V1_02` 붕괴 6회 악화, `10`(`m7o_cap`)은 `V1_03` 리셋 0→1 발생으로 `15` 유지. |
+| `ba.max_fixed` | `20` | `20` / `20` / `20` | `채택(M7)` | 로컬 BA에서 게이지 고정용 공시성 키프레임 수 | `slam/optimizer.cpp`: `local_ba` | **M1 §8, M7 §8.2**: `40`, `10`, `15`, `8` 모두 `ate6`·리셋 악화(리셋 4→5, 루프 197→107~153) 및 IDM 실익 부재로 `20` 유지. |
+| `ba.max_pts` | `0` | `0` / `0` / `0` | `기각` | 로컬 BA 포함 최대 맵 포인트 수 상한 (`0`=무제한) | `slam/optimizer.cpp`: `local_ba` | **M5 §3.5, M7 §3.2**: `400`(`V2_01_03` concat)은 리셋 5→13, `500/600`은 `V1_03` 리셋 0→1. 공간 균형은 `ba.max_pts_grid`가 대체. |
+| `ba.outlier_px` | `3.0` | `3.0` / `3.0` / `3.0` | `기본(인프라)` | 로컬 BA 재투영 아웃라이어 판정 임계값 (레벨 0 px) | `slam/optimizer.cpp`: `run_ba`, `run_ba_kern` | 표준 3.0 px 기준(2차 패스 아웃라이어 제거). |
+| `ba.guard_move` | `0.3` | `0.3` / `0.3` / `0.3` | `기본(인프라)` | BA 안전 가드: 1회 BA당 KF 최대 이동 / 중앙 깊이 비율 | `slam/optimizer.cpp`: `run_ba`, `run_ba_kern` | 비정상 발산 스텝 롤백 가드 기본값 `0.3`. |
+| `ba.guard_rot_deg` | `10` | `10` / `10` / `10` | `기본(인프라)` | BA 안전 가드: 1회 BA당 KF 최대 회전 변화 (deg) | `slam/optimizer.cpp`: `run_ba`, `run_ba_kern` | 비정상 회전 스텝 롤백 가드 기본값 `10°`. |
+| `ba.kernel` | `ceres` | **`f32`** / **`f32`** / **`f32`** | `채택(M7)` | 로컬/글로벌 BA 솔버 커널 (`ceres` \| `f64` \| `f32` \| `f32c`) | `slam/kernel/ba_kernel.cpp`: `ba_solve`; `slam/optimizer.cpp`: `run_ba`, `run_ba_kern`; `slam/system.cpp` | **M7 §3.2–3.3**: `V1_01` `ba_ms` p50 155.5→52.7 ms(3.0×), 27개 통합에서 EuRoC 2.3×·Robot 1.9× 가속, 리셋 −22%/−18%, `sim3` −10.5%/−6.6%. |
+| `ba.model_stop` | `0` | **`2e-4`** / **`2e-4`** / **`2e-4`** | `채택(M7)` | 자체 BA 커널 LM 조기 종료 기준 (`pred_dec <= model_stop * cost`; `0`=off) | `slam/kernel/ba_kernel.cpp`: `ba_solve`; `slam/optimizer.cpp`: `run_ba_kern` | **M7 §3.2**: `0` 대비 `2e-4`는 반복 10.0→6.9회, `ops_ba` 116→83.6 Mops, DSP 77.8%→55.4% 절감. `1e-3`은 `V1_01` 스케일 악화로 기각. |
+| `ba.max_ops` | `0` | `0` / `0` / `0` | `opt-in` | 자체 BA 커널 패스당 연산량 예산 상한 (`0`=무제한) | `slam/kernel/ba_kernel.cpp`: `ba_solve`; `slam/optimizer.cpp`: `run_ba_kern` | **M7 §3.2**: 엄격한 프레임별 연산 상한이 필요한 임베디드 DSP 환경용 opt-in. |
+| `ba.cull_sigma` | `0` | `0` / `0` / `0` | `기각` | 자체 BA 커널에서 관측 ≤3개 점 중 Schur 불확실성 `sqrt(tr(Hpp^-1)) > sigma` (m) 제거 (`0`=off) | `slam/kernel/ba_kernel.cpp`: `T::backsub_apply`; `slam/optimizer.cpp`: `run_ba_kern` | **M7 §7.1**: `0.5 m` 시험 시 `V1_01` cov 0.96→0.90, `V1_03` 리셋 0→1 발생으로 기각(`0` 유지). |
+| `ba.max_pts_grid` | `0` | `0` / `0` / `0` | `opt-in` | 로컬 BA 포인트 8×6 공간 균형 격자 상한 (`0`=무제한) | `slam/optimizer.cpp`: `local_ba` | **M7 §7.3** (EuRoC 4): `800`에서 `ba_ms` 63→47.6 ms·`ba_idm_kb` 202→152 KB; `600+free=12`에서 `ba_arena` 205.4 KB(<256 KB 완전 상주)·35.5 ms. |
+| `ba.dogleg` | `0` | `0` / `0` / `0` | `기각` | 자체 BA 커널 Powell Dogleg 신뢰영역 솔버 (`0`=LM) | `slam/kernel/ba_kernel.cpp`: `ba_solve`; `slam/optimizer.cpp`: `run_ba_kern` | **M7 §8.7**: `ba_ms` −25~40% 단축되나 저시차 점 고정 `mu_gn=1e-6`에서 `Hpp` 특이로 `ba_reject` 폭증(0→78), 리셋 4→42·`V2_03` cov 0.85→0.21로 기각. |
+
+---
+
+### 4.7 관성(IMU) 및 휠 오도메트리 (`imu.*`, `vi.*`, `wheel.*` — 44개)
+
+| 옵션 | 기본값 | M7 (EuRoC / Robot / Wheel) | 상태 | 목적 | 구현 위치 | 데이터셋별 A/B 결과 및 적용/비적용 이유 |
+|---|---|---|---|---|---|---|
+| `vi.init` | `0` | **`1`** / **`1`** / **`1`** | `채택(M7)` | 시각-관성 정렬: `vi.init_s`초 후 맵을 중력 정렬 및 미터 스케일 복원 (`1`=on) | `slam/system.cpp`: `finish`, `initialize_sfm`, `reset`, `run_kf_backend`, `track` | **M3 §5**: EuRoC 9/11에서 Sim3 스케일 0.91~1.09, 중력 1~2° 정렬 달성(`m3_euroc.cfg` 채택). |
+| `vi.init_s` | `4` | `4` / `4` / `4` | `기본(인프라)` | `vi.init` 수행 전 최소 맵 경과 시간 (s, 첫 KF~현재) | `slam/system.cpp`: `track`, `try_merge_submaps`, `try_reloc_prev`, `try_reloc_submap`, `vi_step` | 가속도 여기(excitation) 확보를 위한 기본 4초 대기 창. |
+| `vi.min_kfs` | `10` | `10` / `10` / `10` | `기본(인프라)` | `vi.init` 수행에 필요한 최소 키프레임 수 | `slam/system.cpp`: `System::vi_step` | 관성 정렬 선형시스템 과소결정 방지를 위한 최소 KF 하한 `10`. |
+| `vi.max_g_ratio_err` | `0.1` | `0.1` / `0.1` / `0.1` | `기본(인프라)` | 비제약 정렬의 `\|G\| / 9.81`이 `1 ± tol` 이내일 때만 수락 | `slam/system.cpp`: `vi_step`; `slam/vi_init.cpp`: `vi_init_align` | 초기 정렬 중력 크기 건전성 검사 기본값 `0.1`. |
+| `vi.check_s` | `0` | **`5`** / **`5`** / **`5`** | `채택(M7)` | `vi.init` 후 매 N초마다 최근 KF 관성 정렬 상태 주기 점검 (`0`=off) | `slam/system.cpp`: `track`, `try_merge_submaps`, `try_reloc_prev`, `try_reloc_submap`, `vi_apply`, `vi_step` | **M3 §6, §8**: `vi.gate`와 `vi.realign`의 입력 점검 주기(`5 s`)로 `m3_euroc.cfg` 채택. |
+| `vi.check_window` | `10` | `10` / `10` / `10` | `기본(인프라)` | `vi.check_s` 점검에 사용할 최근 키프레임 시간 창 (s) | `slam/system.cpp`: `track`, `vi_step` | 10초 슬라이딩 점검 윈도우 기본값. |
+| `vi.ba` | `0` | **`1`** / **`1`** / **`1`** | `채택(M7)` | `vi.init` 후 로컬 BA에 IMU 사전적분 인자(속도, 공유 바이어스) 통합 (`1`=on) | `slam/system.cpp`: `finish_reloc_prev`, `local_mapping`, `track` | **M3 §7**: 섭동 100 리셋 366→271(`V1_03` 75→18), clean `V1_03` 리셋 3→0, 붕괴 0 달성으로 채택. |
+| `vi.ba_max_dt` | `1.0` | `1.0` / `1.0` / `1.0` | `기본(인프라)` | `vi.ba`에서 IMU 인자를 연결할 최대 KF 시간 간격 (s) | `slam/optimizer.cpp`: `run_ba`, `run_ba_kern`; `slam/system.cpp` | 장시간 암전/저프레임률 구간에서 노이즈 누적 방지 상한 `1.0 s`. |
+| `vi.imu_keep_s` | `15` | `15` / `15` / `15` | `기본(인프라)` | `vi.init` 이후 메모리에 유지할 최근 IMU 샘플 버퍼 시간 (s) | `slam/system.cpp`: `System::track` | `vi.check_window`(10 s) 및 루프/재위치 마진을 덮는 `15 s` 버퍼. |
+| `vi.realign` | `0` | **`1`** / **`1`** / **`1`** | `채택(M7)` | 안정적으로 신뢰된 `vi.check_s` 정렬 해를 전체 맵에 반영 (스케일, 중력, 속도, 바이어스) | `slam/system.cpp`: `System::vi_step` | **M3 §8, §14**: 초기 정렬 오차를 교정해 `MH_01` 0.508→0.095 m(acc_k=5 시 0.421→0.046 m), `MH_02` 0.279→0.124 m 개선으로 채택. |
+| `vi.realign_min` | `0.08` | `0.08` / `0.08` / `0.08` | `기본(인프라)` | `vi.realign` 불필요 판정 최소 `\|log scale\|` (점검 노이즈 p90 `0.054` 회피) | `slam/system.cpp`: `System::vi_step` | 불필요한 잦은 전역 스케일 재조정 방지 데드밴드 `0.08`. |
+| `vi.realign_agree` | `0.05` | `0.05` / `0.05` / `0.05` | `기본(인프라)` | `vi.realign` 연속 두 점검의 `\|log scale\|` 일치 허용 오차 | `slam/system.cpp`: `System::vi_step` | 일관된 스케일 드리프트일 때만 재정렬하도록 검증하는 기본값 `0.05`. |
+| `vi.realign_keep_g` | `0` | `0` / `0` / `0` | `실험적` | `vi.realign` 시 기존 중력 유지 후 속도·스케일만 재해석 (`1`=on, `2`=일치 조건부) | `slam/system.cpp`: `System::vi_step` | **M3 §13**: EuRoC `MH_02` 0.124→0.091 m 개선되나 섭동 `MH_05` p50 0.242→0.405 m, 로봇 `office1-4`/`1-7` 2~3× 악화로 보류. |
+| `vi.realign_grav` | `5` | `5` / `5` / `5` | `기각` | `vi.realign` 허용 최대 점검 중력 오차 (deg) | `slam/system.cpp`: `System::vi_step` | **M3 §14**: `2°` 축소 시 재정렬 지연으로 EuRoC `MH_02` 0.124→0.238 m 악화되어 기본 `5°` 유지. |
+| `vi.static` | `0` | `0` / **`1`** / **`1`** | `채택(로봇)` | 정지 초기 구간에서 IMU 평균으로 중력·자이로 바이어스 추정 (`1`=on) | `slam/system.cpp`: `initialize`, `initialize_sfm`, `vi_step` | **M3 §9**: 드론 EuRoC은 진동·혼재 결과로 `0`. 로봇 16개에서는 정지 시작 4개 시퀀스 작용해 리셋 48→44, `cafe1-2` 0.268→0.219 m로 채택. |
+| `vi.static_px` | `2.0` | `2.0` / `2.0` / `2.0` | `기본(인프라)` | `vi.static` 정지 판정 기준 트랙 변위 상한 (px; EuRoC 모터 가동 정지 ~1.4 px) | `slam/system.cpp`: `initialize`, `initialize_sfm` | `vi.static` 하위 파라미터. |
+| `vi.static_min_s` | `0.5` | `0.5` / `0.5` / `0.5` | `기본(인프라)` | `vi.static` 평균 추정에 사용할 최단 정지 구간 (s) | `slam/system.cpp`: `System::vi_step` | `vi.static` 하위 파라미터. |
+| `vi.ba_acc_k` | `15` | **`5`** / **`5`** / **`5`** | `채택(M7)` | `vi.ba` 가속도계 백색잡음 배율 (EuRoC 데이터시트 `2.0e-3` 기준) | `slam/system.cpp`: `System::local_mapping` | **M3 §9**: `15`→`5` 축소 시 섭동 100 리셋 279→263, 최악 ATE `MH_05` 1.23→0.49 m, 로봇 16 평균 0.199→0.169 m 개선으로 채택. |
+| `vi.ba_gyr_k` | `7` | `7` / `7` / `7` | `기본(인프라)` | `vi.ba` 자이로 백색잡음 배율 (EuRoC 데이터시트 `1.6968e-4` 기준) | `slam/system.cpp`: `System::local_mapping` | 기본 관성 인자 자이로 잡음 배율 `7` 유지. |
+| `vi.ba_fixed_max` | `-1` | `-1` / `-1` / `-1` | `기각` | `vi.ba` 시 `local_ba` 고정 KF 수 상한 (`-1`=`ba.max_fixed`, `1`=게이지 앵커만) | `slam/optimizer.cpp`: `local_ba`; `slam/system.cpp`: `local_mapping` | **M5 §3.3, §3.6**: `1` 설정 시 `cid_office_3` `ate6` 1.106→0.329 m이나 로봇 16 전체 `ate6` +80.6%·`sdrift90` +89.8% 폭증으로 기각. |
+| `vi.init_ba_prior` | `0` | `0` / `0` / `0` | `실험적` | `vi_init_align` 가속도계 바이어스 추정 시 MAP 사전 표준편차 (`0`=off) | `slam/system.cpp`: `vi_step`; `slam/vi_init.cpp`: `vi_init_align` | **M5 §2**: 코드 옵션으로만 추가됨(단독 채택 A/B 미수행, 기본 `0`). |
+| `vi.zupt` | `0` | `0` / **`1`** / **`1`** | `채택(로봇)` | ZUPT: 정지 판정 시 불필요 KF 억제 + 0-속도 사전 인자 부여 (필요: `vi.ba`) | `slam/system.cpp`: `klt_track`, `local_mapping`, `track` | **M3 §9 vs M5 §3.4**: 구형 시각 ZUPT는 저속 오판(`cid_office_3` 0.224→0.731 m) 기각; M5 IMU 조건 결합 ZUPT가 로봇 16 `rpe1_t50` −6.2%·`office1-7` 0.065→0.024 m로 채택(EuRoC `0`). |
+| `vi.zupt_px` | `0.3` | `0.3` / `0.3` / `0.3` | `기본(인프라)` | `vi.zupt` 정지 판정 프레임당 KLT 흐름 임계값 (px) | `slam/system.cpp`: `System::klt_track` | M5 재설계 ZUPT의 시각 정지 기준 `0.3 px`. |
+| `vi.zupt_q` | `0.5` | `0.5` / **`0.9`** / **`0.9`** | `채택(로봇)` | `vi.zupt_px`와 비교할 KLT 흐름 분위수 (`0.5`=중앙값, `0.9`=상위 90%) | `slam/system.cpp`: `System::klt_track` | **M5 §3.4**: 동적 객체 일부 포함 환경에서도 정지 오판 방지용 `0.9` 채택(`m5_robot.cfg`). |
+| `vi.zupt_s` | `0.3` | `0.3` / `0.3` / `0.3` | `기본(인프라)` | `vi.zupt` 정지 조건이 연속 유지되어야 하는 최소 시간 (s) | `slam/system.cpp`: `System::klt_track` | ZUPT 최소 정지 유지 시간 `0.3 s`. |
+| `vi.zupt_sigma` | `0.01` | `0.01` / **`0.1`** / **`0.1`** | `채택(로봇)` | `vi.zupt` 0-속도 사전 인자 표준편차 (m/s) | `slam/kernel/ba_kernel.cpp`: `cost`, `factor_dogleg`, `solve_streaming`; `slam/optimizer.cpp`; `slam/system.cpp` | **M5 §3.4**: 과강결합 방지를 위해 `0.01`에서 약결합 `0.1 m/s`로 완화 채택(`m5_robot.cfg`). |
+| `vi.zupt_acc_std` | `0` | `0` / **`0.05`** / **`0.05`** | `채택(로봇)` | `vi.zupt` 최근 창 축별 가속도 표준편차 상한 (m/s^2; `0`=off) | `slam/system.cpp`: `System::klt_track` | **M5 §3.4**: 구형 ZUPT의 저속 주행 오판(`cid_office_3` 스케일 점프 3회) 완전 차단을 위해 `0.05` 채택. |
+| `vi.zupt_gyr_max` | `0` | `0` / **`0.03`** / **`0.03`** | `채택(로봇)` | `vi.zupt` 최근 창 자이로 노름 상한 (rad/s; `0`=off) | `slam/system.cpp`: `System::klt_track` | **M5 §3.4**: 제자리 회전·저속 주행 중 ZUPT 오작동 방지용 `0.03 rad/s` 채택. |
+| `vi.zupt_huber` | `0` | `0` / **`3.0`** / **`3.0`** | `채택(로봇)` | `vi.zupt` `ZeroVelCost` Huber 손실 임계값 (`0`=off) | `slam/kernel/ba_kernel.cpp`: `cost`, `solve_streaming`; `slam/optimizer.cpp`; `slam/system.cpp` | **M5 §3.4**: 미세 진동/출발 경계 아웃라이어 완화용 `3.0` 채택(`m5_robot.cfg`). |
+| `vi.gate` | `0` | **`1`** / **`1`** / **`1`** | `채택(M7)` | `vi.check_s` 기반 건강 게이트: 스케일 급변 또는 음수 전환 시 맵 리셋 (`1`=on) | `slam/system.cpp`: `System::vi_step` | **M3 §6**: 섭동 100회 붕괴 **2 → 0**(기준 1→0) 완전 해소, 오탐 1건으로 `m3_euroc.cfg` 채택. |
+| `vi.gate_jump` | `0.3` | `0.3` / `0.3` / `0.3` | `기본(인프라)` | `vi.gate` 연속 점검 간 `\|log(scale_ratio)\|` 허용 상한 | `slam/system.cpp`: `System::vi_step` | `vi.gate` 기본 스케일 급변 허용치 `0.3`. |
+| `vi.gate_grav` | `10` | `10` / `10` / `10` | `기본(인프라)` | `vi.gate` 시 중력 오차가 이 값(deg) 초과 점검은 비신뢰(저여기 바이어스 교환 회피) | `slam/system.cpp`: `System::vi_step` | `vi.gate` 중력 일관성 필터 기본값 `10°`. |
+| `vi.init_guard` | `0` | `0` / `0` / `0` | `opt-in` | `vi.init` 시 유효 IMU 이동 스팬 ≥ `vi.init_s` 및 조건수(`vi.init_max_cond`) 요구 (`1`=on) | `slam/system.cpp`: `System::vi_step` | **M7 §8.6**: `init.multi`의 `MH_05` 퇴화 0.5 s 정렬 차단(`ate6` 0.813→0.265 m), `init.sfm=1`과 조합 시 EuRoC 최고 성능. `office1-4` 편향으로 고동적 VIO opt-in. |
+| `vi.init_max_cond` | `80` | `80` / `80` / `80` | `기본(인프라)` | `vi.init_guard`에서 `2*vi.init_s` 타임아웃 전 허용하는 최대 조건수 | `slam/system.cpp`: `System::vi_step` | `vi.init_guard` 하위 파라미터(M7 §8.6 검증 기본값 `80`). |
+| `vi.check_ba` | `1` | `1` / `1` / `1` | `기본(인프라)` | `vi.check_s` 점검 시 가속도계 바이어스(`b_a`) 공동 추정 여부 | `slam/system.cpp`: `System::vi_step` | 주기적 정렬 점검의 기본 `b_a` 추정 활성화(`1`). |
+| `wheel.enable` | `0` | `0` / `0` / **`1`** | `채택(휠)` | 지상 로봇 휠 오도메트리 약결합(속도/비홀로노믹/초기 스케일) 활성화 (`1`=on) | `slam/system.cpp`: `finish`, `local_mapping`, `track`, `vi_step` | **M5 §3.6**: 로봇 16개 `sim3 ate6` −6.0%, 루프 FA **0/275(0.0%)**, `cid_office_3 ate6` 0.237→0.163 m(−31%), `rev_t90` −74% 달성. |
+| `wheel.sigma_v` | `0.05` | `0.05` / `0.05` / **`0.15`** | `채택(휠)` | 휠 전진 속도 인자 표준편차 (m/s) | `slam/kernel/ba_kernel.cpp`: `cost`, `factor_dogleg`, `solve_streaming`, `ba_eval_wheel`; `slam/optimizer.cpp`; `slam/system.cpp` | **M5 §3.6**: `0.05` 강결합은 `home1-3 ate6` 0.350→0.742 m 악화로 기각; `0.15` 약결합이 `m7_robot_wheel.cfg` 채택. |
+| `wheel.sigma_nh` | `0.05` | `0.05` / `0.05` / **`0.15`** | `채택(휠)` | 휠 비홀로노믹 제약(`vy, vz ≈ 0`) 표준편차 (m/s) | `slam/kernel/ba_kernel.cpp`: `cost`, `factor_dogleg`, `solve_streaming`, `ba_eval_wheel`; `slam/optimizer.cpp`; `slam/system.cpp` | **M5 §3.6**: `0.05` 강결합 기각, 약결합 `0.15 m/s` 채택(`m5_robot_wheel.cfg`). |
+| `wheel.huber` | `2.0` | `2.0` / `2.0` / `2.0` | `채택(휠)` | `WheelVelCost` Huber 손실 임계값 (`0`=off) | `slam/optimizer.cpp`: `run_ba`, `run_ba_kern`; `slam/system.cpp`: `local_mapping` | **M5 §3.6**: 미끄러짐/노이즈 완화용 약결합(`m5_w_soft`) 표준 `2.0` 유지. |
+| `wheel.slip_w` | `0.3` | `0.3` / `0.3` / `0.3` | `채택(휠)` | 슬립/리프트 거부 임계값: `\|wz_wheel - wz_imu\|` 상한 (rad/s; `0`=off) | `slam/system.cpp`: `System::track` | **M5 §3.6**: 휠-자이로 각속도 불일치 시 휠 인자 차단(`0.3 rad/s`). |
+| `wheel.slip_v` | `0.5` | `0.5` / `0.5` / `0.5` | `채택(휠)` | 슬립 거부 임계값: `\|v_est_x - v_wheel_x\|` 상한 (m/s; `0`=off) | `slam/system.cpp`: `System::track` | **M5 §3.6**: 추정 속도 대비 휠 속도 이상치 차단(`0.5 m/s`). |
+| `wheel.init` | `1` | `1` / `1` / `1` | `채택(휠)` | `vi_init` 시 휠 적분 거리로 즉시 미터 스케일 보정 (`1`=on) | `slam/system.cpp`: `System::vi_step` | **M5 §3.6**: 저가속 평면 로봇의 초기 스케일 불관측성 해소(`wheel.enable=1` 시 활성). |
+| `wheel.calib_scale` | `0` | `0` / `0` / **`1`** | `채택(휠)` | 저주파 온라인 바퀴 반경 스케일 EMA 보정 (`1`=on) | `slam/system.cpp`: `System::local_mapping` | **M5 §3.6**: 휠 오도메트리 바퀴 반경 오차(0.90~1.01) 자동 수렴 검증되어 `m5_robot_wheel.cfg` 채택. |
+| `imu.td` | `auto` | `auto` / `auto` / `auto` | `채택(M7)` | 카메라–IMU 시간 오프셋 (`t_imu = t_cam + td` s; `auto`=EuRoC `0`, OpenLORIS T265 `0.0071`) | `apps/run_seq.cpp`: `main`; `slam/dataset.cpp`: `Sequence::open_single` | **M3 §2**: OpenLORIS T265 10개에서 6.3~7.9 ms(중앙 7.1 ms) 검출. `home1-4` `sdrift90` 48%→15%, EuRoC는 0으로 바이트 동일. |
+
+---
+
+### 4.8 재위치·루프 클로저·Pose Graph·서브맵 (`reloc.*`, `loop.*`, `pg.*`, `submap.*` — 43개)
+
+| 옵션 | 기본값 | M7 (EuRoC / Robot / Wheel) | 상태 | 목적 | 구현 위치 | 데이터셋별 A/B 결과 및 적용/비적용 이유 |
+|---|---|---|---|---|---|---|
+| `reloc.pnp_kernel` | `opencv` | **`own`** / **`own`** / **`own`** | `채택(M7)` | 6-DoF 재위치 PnP RANSAC 커널 (`opencv` \| `own` Lambda Twist P3P + MSAC) | `slam/kernel/pnp_kernel.cpp`: `pnp_ransac_6dof`; `slam/system.cpp` (7개 함수) | **M7 §7.2**: OpenCV `solvePnPRansac` 완전 대체 후 27개 풀스택 통합에서 FA 0·정확도 향상으로 채택. |
+| `reloc.prev` | `0` | **`1`** / **`1`** / **`1`** | `채택(M7)` | 리셋 시 직전 맵 동결 후 MIH+PnP로 재위치 (`0`=off, `1`=`NotInit` 중, `2`=`vi.init` 전 KF 포함) | `slam/system.cpp`: `System`, `finish`, `reset`, `track` | **M4 §3**: `1` 적용 시 섭동 100 리셋 189→149(−21.2%), 로봇 `cid_apartment1_3` cov 0.66→0.72. `2`는 `cid_apartment1_3` ATE 0.299→0.526 m 악화로 기각. |
+| `reloc.lost` | `0` | `0` / `0` / `0` | `기각` | `State::Lost` 중 리셋 전 현재 맵에 대해 MIH+PnP 재위치 시도 (`1`=on) | `slam/system.cpp`: `System::finish`, `track` | **M4 §3**: 4-DoF PG 전 과거 KF 점프로 `V2_03` sdrift90 28.1%, `cid_apartment1_3` 64.1% 붕괴·BA 거부 20회로 기각. M6 `submap`이 대체. |
+| `reloc.prev_min_kfs` | `10` | `10` / `10` / `10` | `기본(인프라)` | `reloc.prev`를 위해 리셋 시 맵을 동결할 최소 KF 수 | `slam/system.cpp`: `finish`, `reset`, `track` | 소규모 불안정 맵 동결 방지 하한 `10`. |
+| `reloc.prev_min_inl` | `20` | `20` / `20` / `20` | `기본(인프라)` | 재위치 히트당 최소 양의 깊이 PnP/포즈 인라이어 수 | `slam/system.cpp`: `try_reloc_lost`, `try_reloc_prev`, `try_reloc_submap` | 재위치(prev/submap) 공통 최소 인라이어 기준 `20`. |
+| `reloc.prev_consist` | `2` | `2` / `2` / `2` | `기본(인프라)` | 재위치 수락에 필요한 연속 일관 히트 수 | `slam/system.cpp`: `try_reloc_lost`, `try_reloc_prev`, `try_reloc_submap` | 단일 프레임 오인식 방지 2연속 검증. |
+| `reloc.prev_pos` | `0.15` | `0.15` / `0.15` / `0.15` | `기본(인프라)` | 연속 재위치 히트 간 위치 일관성 기본 허용 오차 (m) | `slam/system.cpp`: `try_reloc_lost`, `try_reloc_prev`, `try_reloc_submap` | M4/M6 재위치 시간 일관성 위치 게이트. |
+| `reloc.prev_deg` | `2.0` | `2.0` / `2.0` / `2.0` | `기본(인프라)` | 연속 재위치 히트 간 자이로 대비 회전 일관성 허용 오차 (deg) | `slam/system.cpp`: `try_reloc_lost`, `try_reloc_prev`, `try_reloc_submap` | M4/M6 재위치 회전 게이트. |
+| `reloc.prev_max_dt` | `0.35` | `0.35` / `0.35` / `0.35` | `기본(인프라)` | 연속 재위치 히트 간 최대 허용 시간 간격 (s) | `slam/system.cpp`: `try_reloc_lost`, `try_reloc_prev`, `try_reloc_submap` | M4/M6 재위치 일관성 타임아웃. |
+| `reloc.mih_stop` | `128` | `128` / `128` / `128` | `기본(인프라)` | 재위치 MIH 정지 버킷 상한 (`0`=무제한) | `slam/system.cpp`: `try_reloc_lost`, `try_reloc_prev`, `try_reloc_submap` | **M4 §3**: 다빈도 버킷 과다 탐색 방지 상한 `128`. |
+| `reloc.mih_votes` | `10` | `10` / `10` / `10` | `기본(인프라)` | 재위치 후보 KF 선별 최소 MIH 투표 수 | `slam/system.cpp`: `try_reloc_lost`, `try_reloc_prev`, `try_reloc_submap` | 재위치 MIH 후보 필터링 하한 `10`. |
+| `loop.enable` | `0` | **`1`** / **`1`** / **`1`** | `채택(M7)` | 증분 MIH 루프 탐지 + 2-pt 4-DoF PnP + 경쟁 가설 + 4-DoF Pose Graph (`vi.init` 필요) | `slam/system.cpp`: `dump_keyframes`, `finish`, `finish_reloc_prev`, `run_kf_backend`, `try_merge_submaps`, `vi_apply` | **M4 §5.2, §5.4**: EuRoC 11 `kf_traj ate6` −7.8%, `rev_t90` −17%, 섭동 `MH_05` ATE 0.242→0.132 m. GT 오수락 EuRoC **0/261**, 섭동 **0/2,755**. |
+| `loop.min_kf_gap` | `20` | `20` / `20` / `20` | `기본(인프라)` | 루프 후보 간 최소 Pose Graph 키프레임 간격 | `slam/system.cpp`: `loop_init_from_map`, `loop_step` | 인접 KF 자기-루프 방지 최소 간격 `20`. |
+| `loop.min_time_gap` | `10.0` | `10.0` / `10.0` / `10.0` | `기본(인프라)` | 루프 후보 간 최소 경과 시간 간격 (s) | `slam/system.cpp`: `loop_init_from_map`, `loop_step` | 최근 주행 구간과의 시간 분리 기준 `10.0 s`. |
+| `loop.mih_stop` | `64` | **`32`** / **`32`** / **`32`** | `채택(M7)` | 루프 증분 MIH 정지 버킷 상한 (`0`=무제한) | `slam/system.cpp`: `loop_step`, `try_merge_submaps` | **M4 §5.2**: MIH 속도 최적화(`optC`) 패키지로 채택되어 `loop_ms` idle 46–51 ms → 1.7–6.7 ms 단축. |
+| `loop.mih_votes` | `15` | `15` / `15` / `15` | `기본(인프라)` | 루프 후보 KF 선별 최소 MIH 투표 수 | `slam/system.cpp`: `loop_step`, `try_merge_submaps` | 루프 MIH 1차 후보 선별 하한 `15`. |
+| `loop.mih_vote_ham` | `50` | **`40`** / **`40`** / **`40`** | `채택(M7)` | 질의 기술자가 MIH 투표에 반영되기 위한 최대 해밍 거리 | `slam/system.cpp`: `loop_step`, `try_merge_submaps` | **M4 §5.2**: `optC` 속도/정밀도 개선 패키지로 `50→40` 채택(`m4_*.cfg`). |
+| `loop.mih_rep_desc` | `0` | **`1`** / **`1`** / **`1`** | `채택(M7)` | 대표 기술자 모드 (`0`=K≤4 전체, `1`=MIH 색인 1개/이웃매칭 전체, `2`=양쪽 모두 1개) | `slam/system.cpp`: `System`, `loop_init_from_map`, `loop_step`, `reset` | **M4 §5.2**: `1`(`optC`)은 `loop_ms` 1.66–6.72 ms 달성. `2`(`optD`)는 4.1–4.3 ms이나 `V1_02` 루프 67→61·`rev_t90` 악화로 `1` 채택. |
+| `loop.mih_query_kps` | `0` | **`350`** / **`350`** / **`350`** | `채택(M7)` | 코너 응답순으로 제한할 MIH 질의 키포인트 최대 수 (`0`=전체) | `slam/system.cpp`: `loop_step`, `try_merge_submaps`, `try_reloc_submap` | **M4 §5.2**: `optC` 패키지로 `350` 채택해 질의 연산량 대폭 절감. |
+| `loop.mih_bits` | `16` | `16` / `16` / `16` | `채택(M7)` | MIH 청크 비트 폭 (`12`=672 KB, `14`=2.25 MB, `16`=8.0 MB) | `slam/system.cpp`: `System`, `loop_init_from_map`, `reset`, `try_reloc_lost` | **M7 §8.2–8.4**: `16` 기본 채택(최고 리콜). **`14`는 3.56× RAM 절감·동등 정확도로 저RAM opt-in**. `12`는 `V2_03` 리셋 4→5·`ate6` 0.152 m 악화로 기각. |
+| `loop.every` | `1` | `1` / `1` / `1` | `기본(인프라)` | N번째 적격 KF마다 루프 탐색 실행 (후보 확인 중엔 매 KF 실행) | `slam/system.cpp`: `loop_step`, `try_merge_submaps` | **M4 §5.2**: `optC` 적용 후 `loop_ms` < 7 ms로 매 KF(`1`) 탐색 유지. |
+| `loop.top_k` | `1` | `1` / `1` / `1` | `기본(인프라)` | KF당 기하 검증을 수행할 최대 MIH 후보 KF 수 | `slam/system.cpp`: `loop_step`, `try_merge_submaps` | 최고 득표 후보 1개 검증 기본값. |
+| `loop.min_inl` | `30` | `30` / `30` / `30` | `기본(인프라)` | 루프 클로저 4-DoF PnP 최소 인라이어 수 | `slam/system.cpp`: `loop_step`, `try_merge_submaps` | **M4 §4–5**: 0 FA 달성을 위한 4-DoF PnP 인라이어 하한 `30`. |
+| `loop.max_dp` | `1.5` | `1.5` / `1.5` / `1.5` | `기본(인프라)` | 앵커 KF 대비 허용 상대 평행이동 노름 상한 (m; `0`=무제한) | `slam/system.cpp`: `System::loop_step` | **M4 §4–5**: 원거리 가짜 매칭 차단 기하 게이트 `1.5 m`. |
+| `loop.pnp_px` | `4.0` | `4.0` / `4.0` / `4.0` | `기본(인프라)` | 4-DoF PnP 인라이어 재투영 오차 임계값 (px) | `slam/system.cpp`: `loop_step`, `try_merge_submaps` | 4-DoF PnP 표준 재투영 허용치 `4.0 px`. |
+| `loop.rival_ratio` | `2.0` | `2.0` / `2.0` / `2.0` | `기본(인프라)` | 경쟁 가설 거부: `rival_inliers * ratio > best_inliers` 시 거부 (`0`=off) | `slam/system.cpp`: `loop_step`, `try_merge_submaps`, `try_reloc_lost`, `try_reloc_prev`, `try_reloc_submap` | **M4 §4**: 복도/반복 패턴 환경 모호 가설 차단용 경쟁 비율 `2.0`. |
+| `loop.max_tilt_deg` | `2.0` | `2.0` / `2.0` / `2.0` | `기본(인프라)` | 6-DoF 정제 후 최대 중력 기울기 오차 허용치 (deg) | `slam/system.cpp`: `loop_step`, `try_merge_submaps` | IMU 중력 방향 불일치 거짓 루프 차단 `2.0°`. |
+| `loop.min_spread_px` | `30.0` | `30.0` / `30.0` / `30.0` | `기본(인프라)` | 인라이어 2D 공간 분산 `sqrt(var_u+var_v)` 최소치 (px; `0`=off) | `slam/system.cpp`: `loop_step`, `try_merge_submaps` | 좁은 영역 집중 오인식 차단 게이트 `30.0 px`. |
+| `loop.consist` | `2` | `2` / `2` / `2` | `기본(인프라)` | 루프 수락에 필요한 연속 일관 탐지 횟수 | `slam/system.cpp`: `loop_step`, `try_merge_submaps` | 시간 일관성 2연속 확인 게이트. |
+| `loop.consist_s` | `5.0` | `5.0` / `5.0` / `5.0` | `기본(인프라)` | 연속 일관 루프 탐지 간 최대 시간 간격 (s) | `slam/system.cpp`: `loop_step`, `try_merge_submaps` | 일관성 검증 타임아웃 `5.0 s`. |
+| `loop.consist_pos` | `0.15` | `0.15` / `0.15` / `0.15` | `기본(인프라)` | 연속 탐지 간 루프 위치 일치 허용 오차 (m) | `slam/system.cpp`: `System::loop_step` | 연속 탐지 위치 합의 임계값 `0.15 m`. |
+| `loop.consist_yaw_deg` | `2.0` | `2.0` / `2.0` / `2.0` | `기본(인프라)` | 연속 탐지 간 루프 yaw 일치 허용 오차 (deg) | `slam/system.cpp`: `System::loop_step` | 연속 탐지 yaw 합의 임계값 `2.0°`. |
+| `loop.yaw_gate_deg` | `2.0` | `2.0` / `2.0` / `2.0` | `기본(인프라)` | 현재 Pose Graph 추정 대비 최대 yaw 혁신(innovation) 허용치 (deg; `0`=off) | `slam/system.cpp`: `System::loop_step` | Pose Graph 일관성 기반 극단적 yaw 오차 차단 `2.0°`. |
+| `loop.pg_loop_sp` | `0.05` | `0.05` / `0.05` / `0.05` | `기본(인프라)` | 4-DoF Pose Graph 루프 엣지 위치 표준편차 (m) | `slam/pose_graph.cpp`: `add_loop_edge`; `slam/system.cpp`: `pg_params` | **M4 §4–5**: 4-DoF PG 기본 루프 위치 가중치. |
+| `loop.pg_loop_sth_deg` | `3.0` | `3.0` / `3.0` / `3.0` | `기본(인프라)` | 4-DoF Pose Graph 루프 엣지 yaw 표준편차 (deg) | `slam/pose_graph.cpp`: `add_loop_edge`; `slam/system.cpp`: `pg_params` | **M4 §4–5**: 4-DoF PG 기본 루프 yaw 가중치. |
+| `loop.pg_seq_sth_deg` | `0.1` | `0.1` / `0.1` / `0.1` | `기본(인프라)` | 4-DoF Pose Graph 순차 오도메트리 엣지 yaw 표준편차 (deg/m) | `slam/pose_graph.cpp`: `add_node`; `slam/system.cpp`: `pg_params` | **M4 §4–5**: 4-DoF PG 순차 오도메트리 강성 기본값. |
+| `loop.pg_huber` | `3.0` | `3.0` / `3.0` / `3.0` | `기본(인프라)` | 4-DoF Pose Graph 루프 엣지 Huber 손실 임계값 (sigma) | `slam/pose_graph.cpp`: `optimize`; `slam/system.cpp`: `pg_params` | **M4 §4–5**: 루프 엣지 강건 손실 기본값 `3.0`. |
+| `loop.fuse` | `0` | `0` / `0` / `0` | `기각` | 수락된 루프 접합부에서 양측 맵 포인트 직접 융합 (`1`=on) | `slam/system.cpp`: `System::loop_step` | **M4 §5.3**: `map→odom` 분리 훼손으로 `cid_apartment1_3` 리셋 36→40·odom RPE +82%, `home1-2` RPE +87%, `V2_03 kf_ate6` +21% 악화로 기각. |
+| `reloc.pnp4` | `0` | **`1`** / **`1`** / **`1`** | `채택(M7)` | 원시 IMU 중력 벡터(`up_c`) 기반 2-pt 4-DoF PnP + 경쟁 가설 재위치 (`1`=on) | `slam/system.cpp`: `try_reloc_lost`, `try_reloc_prev`, `try_reloc_submap` | **M6 §3.1**: 암전(`bo30`) 재위치 5/5(100%) 복구, `ate6` −5.8%, `kf_ate6` −10.4% 개선으로 `m6_*.cfg` 채택. |
+| `reloc.pnp4_tilt_deg` | `6.0` | `6.0` / `6.0` / `6.0` | `기본(인프라)` | 원시 IMU 기반 4-DoF PnP 재위치 최대 허용 기울기 오차 (deg) | `slam/system.cpp`: `try_reloc_lost`, `try_reloc_prev`, `try_reloc_submap` | `reloc.pnp4` 하위 파라미터(`6.0°`). |
+| `submap.max_count` | `0` | **`4`** / **`4`** / **`4`** | `채택(M7)` | Atlas 다중 서브맵: 리셋 시 보관할 비활성 서브맵 최대 수 (`0`=단일 `prev_map`) | `slam/system.cpp`: `System`, `finish`, `local_mapping`, `loop_init_from_map`, `reset`, `run_kf_backend`, `track`, `vi_step` | **M6 §3.1–3.2**: 납치(`kid08`/`kid15`) 붕괴 0/12 및 서브맵 병합 성공(`kid15 ate6` −13.2%), `cid_apartment1_3` 다중 동결/재위치 완주. |
+| `submap.max_kfs` | `400` | `400` / `400` / `400` | `채택(M7)` | Atlas 비활성 서브맵 전체의 최대 총 KF 수 (초과 시 최구 서브맵 퇴출) | `slam/system.cpp`: `System::reset` | **M6 §3.2**: `cid_apartment1_3`에서 5회 퇴출·4회 병합 메모리 상한 제어 동작 검증. |
+| `submap.merge` | `1` | `1` / `1` / `1` | `채택(M7)` | VI 정렬된 KF에서 타 서브맵 재방문 탐지 시 활성 맵으로 병합 (`1`=on) | `slam/system.cpp`: `System::run_kf_backend` | **M6 §3.1–3.2**: `kid08`/`kid15` 3건 및 `cid_apartment1_3` 4건 교차 서브맵 병합 성공(0 FA). |
