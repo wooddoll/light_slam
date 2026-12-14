@@ -23,10 +23,11 @@ public:
     bool set(const std::string &kv, std::string *err);  // "key=value"
     bool check_unknown(std::string *err) const;
 
+    // num/integer/flag exit(2) with a message on malformed values (no silent 0 / false).
     std::string str(const std::string &key) const;
     double num(const std::string &key) const;
-    int integer(const std::string &key) const;
-    bool flag(const std::string &key) const;  // 1/true/on/yes
+    int integer(const std::string &key) const;  // also accepts the flag() words as 1 / 0
+    bool flag(const std::string &key) const;  // 1/true/on/yes, 0/false/off/no
 
     std::string dump() const;   // "key = value  # help" lines, sorted
     std::string usage() const;

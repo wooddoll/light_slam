@@ -1,5 +1,8 @@
 #include "config.h"
 
+#include <cerrno>
+#include <climits>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -94,13 +97,43 @@ std::string Config::str(const std::string &key) const
     return it->second.value;
 }
 
-double Config::num(const std::string &key) const { return std::atof(str(key).c_str()); }
-int Config::integer(const std::string &key) const { return std::atoi(str(key).c_str()); }
+namespace {
+[[noreturn]] void bad_value(const std::string &key, const std::string &v, const char *want)
+{
+    std::fprintf(stderr, "config: option '%s' = '%s' is not %s\n", key.c_str(), v.c_str(), want);
+    std::exit(2);
+}
+}  // namespace
+
+double Config::num(const std::string &key) const
+{
+    const std::string v = str(key);
+    char *end = nullptr;
+    errno = 0;
+    const double x = std::strtod(v.c_str(), &end);
+    if (v.empty() || *end != '\0' || errno == ERANGE) bad_value(key, v, "a number");
+    return x;
+}
+
+// Many on/off switches are read as integer() != 0, so the flag() words map to 1 / 0 here too.
+int Config::integer(const std::string &key) const
+{
+    const std::string v = str(key);
+    if (v == "true" || v == "on" || v == "yes") return 1;
+    if (v == "false" || v == "off" || v == "no") return 0;
+    char *end = nullptr;
+    errno = 0;
+    const long x = std::strtol(v.c_str(), &end, 10);
+    if (v.empty() || *end != '\0' || errno == ERANGE || x < INT_MIN || x > INT_MAX) bad_value(key, v, "an integer");
+    return (int)x;
+}
 
 bool Config::flag(const std::string &key) const
 {
     const std::string v = str(key);
-    return v == "1" || v == "true" || v == "on" || v == "yes";
+    if (v == "1" || v == "true" || v == "on" || v == "yes") return true;
+    if (v == "0" || v == "false" || v == "off" || v == "no") return false;
+    bad_value(key, v, "a boolean");
 }
 
 std::string Config::dump() const
