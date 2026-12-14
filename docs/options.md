@@ -6,8 +6,8 @@
 
 ## 1. 개요 및 범례
 
-- **총 선언 옵션 수:** **244개**
-  - `slam/system.cpp` (`SystemParams::declare`): **237개**
+- **총 선언 옵션 수:** **245개**
+  - `slam/system.cpp` (`SystemParams::declare`): **238개**
   - `apps/run_seq.cpp` (`declare_options`): **7개** (`run.mode`, `run.max_frames`, `run.load_images`, `run.cv_threads`, `gt.scale`, `gt.kf_every`, `imu.td`)
 - **M7 프리셋 상속 구조:** 상위 프리셋이 하위 마일스톤 프리셋을 `include` 체인으로 상속하며, 동일 키는 가장 마지막에 선언된 값이 최종 적용됩니다.
   - **`config/m7_euroc.cfg`** (드론/고동적 VIO + 100% 자체 커널):
@@ -157,6 +157,7 @@
 | `track.pose_passes` | `2` | `2` / `2` / `2` | `기각` | Pose-Only 아웃라이어 재분류 반복 패스 수 (`2` vs ORB-SLAM3 `4`) | `slam/optimizer.cpp`: `optimize_pose`, `optimize_pose_kern`; `slam/system.cpp`: `opt_pose` | **M7 §8.1–8.4** (EuRoC 3): `4` 설정 시 `ate6` 0.118→0.141 m, 리셋 4→6, 루프 197→101(1 FA)로 악화되어 기본 `2` 유지. |
 | `track.dyn_mask` | `0` | `0` / `0` / `0` | `opt-in` | 8×6 격자 군집 아웃라이어 기반 동적 객체 마스킹 (`1`=on) | `slam/system.cpp`: `System::create_points`, `track_local_map` | **M7 §8.8**: 로봇 `office1-4` cov 0.83→0.99, `cid_office_3` `sdrift90` 18.4→4.4%. 단 EuRoC 고속 블러에서 오탐 리셋 4→9 악화로 동적 로봇 전용 opt-in. |
 | `track.cov_radius` | `0` | `0` / `0` / `0` | `기각` | 포즈 공분산 비례 `search_local` 탐색 반경 스케일링 (`1`=on) | `slam/system.cpp`: `System::search_local_points` | **M7 §8.8**: EuRoC `V2_03` 리셋 4→6, 로봇 `office1-4` `ate6` 0.041→0.083 m·`rpe1` 3.95→6.23% 대폭 악화로 기각. |
+| `track.svo_align` | `0` | `0` / `0` / `0` | `실험적` | SVO식 Coarse-to-Fine 6-DoF Sparse Image Alignment 블러 폴백 (`0`=off, `1`=특징점 검증 복구, `2`=+직접 블러 브리징 최대 5프레임) | `slam/kernel/svo_align.cpp`: `svo_align_pose`, `slam/system.cpp`: `System::try_svo_align`, `track` | **M7 §8.15**: `test_m7` 3.4 mm/0.08° 복원. `1`은 기각(`cid_apartment1_3` `ate6` 0.443 m). `2`는 `cid_apartment1_3` 리셋 39→27·`ate6` 0.349→0.247 m·`sim3` 0.237→0.152 m 및 `MH_05` 리셋 4→1 개선이나 고속 드론 `V2_03` 리셋 4→7·`sim3` 0.118→0.236 m 악화로 기본 `0` 유지. |
 | `track.th_motion` | `15` | `15` / `15` / `15` | `기본(인프라)` | 모션 모델 투영 탐색 반경 (레벨 0 px) | `slam/system.cpp`: `System::track_motion` | 표준 탐색 반경 기본값. |
 | `track.min_inliers` | `30` | `30` / `30` / `30` | `기본(인프라)` | 로컬 맵 추적 포즈 수락에 필요한 최소 인라이어 수 | `slam/system.cpp`: `klt_track`, `track`, `track_local_map` | 추적 성패 판정 하한 기본값 `30`. |
 | `track.lost_frames` | `20` | `20` / `20` / `20` | `기본(인프라)` | 연속 추적 실패 후 맵 리셋까지 허용 프레임 수 | `slam/system.cpp`: `System::track` | `State::Lost` 유예 윈도우(20 Hz 기준 1초). |

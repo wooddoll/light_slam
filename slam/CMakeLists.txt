@@ -13,6 +13,7 @@ add_library(light_slam
   optimizer.cpp
   kernel/ba_kernel.cpp
   kernel/klt_kernel.cpp
+  kernel/svo_align.cpp
   kernel/feat_kernel.cpp
   kernel/pnp_kernel.cpp
   kernel/kernel_common.cpp

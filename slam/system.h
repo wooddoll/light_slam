@@ -25,6 +25,7 @@
 #include "dataset.h"
 #include "frame.h"
 #include "kernel/klt_kernel.h"
+#include "kernel/svo_align.h"
 #include "map.h"
 #include "matcher.h"
 #include "mih.h"
@@ -223,6 +224,7 @@ struct SystemParams {
     int map_tier_min_obs = 3;           // 2-tier: minimum KF observations to promote to permanent MapPoint
     int map_tier_max_age = 3;           // 2-tier: maximum KF age before discarding unpromoted candidate
     bool track_cov_radius = false;      // pose-covariance-scaled search_local radius (0 = off)
+    int track_svo_align = 0;            // SVO sparse image alignment blur fallback: 0=off, 1=feat-verified, 2=+direct bridge
     // M7-6: own float32 KLT + photometric invariance kernel (default opencv)
     std::string klt_kernel = "opencv";  // opencv | own
     std::string klt_photo = "none";     // none | mean_norm | affine
@@ -524,6 +526,12 @@ private:
     int n_tier_promoted_ = 0;
     int n_tier_dropped_ = 0;
     void promote_candidates(KeyFrame *kf);
+    // SVO sparse image alignment blur fallback (track.svo_align)
+    int svo_bridge_streak_ = 0;
+    int n_svo_tries_ = 0;
+    int n_svo_feat_rec_ = 0;
+    int n_svo_bridged_ = 0;
+    bool try_svo_align(bool *bridged);
     // Async tracking / mapping split (sys.async=1; default 0 = single-threaded deterministic)
     std::thread bg_thread_;
     std::mutex bg_mtx_;

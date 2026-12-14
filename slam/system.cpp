@@ -53,6 +53,7 @@ void SystemParams::declare(Config *c)
     c->declare("front.grav_brief", "0", "gravity-aligned BRIEF patch rotation in own feat_kernel (0 = upright)");
     c->declare("track.dyn_mask", "0", "8x6 grid clustered-outlier dynamic object masking (1 = on)");
     c->declare("track.cov_radius", "0", "pose-covariance-scaled search_local radius (1 = on)");
+    c->declare("track.svo_align", "0", "SVO sparse image alignment blur fallback: 0=off, 1=feature-verified, 2=+direct blur bridge");
     c->declare("cam.kernel", "opencv", "M7-8 camera undistortion: opencv | own (pure cmath RADTAN/KB4 Newton)");
     c->declare("cam.kb4_lut", "0", "KB4 fisheye 1D 1024-entry float32 undistortion LUT (4 KB, 1 = on)");
     c->declare("reloc.pnp_kernel", "opencv", "M7-8 6-DoF reloc PnP: opencv | own (Lambda Twist P3P + MSAC RANSAC)");
@@ -302,6 +303,7 @@ SystemParams SystemParams::from(const Config &c)
     p.front_grav_brief = c.integer("front.grav_brief") != 0;
     p.track_dyn_mask = c.integer("track.dyn_mask") != 0;
     p.track_cov_radius = c.integer("track.cov_radius") != 0;
+    p.track_svo_align = c.integer("track.svo_align");
     p.cam_kernel = c.str("cam.kernel");
     p.cam_kb4_lut = c.integer("cam.kb4_lut") != 0;
     p.pnp_kernel = c.str("reloc.pnp_kernel");
@@ -1000,6 +1002,13 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
             lost_reloc_streak_ = 0;
         }
     }
+    if (!tracked && state_ == State::Ok && p_.track_svo_align > 0) {
+        bool svo_bridged = false;
+        if (try_svo_align(&svo_bridged)) {
+            tracked = true;
+            if (svo_bridged) klt = 2;
+        }
+    }
     if (!tracked && klt == 1 && p_.klt_fallback && klt_inl >= (p_.klt_fallback_min > 0 ? p_.klt_fallback_min : p_.klt_min)) {
         cur_ = klt_frame, n_inliers_ = klt_inl, klt = 2, tracked = true;
         out_->value("track_path", 6);
@@ -1058,6 +1067,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         }
         state_ = State::Ok;
         lost_count_ = 0;
+        if (klt != 2 || !p_.track_svo_align) svo_bridge_streak_ = 0;
         have_vel_ = have_last_ && !coast_rec && !lost_reloc_hit_;
         if (have_vel_) vel_ = cur_.T_cw * last_.T_cw.inv(), vel_dt_ = cur_.t - last_.t;
         // KLT bridge: every tracked ORB frame is a keyframe frame (KLT asked for it or was lost)
@@ -1167,6 +1177,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     } else {
         state_ = State::Lost;
         have_vel_ = false;
+        svo_bridge_streak_ = 0;
         klt_pts_.clear(), klt_mps_.clear(), klt_kpu_.clear();
         lost_count_++;
         if (map_.n_keyframes() <= 5 || lost_count_ > p_.lost_frames) reset("tracking lost");
@@ -2255,6 +2266,134 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
     const bool by_count = cur_.id - last_kf_frame_ >= p_.kf_max_frames && !(p_.vi_zupt && zupt_still_);
     const bool due = inl < p_.klt_kf_ratio * klt_seed_n_ || inl < p_.klt_min || by_count;
     return due ? 1 : 2;
+}
+
+bool System::try_svo_align(bool *bridged)
+{
+    *bridged = false;
+    if (p_.klt_kernel != "own" || klt_own_pyr_.empty() || klt_cur_own_pyr_.empty() || !have_last_) return false;
+    std::vector<kern::SvoPoint> spts;
+    std::vector<MapPoint *> smps;
+    spts.reserve(200);
+    smps.reserve(200);
+    const double eps = 1e-4;
+    for (size_t i = 0; i < klt_mps_.size() && spts.size() < 200; i++) {
+        MapPoint *mp = klt_mps_[i];
+        if (!mp || mp->bad || mp->bearing_only) continue;
+        const Vec3 Xr = last_.T_cw * mp->X;
+        if (Xr.z() <= 0.05) continue;
+        const double xn = Xr.x() / Xr.z(), yn = Xr.y() / Xr.z();
+        const Vec2 ux_p = cam_.project_distorted(Vec3(xn + eps, yn, 1.0));
+        const Vec2 ux_m = cam_.project_distorted(Vec3(xn - eps, yn, 1.0));
+        const Vec2 uy_p = cam_.project_distorted(Vec3(xn, yn + eps, 1.0));
+        const Vec2 uy_m = cam_.project_distorted(Vec3(xn, yn - eps, 1.0));
+        if (!ux_p.allFinite() || !ux_m.allFinite() || !uy_p.allFinite() || !uy_m.allFinite()) continue;
+        kern::SvoPoint sp;
+        sp.Xr[0] = (float)Xr.x();
+        sp.Xr[1] = (float)Xr.y();
+        sp.Xr[2] = (float)Xr.z();
+        sp.ur = klt_pts_[i].x;
+        sp.vr = klt_pts_[i].y;
+        const double inv2e = 0.5 / eps;
+        sp.Jd[0] = (float)((ux_p.x() - ux_m.x()) * inv2e);
+        sp.Jd[1] = (float)((uy_p.x() - uy_m.x()) * inv2e);
+        sp.Jd[2] = (float)((ux_p.y() - ux_m.y()) * inv2e);
+        sp.Jd[3] = (float)((uy_p.y() - uy_m.y()) * inv2e);
+        spts.push_back(sp);
+        smps.push_back(mp);
+    }
+    if ((int)spts.size() < 15) return false;
+    n_svo_tries_++;
+
+    const SE3 Tp = predict();
+    const SE3 T_cr0 = Tp * last_.T_cw.inv();
+    double R_cr[9], t_cr[3];
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 3; c++) R_cr[3 * r + c] = T_cr0.R(r, c);
+        t_cr[r] = T_cr0.t[r];
+    }
+    auto proj_cb = [](const void *ctx, const float Xc[3], float *u, float *v) {
+        const PinholeCamera *cam = static_cast<const PinholeCamera *>(ctx);
+        const Vec2 uv = cam->project_distorted(Vec3((double)Xc[0], (double)Xc[1], (double)Xc[2]));
+        *u = (float)uv.x();
+        *v = (float)uv.y();
+    };
+    kern::SvoAlignOptions opt;
+    opt.max_level = std::min(3, p_.klt_levels);
+    opt.min_level = 1;
+    opt.max_iters = 10;
+    const kern::SvoAlignResult res = kern::svo_align_pose(klt_own_pyr_, klt_cur_own_pyr_, spts.data(), (int)spts.size(),
+                                                          proj_cb, &cam_, R_cr, t_cr, opt);
+    if (!res.ok) return false;
+
+    Mat3 R;
+    Vec3 t;
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 3; c++) R(r, c) = R_cr[3 * r + c];
+        t[r] = t_cr[r];
+    }
+    if (!R.allFinite() || !t.allFinite()) return false;
+    SE3 T_cr(R, t);
+    T_cr.orthonormalize();
+    const SE3 T_svo = T_cr * last_.T_cw;
+
+    // Sanity guard against divergence from predicted pose
+    const SE3 dT = T_svo * Tp.inv();
+    const double rot_deg = std::acos(std::min(1.0, std::max(-1.0, 0.5 * (dT.R.trace() - 1.0)))) * 180.0 / M_PI;
+    const double dpos = (T_svo.center() - Tp.center()).norm();
+    const double max_dp = ref_kf_ ? std::max(0.5, 0.5 * ref_kf_->median_depth()) : 0.5;
+    if (rot_deg > 20.0 || dpos > max_dp) return false;
+
+    // 1. Feature-verified recovery around SVO-aligned pose
+    std::vector<MapPoint *> pts;
+    if (last_kf_ && !last_kf_->bad) {
+        std::vector<KeyFrame *> kfs = last_kf_->best_covis(10);
+        kfs.push_back(last_kf_);
+        for (KeyFrame *k : kfs)
+            if (!k->bad)
+                for (MapPoint *mp : k->mps)
+                    if (mp && !mp->bad) pts.push_back(mp);
+    }
+    if (!pts.empty() && track_projection(T_svo, pts, {4.0, 8.0}) && track_local_map()) {
+        n_svo_feat_rec_++;
+        svo_bridge_streak_ = 0;
+        out_->value("track_path", 10);
+        return true;
+    }
+
+    // 2. Direct blur-bridging (mode >= 2): carry pose directly through multi-frame blur without making a blurred KF
+    if (p_.track_svo_align >= 2 && svo_bridge_streak_ < 5 && res.valid_pts >= 25 && res.rmse1 < 0.12f) {
+        auto f = std::make_shared<Features>();
+        f->single_level = true;
+        std::vector<MapPoint *> kept_mps;
+        for (MapPoint *mp : smps) {
+            const Vec3 Xc = T_svo * mp->X;
+            if (Xc.z() <= 0.05) continue;
+            const Vec2 ud = cam_.project_distorted(Xc);
+            const Vec2 uu = cam_.project(Xc);
+            if (ud.x() < 2.0 || ud.x() >= cam_.width - 2.0 || ud.y() < 2.0 || ud.y() >= cam_.height - 2.0) continue;
+            cv::KeyPoint kp;
+            kp.pt = cv::Point2f((float)ud.x(), (float)ud.y());
+            kp.octave = 0;
+            f->kps.push_back(kp);
+            f->kpu.push_back(uu);
+            kept_mps.push_back(mp);
+        }
+        if ((int)kept_mps.size() >= 15) {
+            f->grid.assign(Features::GW * Features::GH, {});
+            cur_.f = f;
+            cur_.mps = std::move(kept_mps);
+            cur_.outlier.assign(cur_.mps.size(), false);
+            cur_.T_cw = T_svo;
+            n_inliers_ = res.valid_pts;
+            svo_bridge_streak_++;
+            n_svo_bridged_++;
+            *bridged = true;
+            out_->value("track_path", 11);
+            return true;
+        }
+    }
+    return false;
 }
 
 bool System::track_seeded(const std::vector<MapPoint *> &seeds)
@@ -4748,6 +4887,8 @@ void System::finish()
                     n_tier_created_, n_tier_promoted_,
                     n_tier_created_ > 0 ? 100.0 * n_tier_promoted_ / n_tier_created_ : 0.0,
                     n_tier_dropped_, map_.total_allocated_points());
+    if (p_.track_svo_align > 0)
+        out_->event("svo align: %d tries, %d feat_rec, %d bridged\n", n_svo_tries_, n_svo_feat_rec_, n_svo_bridged_);
     out_->event("finish: %zu keyframes, %zu points\n", map_.n_keyframes(), map_.points().size());
 }
 

@@ -17,6 +17,7 @@
 #include "kernel/ba_kernel.h"
 #include "kernel/feat_kernel.h"
 #include "kernel/klt_kernel.h"
+#include "kernel/svo_align.h"
 #include "kernel/opcount.h"
 #include "kernel/pnp_kernel.h"
 #include "kernel/real.h"
@@ -1515,6 +1516,106 @@ void test_ba_dogleg()
                 cost_rel, max_c_diff, r_dl.iterations, r_lm.iterations, r_dl.arena_bytes);
 }
 
+void test_svo_align()
+{
+    // Synthetic textured plane at z=2.0m viewed by pinhole cam (320x240, fx=fy=240).
+    // Apply known 6-DoF motion + 1.4x brightness gain + 3x3 box blur on cur image and verify recovery.
+    const int W = 320, H = 240;
+    const double fx = 240.0, fy = 240.0, cx = 160.0, cy = 120.0;
+    auto tex = [](double X, double Y) -> double {
+        double v = 128.0 + 45.0 * std::sin(3.5 * X) * std::cos(3.2 * Y)
+                 + 35.0 * std::sin(7.1 * X + 5.3 * Y)
+                 + 25.0 * std::cos(11.3 * X - 8.7 * Y);
+        return std::max(10.0, std::min(245.0, v));
+    };
+
+    const Vec3 w_gt(0.03, -0.04, 0.025);  // ~3.2 deg rotation
+    const Vec3 t_gt(0.08, -0.05, 0.04);   // ~0.10 m translation
+    const SE3 T_cr_gt(so3_exp(w_gt), t_gt);
+    const SE3 T_rc_gt = T_cr_gt.inv();
+
+    std::vector<uint8_t> img_ref((size_t)(W * H)), img_cur_sharp((size_t)(W * H)), img_cur((size_t)(W * H));
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            // Ref: ray intersects plane z_ref = 2.0
+            const double xr = (x - cx) / fx * 2.0, yr = (y - cy) / fy * 2.0;
+            img_ref[y * W + x] = (uint8_t)std::lround(tex(xr, yr));
+            // Cur: ray in cur frame transformed to ref frame, intersected with plane z_ref = 2.0
+            const Vec3 rc((x - cx) / fx, (y - cy) / fy, 1.0);
+            const Vec3 dir_r = T_rc_gt.R * rc;
+            const Vec3 o_r = T_rc_gt.t;
+            const double s = (2.0 - o_r.z()) / dir_r.z();
+            const Vec3 Pr = o_r + s * dir_r;
+            const double val = std::min(255.0, 1.4 * tex(Pr.x(), Pr.y()));
+            img_cur_sharp[y * W + x] = (uint8_t)std::lround(val);
+        }
+    }
+    // Apply 3x3 box blur to cur image
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            int sum = 0, cnt = 0;
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++) {
+                    const int yy = std::max(0, std::min(H - 1, y + dy));
+                    const int xx = std::max(0, std::min(W - 1, x + dx));
+                    sum += img_cur_sharp[yy * W + xx], cnt++;
+                }
+            img_cur[y * W + x] = (uint8_t)(sum / cnt);
+        }
+    }
+
+    kern::KltPyr pref, pcur;
+    kern::klt_build_pyr(img_ref.data(), W, H, W, 3, &pref, false);
+    kern::klt_build_pyr(img_cur.data(), W, H, W, 3, &pcur, false);
+
+    std::vector<kern::SvoPoint> pts;
+    for (int y = 32; y < H - 32; y += 18) {
+        for (int x = 32; x < W - 32; x += 18) {
+            kern::SvoPoint sp;
+            sp.Xr[0] = (float)((x - cx) / fx * 2.0);
+            sp.Xr[1] = (float)((y - cy) / fy * 2.0);
+            sp.Xr[2] = 2.0f;
+            sp.ur = (float)x;
+            sp.vr = (float)y;
+            sp.Jd[0] = (float)fx;
+            sp.Jd[1] = 0.0f;
+            sp.Jd[2] = 0.0f;
+            sp.Jd[3] = (float)fy;
+            pts.push_back(sp);
+        }
+    }
+
+    struct PinCtx { double fx, fy, cx, cy; } pctx{fx, fy, cx, cy};
+    auto proj_cb = [](const void *ctx, const float Xc[3], float *u, float *v) {
+        const auto *c = static_cast<const PinCtx *>(ctx);
+        *u = (float)(c->fx * Xc[0] / Xc[2] + c->cx);
+        *v = (float)(c->fy * Xc[1] / Xc[2] + c->cy);
+    };
+
+    double R_est[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    double t_est[3] = {0, 0, 0};
+    kern::SvoAlignOptions opt;
+    opt.max_level = 3;
+    opt.min_level = 1;
+    opt.max_iters = 15;
+    const kern::SvoAlignResult r = kern::svo_align_pose(pref, pcur, pts.data(), (int)pts.size(), proj_cb, &pctx, R_est, t_est, opt);
+
+    Mat3 Re;
+    for (int a = 0; a < 3; a++)
+        for (int b = 0; b < 3; b++) Re(a, b) = R_est[3 * a + b];
+    const Vec3 te(t_est[0], t_est[1], t_est[2]);
+    const double t_err = (te - t_gt).norm();
+    const double r_err_deg = std::acos(std::min(1.0, std::max(-1.0, 0.5 * ((Re.transpose() * T_cr_gt.R).trace() - 1.0)))) * 180.0 / M_PI;
+
+    EXPECT(r.ok);
+    EXPECT(r.valid_pts >= 50);
+    EXPECT(r.rmse1 < r.rmse0);
+    EXPECT(t_err < 0.01);      // < 1 cm
+    EXPECT(r_err_deg < 0.3);   // < 0.3 deg
+    std::printf("12 svo_align (blur+1.4x gain): valid=%d, it=%d, rmse=%.4f->%.4f, t_err=%.4f m, r_err=%.3f deg\n",
+                r.valid_pts, r.iters, r.rmse0, r.rmse1, t_err, r_err_deg);
+}
+
 }  // namespace
 
 int main()
@@ -1530,6 +1631,7 @@ int main()
     test_cam();
     test_pnp();
     test_ba_dogleg();
+    test_svo_align();
     std::printf("%s (%d failures)\n", fails ? "FAILED" : "OK", fails);
     return fails ? 1 : 0;
 }
