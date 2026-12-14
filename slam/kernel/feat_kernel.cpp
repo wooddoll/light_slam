@@ -185,6 +185,10 @@ void detect_gftt_level(const uint8_t *im, int w, int h, int stride, int max_n, f
     float *row_xx = A.array<float>((size_t)w);
     float *row_xy = A.array<float>((size_t)w);
     float *row_yy = A.array<float>((size_t)w);
+    // with margin 2 the box sum reads columns 0 and w-1, which have no Sobel gradient
+    std::memset(row_xx, 0, (size_t)w * sizeof(float));
+    std::memset(row_xy, 0, (size_t)w * sizeof(float));
+    std::memset(row_yy, 0, (size_t)w * sizeof(float));
 
     for (int y = y_beg; y < y_end; y++) {
         const uint8_t *rm = im + (size_t)(y - 1) * stride;
