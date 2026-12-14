@@ -104,6 +104,19 @@ void so3_exp(const double w[3], double R[9])
     for (int i = 0; i < 9; i++) R[i] = (i % 4 == 0 ? 1.0 : 0.0) + A * K[i] + B * K2[i];
 }
 
+// SO(3) log map: log(R) -> w[3]
+void so3_log(const double R[9], double w[3])
+{
+    const double tr = R[0] + R[4] + R[8];
+    const double c = std::max(-1.0, std::min(1.0, 0.5 * (tr - 1.0)));
+    const double th = std::acos(c);
+    double s = 0.5;
+    if (th > 1e-5) s = th / (2.0 * std::sin(th));
+    w[0] = s * (R[7] - R[5]);
+    w[1] = s * (R[2] - R[6]);
+    w[2] = s * (R[3] - R[1]);
+}
+
 // Right-multiply T_cr <- T_cr * exp(-xi^), where xi = [dt(3), dth(3)] in ref camera frame:
 // X_ref' = X_ref + dt + dth x X_ref => T_delta = (exp(dth^), dt), T_delta^{-1} = (exp(-dth^), -exp(-dth^) * dt)
 void compose_inv_delta(const double R[9], const double t[3], const double xi[6], double Rn[9], double tn[3])
@@ -274,6 +287,30 @@ SvoAlignResult svo_align_pose(const KltPyr &ref_pyr, const KltPyr &cur_pyr, cons
                             b_out[a] += (double)Jm[a] * wr;
                             for (int c = a; c < 6; c++) H_out[6 * a + c] += wja * (double)Jm[c];
                         }
+                    }
+                }
+            }
+            if (opt.use_prior && n_val >= opt.min_valid_pts) {
+                const double wt2 = (double)opt.prior_wt * (double)opt.prior_wt;
+                const double wr2 = (double)opt.prior_wr * (double)opt.prior_wr;
+                const double dt[3] = {t_[0] - opt.t_prior[0], t_[1] - opt.t_prior[1], t_[2] - opt.t_prior[2]};
+                // dR = R_prior^T * R_
+                double dR[9];
+                for (int r = 0; r < 3; r++)
+                    for (int c = 0; c < 3; c++)
+                        dR[3 * r + c] = opt.R_prior[r] * R_[c] + opt.R_prior[3 + r] * R_[3 + c] + opt.R_prior[6 + r] * R_[6 + c];
+                double er[3];
+                so3_log(dR, er);
+                sum_rho += 0.5 * wt2 * (dt[0] * dt[0] + dt[1] * dt[1] + dt[2] * dt[2])
+                         + 0.5 * wr2 * (er[0] * er[0] + er[1] * er[1] + er[2] * er[2]);
+                if (H_out && b_out) {
+                    // t_new = t_ - R_ * xi_t => H_tt += wt2 * I, b_t += wt2 * R_^T * dt
+                    // R_new = R_ * exp(-xi_r^) => H_rr += wr2 * I, b_r += wr2 * er
+                    for (int a = 0; a < 3; a++) {
+                        H_out[7 * a] += wt2;
+                        b_out[a] += wt2 * (R_[a] * dt[0] + R_[3 + a] * dt[1] + R_[6 + a] * dt[2]);
+                        H_out[7 * (3 + a)] += wr2;
+                        b_out[3 + a] += wr2 * er[a];
                     }
                 }
             }

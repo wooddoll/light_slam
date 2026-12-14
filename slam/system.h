@@ -531,6 +531,12 @@ private:
     int n_svo_tries_ = 0;
     int n_svo_feat_rec_ = 0;
     int n_svo_bridged_ = 0;
+    // Frozen sharp reference anchor while bridging through multi-frame blur (avoids blur-to-blur drift)
+    bool svo_anchor_valid_ = false;
+    kern::KltPyr svo_anchor_pyr_;
+    SE3 svo_anchor_T_;
+    std::vector<kern::SvoPoint> svo_anchor_pts_;
+    std::vector<MapPoint *> svo_anchor_mps_;
     bool try_svo_align(bool *bridged);
     // Async tracking / mapping split (sys.async=1; default 0 = single-threaded deterministic)
     std::thread bg_thread_;

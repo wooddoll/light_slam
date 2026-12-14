@@ -23,6 +23,12 @@ struct SvoAlignOptions {
     float min_mean = 5.0f;     // skip dark/saturated patches with mean < min_mean
     int min_valid_pts = 15;    // minimum valid patches required for a usable solution
     float eps = 1e-4f;         // step norm convergence threshold
+    // Optional weak pose prior around (R_prior, t_prior) to prevent depth/translation drift under heavy blur
+    bool use_prior = false;
+    double R_prior[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    double t_prior[3] = {0, 0, 0};
+    float prior_wt = 15.0f;    // weight on translation error (m) in photometric-residual units
+    float prior_wr = 15.0f;    // weight on rotation error (rad) in photometric-residual units
 };
 
 struct SvoAlignResult {
