@@ -56,6 +56,7 @@ struct ViInitResult {
     double rot_rms_deg = 0;      // gyro rotation residual after the bias (consecutive keyframes)
     double dv_rms = 0, dp_rms = 0;  // linear residuals of the final solution (m/s, m)
     double cond = 0;             // condition number of the final linear system
+    double scale_sig = 0;        // scale standard deviation of the final solve (residual variance x (M^T M)^-1; 0 if scale_known)
     std::vector<Vec3> v;         // world velocities of the keyframes (visual world axes, metric)
     Mat3 R_gw = Mat3::Identity();  // rotates the visual world into a gravity-aligned world (G -> +z)
 };

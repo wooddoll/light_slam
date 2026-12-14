@@ -6,8 +6,8 @@
 
 ## 1. 개요 및 범례
 
-- **총 선언 옵션 수:** **234개**
-  - `slam/system.cpp` (`SystemParams::declare`): **227개**
+- **총 선언 옵션 수:** **244개**
+  - `slam/system.cpp` (`SystemParams::declare`): **237개**
   - `apps/run_seq.cpp` (`declare_options`): **7개** (`run.mode`, `run.max_frames`, `run.load_images`, `run.cv_threads`, `gt.scale`, `gt.kf_every`, `imu.td`)
 - **M7 프리셋 상속 구조:** 상위 프리셋이 하위 마일스톤 프리셋을 `include` 체인으로 상속하며, 동일 키는 가장 마지막에 선언된 값이 최종 적용됩니다.
   - **`config/m7_euroc.cfg`** (드론/고동적 VIO + 100% 자체 커널):
@@ -74,7 +74,7 @@
 
 ---
 
-## 4. 서브시스템별 전체 옵션 레퍼런스 (234개 전수 수록)
+## 4. 서브시스템별 전체 옵션 레퍼런스 (244개 전수 수록)
 
 ### 4.1 실행·출력·진단·스레딩 (`run.*`, `gt.*`, `out.*`, `diag.*`, `sys.*` — 12 개)
 
@@ -265,7 +265,7 @@
 
 ---
 
-### 4.7 관성(IMU) 및 휠 오도메트리 (`imu.*`, `vi.*`, `wheel.*` — 44개)
+### 4.7 관성(IMU) 및 휠 오도메트리 (`imu.*`, `vi.*`, `wheel.*` — 54개)
 
 | 옵션 | 기본값 | M7 (EuRoC / Robot / Wheel) | 상태 | 목적 | 구현 위치 | 데이터셋별 A/B 결과 및 적용/비적용 이유 |
 |---|---|---|---|---|---|---|
@@ -303,6 +303,16 @@
 | `vi.gate_grav` | `10` | `10` / `10` / `10` | `기본(인프라)` | `vi.gate` 시 중력 오차가 이 값(deg) 초과 점검은 비신뢰(저여기 바이어스 교환 회피) | `slam/system.cpp`: `System::vi_step` | `vi.gate` 중력 일관성 필터 기본값 `10°`. |
 | `vi.init_guard` | `0` | `0` / `0` / `0` | `opt-in` | `vi.init` 시 유효 IMU 이동 스팬 ≥ `vi.init_s` 및 조건수(`vi.init_max_cond`) 요구 (`1`=on) | `slam/system.cpp`: `System::vi_step` | **M7 §8.6**: `init.multi`의 `MH_05` 퇴화 0.5 s 정렬 차단(`ate6` 0.813→0.265 m), `init.sfm=1`과 조합 시 EuRoC 최고 성능. `office1-4` 편향으로 고동적 VIO opt-in. |
 | `vi.init_max_cond` | `80` | `80` / `80` / `80` | `기본(인프라)` | `vi.init_guard`에서 `2*vi.init_s` 타임아웃 전 허용하는 최대 조건수 | `slam/system.cpp`: `System::vi_step` | `vi.init_guard` 하위 파라미터(M7 §8.6 검증 기본값 `80`). |
+| `vi.init_excite` | `0` | `0` / `0` / `0` | `기각` | 첫 VI 정렬을 지도 나이(`vi.init_s`) 대신 움직임(KF 구간 평균 가속도 표준편차, 시차)이 충분할 때 시도하고 `rot_rms > 1°` 결과를 거부 (`1`=on) | `slam/system.cpp`: `System::vi_step` | **M7 §8.14** (`run_seq_g77`): EuRoC 11 `rpe1` 3.74→3.51%로 소폭 개선이나 Robot 16 리셋 51→61·`cid_apartment1_3` 스케일 9.3배 발산, 섭동 100 붕괴 0→2(`V2_03`, 거부 232회 연속 반복으로 KF 창 27 s까지 증가) → 기각. |
+| `vi.init_min_acc` | `0.08` | `0.08` / `0.08` / `0.08` | `기각` | `vi.init_excite`: KF 구간 평균 가속도의 표준편차 하한 (m/s²) | `slam/system.cpp`: `System::vi_step` | 로봇 실측 0.08~0.13 m/s². `0.25`에서는 로봇이 한 번도 통과하지 못함(M7 §8.14 파일럿). |
+| `vi.init_min_par_deg` | `3.0` | `3.0` / `3.0` / `3.0` | `기각` | `vi.init_excite`: 창 첫 KF와 이후 KF가 공유한 점의 시선 시차 중앙값 하한 (deg) | `slam/system.cpp`: `System::vi_step` | `vi.init_excite` 하위 파라미터. |
+| `vi.init_agree` | `0` | `0` / `0` / `0` | `기각` | `vi.init_excite`: 최신 KF를 뺀 창과의 스케일 `\|log\|` 일치 허용치 (`0`=off) | `slam/system.cpp`: `System::vi_step` | **M7 §8.14** 파일럿(`0.05`): `MH_01` 0.060→0.134 m·리셋 +1, `V1_01` 0.035→0.085 m 악화. 스케일 자체 일관성은 판별력 없음. |
+| `vi.scale_prov` | `0` | `0` / `0` / `0` | `실험적` | 잠정 스케일: 초기 정렬의 스케일 상대 표준편차가 `vi.scale_prov_sig`보다 크면 잠정으로 두고, `vi.check_s`마다 초기화 이후 전체 KF로 누적 정렬해 연속 두 점검이 일치하면 재정렬, 확정 전에는 스케일 급변 리셋 안 함 (`1`=on) | `slam/system.cpp`: `System::vi_step`; `slam/vi_init.cpp`: `scale_sig` | **M7 §8.14** (`run_seq_g79` 파일럿 10): `cid_office_3` 잘못된 초기 스케일 2.23 감지·리셋 1→0, `home1-1` `rpe1` 11.8→9.0%. 단 `home1-3`은 주행 중 지도 스케일 드리프트(누적 스케일 1.00→1.74)를 전역 스케일 하나로 맞춰 `rpe5` 21.8→28.5%, `cid_apartment1_3` `rpe5` 7.5→13.1% 악화. 정속 로봇의 주 문제는 초기 스케일이 아니라 주행 중 드리프트 → 판정 세트 생략, 휠 결합 우선. |
+| `vi.scale_prov_sig` | `0.05` | `0.05` / `0.05` / `0.05` | `실험적` | `vi.scale_prov`: 초기 정렬 스케일 상대 표준편차(잔차 분산 × `(MᵀM)⁻¹`) 잠정 판정 문턱 | `slam/system.cpp`: `System::vi_step` | 초기 정렬에서는 판별력 있음(`MH_01` 2.6%, 로봇 9~38%). 누적 점검의 값은 실제 오차를 과소평가(0.5~2%)하여 확정 기준으로는 쓰지 않음. |
+| `vi.scale_prov_agree` | `0.03` | `0.03` / `0.03` / `0.03` | `실험적` | `vi.scale_prov`: 연속 누적 점검 스케일 `\|log\|` 일치 허용치 (재정렬·확정 조건) | `slam/system.cpp`: `System::vi_step` | `run_seq_g78`의 단일 점검 재정렬은 `V1_01` `rpe1` 1.07→3.36% 악화 → 연속 일치 조건으로 해소(1.06%). |
+| `vi.scale_prov_min_s` | `20` | `20` / `20` / `20` | `실험적` | `vi.scale_prov`: 확정에 필요한 누적 창 길이 (s) | `slam/system.cpp`: `System::vi_step` | `vi.scale_prov` 하위 파라미터. |
+| `vi.scale_prov_max_s` | `60` | `60` / `60` / `60` | `실험적` | `vi.scale_prov`: 이 시간이 지나면 수렴과 무관하게 확정 (s) | `slam/system.cpp`: `System::vi_step` | `vi.scale_prov` 하위 파라미터. |
+| `vi.scale_prov_kfs` | `40` | `40` / `40` / `40` | `실험적` | `vi.scale_prov`: 누적 정렬에 쓰는 KF 수 (균등 추출) | `slam/system.cpp`: `System::vi_step` | 누적 정렬 비용 상한. |
 | `vi.check_ba` | `1` | `1` / `1` / `1` | `기본(인프라)` | `vi.check_s` 점검 시 가속도계 바이어스(`b_a`) 공동 추정 여부 | `slam/system.cpp`: `System::vi_step` | 주기적 정렬 점검의 기본 `b_a` 추정 활성화(`1`). |
 | `wheel.enable` | `0` | `0` / `0` / **`1`** | `채택(휠)` | 지상 로봇 휠 오도메트리 약결합(속도/비홀로노믹/초기 스케일) 활성화 (`1`=on) | `slam/system.cpp`: `finish`, `local_mapping`, `track`, `vi_step` | **M5 §3.6**: 로봇 16개 `sim3 ate6` −6.0%, 루프 FA **0/275(0.0%)**, `cid_office_3 ate6` 0.237→0.163 m(−31%), `rev_t90` −74% 달성. |
 | `wheel.sigma_v` | `0.05` | `0.05` / `0.05` / **`0.15`** | `채택(휠)` | 휠 전진 속도 인자 표준편차 (m/s) | `slam/kernel/ba_kernel.cpp`: `cost`, `factor_dogleg`, `solve_streaming`, `ba_eval_wheel`; `slam/optimizer.cpp`; `slam/system.cpp` | **M5 §3.6**: `0.05` 강결합은 `home1-3 ate6` 0.350→0.742 m 악화로 기각; `0.15` 약결합이 `m7_robot_wheel.cfg` 채택. |

@@ -158,6 +158,16 @@ struct SystemParams {
     // vi_init effective moving span + conditioning guard (default off)
     bool vi_init_guard = false;
     double vi_init_max_cond = 80.0;
+    bool vi_init_excite = false;      // gate the first alignment on motion (accel variation, parallax) instead of map age
+    double vi_init_min_acc = 0.08;    // std of per-keyframe-interval mean acceleration (m/s^2)
+    double vi_init_min_par_deg = 3.0; // median ray parallax between the first keyframe and a later one (deg)
+    double vi_init_agree = 0.0;       // |log| scale agreement with the window minus its newest keyframe
+    bool vi_scale_prov = false;       // provisional scale: weakly observed init scale is refined on the cumulative window, no scale-jump reset until confirmed
+    double vi_scale_prov_sig = 0.05;  // relative scale sigma at the initialization above which the scale is provisional
+    double vi_scale_prov_agree = 0.03; // |log| agreement of consecutive cumulative checks (re-align / confirm)
+    double vi_scale_prov_min_s = 20.0; // cumulative window span needed to confirm (s)
+    double vi_scale_prov_max_s = 60.0; // confirmed after this long anyway (s)
+    int vi_scale_prov_kfs = 40;       // keyframes (evenly subsampled) of the cumulative alignment
     bool diag_points = false;  // points.csv: new points and final observations (GT depth check)
     bool diag_map_dump = false;  // map_dump.csv for the M4 revisit recall gate
     // M4: relocalize into a frozen previous map after a reset (reports/M4.md 3)
@@ -361,6 +371,10 @@ private:
     std::deque<ImuSample> vi_imu_;
     bool vi_done_ = false;
     double vi_next_check_ = 0;
+    double vi_ex_log_t_ = -1e18;  // vi.init_excite: last "waiting" event
+    bool vi_prov_ = false;        // vi.scale_prov: the map scale is provisional
+    double vi_prov_t0_ = 0, vi_prov_since_ = 0;  // first keyframe of the cumulative window; when it began
+    double vi_prov_acc_ = 1.0, vi_prov_prev_ = 0.0;  // scale applied since the init; previous check scale in init-frame units
     double vi_check_after_t_ = 0;  // vi check ignores keyframes before a relocalization discontinuity
     double vi_prev_check_ = 0;     // last trusted check scale of this map (0: none)
     double zupt_since_ = -1;  // start of the current small-flow run (-1: moving)

@@ -16,6 +16,8 @@
 - [x] **BA Powell Dogleg** (`ba.dogleg`, `reports/M7.md` 8.7절): `test_m7` `2.57 µm` 일치, `ba_ms` p50 −25~40% 단축이나 저시차 점 고정 `mu_gn=1e-6` 특이로 `ba_reject` 급증(`0→59/78`) → **기각(기본 `0` LM 유지)**. *(warm start / redescending polish는 후속 후보)*
 - [x] **추적·매핑 경로 비동기 분리 1차** (`sys.async`, `reports/M7.md` 8.7절): `thread_local` Arena + 스냅샷 KLT + 백그라운드 KF 스레드 구현. 비키프레임 `6.6–10.7 ms` wait-free 확인했으나 오프라인 무대기 재생에서 `wait_bg()` 경합·스냅샷 지연으로 정확도 악화 → **기본 `0` 동기 유지**(실기 20 Hz 페이싱 + 비블로킹 KF 큐는 실기 통합 시 보강)
 - [x] **`sys.async` hand-over 수정 및 지연 모의 판정** (`run_seq_g75`, `reports/M7.md` 8.13절): 백엔드 전경 상태 덮어쓰기 결함 수정(상대포즈 hand-over), `sys.async_sim_ms`/`sys.async_defer` 추가. `sim_ms=150` 판정 세트에서 Robot 16 `sim3` 0.073→0.185(defer 0.117), defer는 섭동 붕괴 2 → **기본 `0` 동기 유지**, 지연 대응은 백엔드 시간 단축 우선
+- [x] **VI 초기화 움직임 게이트 및 잠정 스케일** (`vi.init_excite`, `vi.scale_prov`, `run_seq_g77`~`g79`, `reports/M7.md` 8.14절): `vi.init_excite`는 로봇 리셋 51→61·섭동 붕괴 0→2 → **기각**. `vi.scale_prov`는 잘못된 초기 스케일은 고치나(`cid_office_3` 리셋 1→0) 주행 중 스케일 드리프트(`home1-3`)는 못 고침 → **실험적(기본 `0`)**. 휠 결합(`m7_robot_wheel`)은 Robot 16 `rpe1` 10.7→8.9%·평균 |log s| 0.097→0.056 → 지상 로봇은 휠(또는 깊이 센서) 기본
+- [ ] **휠-자이로 사전 적분 상대 제약 + 추적 예측** (M7 8.14절 후속): KF 간 휠 이동량을 BA 상대 제약으로, 프레임 예측을 휠-자이로로. 기준 `rkw_g77`
 
 ### 2. 로봇 · 정확도 확장
 - [x] **중력 정렬 BRIEF 패치** (`front.grav_brief`, `reports/M7.md` 8.8절): EuRoC 루프 −68%(`197→63`)·2 FA, 로봇 `cid_office_3` 리셋 0→1 → **기각(기본 `0` upright 유지)**

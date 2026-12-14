@@ -69,6 +69,7 @@ ViInitResult vi_init_align(const std::vector<ViInitKf> &kfs, const SE3 &T_bc, co
 
     // 2./3. velocities, gravity (3 free, then 2-DoF tangent), scale
     const int nv = 3 * n;
+    double s_sig = 0.0;  // scale standard deviation of the last solve (residual variance x (M^T M)^-1)
     auto solve = [&](bool refine, const Vec3 &gdir, Eigen::VectorXd *x, double *cond, double *dv_rms, double *dp_rms, bool gfix = false) {
         const bool wba = refine && o.estimate_ba;
         const int ng = gfix ? 0 : refine ? 2 : 3;
@@ -127,6 +128,14 @@ ViInitResult vi_init_align(const std::vector<ViInitKf> &kfs, const SE3 &T_bc, co
         double sv2 = 0, sp2 = 0;
         for (int k = 0; k + 1 < n; k++) sv2 += e.segment<3>(6 * k).squaredNorm(), sp2 += e.segment<3>(6 * k + 3).squaredNorm();
         *dv_rms = std::sqrt(sv2 / (n - 1)), *dp_rms = std::sqrt(sp2 / (n - 1));
+        s_sig = 0.0;
+        if (ns && M.rows() > N && sv[sv.size() - 1] > 0) {
+            const double s2 = e.squaredNorm() / double(M.rows() - N);
+            const auto &V = svd.matrixV();
+            double q = 0.0;
+            for (int k = 0; k < (int)sv.size(); k++) q += V(is, k) * V(is, k) / (sv[k] * sv[k]);
+            s_sig = std::sqrt(s2 * q);
+        }
         return x->allFinite();
     };
     Eigen::VectorXd x;
@@ -138,7 +147,7 @@ ViInitResult vi_init_align(const std::vector<ViInitKf> &kfs, const SE3 &T_bc, co
         res.G = gdir * o.g_norm;
         res.scale = o.scale_known ? o.scale0 : x[nv];
         if (o.estimate_ba) res.ba = x.segment<3>(nv + (o.scale_known ? 0 : 1));
-        res.cond = cond, res.dv_rms = dvr, res.dp_rms = dpr;
+        res.cond = cond, res.dv_rms = dvr, res.dp_rms = dpr, res.scale_sig = s_sig;
         res.v.resize(n);
         for (int k = 0; k < n; k++) res.v[k] = x.segment<3>(3 * k);
         res.R_gw = Eigen::Quaterniond::FromTwoVectors(gdir, Vec3::UnitZ()).toRotationMatrix();
@@ -157,7 +166,7 @@ ViInitResult vi_init_align(const std::vector<ViInitKf> &kfs, const SE3 &T_bc, co
     res.G = gdir * o.g_norm;
     res.scale = o.scale_known ? o.scale0 : x[nv + 2];
     if (o.estimate_ba) res.ba = x.segment<3>(nv + 2 + (o.scale_known ? 0 : 1));
-    res.cond = cond, res.dv_rms = dvr, res.dp_rms = dpr;
+    res.cond = cond, res.dv_rms = dvr, res.dp_rms = dpr, res.scale_sig = s_sig;
     res.v.resize(n);
     for (int k = 0; k < n; k++) res.v[k] = x.segment<3>(3 * k);
     res.R_gw = Eigen::Quaterniond::FromTwoVectors(gdir, Vec3::UnitZ()).toRotationMatrix();

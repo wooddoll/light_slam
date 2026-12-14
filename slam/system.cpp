@@ -139,6 +139,16 @@ void SystemParams::declare(Config *c)
     c->declare("vi.gate_grav", "10", "vi.gate: checks whose gravity is off by more than this (deg) are not trusted (low excitation, b_a trade)");
     c->declare("vi.init_guard", "0", "vi.init: require effective IMU-covered moving KF span >= vi.init_s and bounded cond before accepting initial alignment (1 = on)");
     c->declare("vi.init_max_cond", "80", "vi.init_guard: max condition number accepted before 2*vi.init_s timeout");
+    c->declare("vi.init_excite", "0", "vi.init: attempt the first alignment when the window has enough motion (vi.init_min_acc, vi.init_min_par_deg) instead of after vi.init_s of map age, and reject results with rot rms > 1 deg (1 = on)");
+    c->declare("vi.init_min_acc", "0.08", "vi.init_excite: std of the per-keyframe-interval mean IMU acceleration (m/s^2)");
+    c->declare("vi.init_min_par_deg", "3.0", "vi.init_excite: median ray parallax between the window's first keyframe and some later keyframe (deg)");
+    c->declare("vi.init_agree", "0", "vi.init_excite: |log scale ratio| allowed between the window and the window without its newest keyframe (0 = off)");
+    c->declare("vi.scale_prov", "0", "provisional scale: an initial alignment with relative scale sigma > vi.scale_prov_sig keeps the scale provisional; vi.check_s then aligns all keyframes since the initialization, re-aligns the map when two consecutive checks agree within vi.scale_prov_agree, and does not reset on scale jumps until confirmed (agreement over a window >= vi.scale_prov_min_s, or vi.scale_prov_max_s) (1 = on)");
+    c->declare("vi.scale_prov_sig", "0.05", "vi.scale_prov: relative scale sigma of the initial alignment (residual variance x (M^T M)^-1) above which the scale is provisional");
+    c->declare("vi.scale_prov_agree", "0.03", "vi.scale_prov: |log| ratio within which consecutive cumulative check scales agree");
+    c->declare("vi.scale_prov_min_s", "20", "vi.scale_prov: cumulative window span needed to confirm (s)");
+    c->declare("vi.scale_prov_max_s", "60", "vi.scale_prov: the scale is confirmed after this long anyway (s)");
+    c->declare("vi.scale_prov_kfs", "40", "vi.scale_prov: keyframes of the cumulative alignment (evenly subsampled)");
     c->declare("vi.check_ba", "1", "vi.check_s: estimate the accelerometer bias");
     c->declare("track.vi_pred", "0", "after vi.init: frame pose predicted by IMU preintegration from the last frame's IMU state; 1 = it replaces the motion model (KLT start), 2 = only for the track.vi_prior_* prior (motion model unchanged)");
     c->declare("track.vi_prior_r", "0", "track.vi_pred: the prediction as a pose-only prior, rotation sigma (deg; 0 = no prior)");
@@ -479,6 +489,17 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_gate_grav = c.num("vi.gate_grav");
     p.vi_init_guard = c.integer("vi.init_guard") != 0;
     p.vi_init_max_cond = c.num("vi.init_max_cond");
+    p.vi_init_excite = c.integer("vi.init_excite") != 0;
+    p.vi_init_min_acc = c.num("vi.init_min_acc");
+    p.vi_init_min_par_deg = c.num("vi.init_min_par_deg");
+    p.vi_init_agree = c.num("vi.init_agree");
+    p.vi_scale_prov = c.integer("vi.scale_prov") != 0;
+    p.vi_scale_prov_sig = c.num("vi.scale_prov_sig");
+    p.vi_scale_prov_agree = c.num("vi.scale_prov_agree");
+    p.vi_scale_prov_min_s = c.num("vi.scale_prov_min_s");
+    p.vi_scale_prov_max_s = c.num("vi.scale_prov_max_s");
+    p.vi_scale_prov_kfs = c.integer("vi.scale_prov_kfs");
+    if (p.vi_scale_prov && (p.vi_check_s <= 0 || p.vi_scale_prov_kfs < 3)) throw std::runtime_error("vi.scale_prov needs vi.check_s > 0 and vi.scale_prov_kfs >= 3");
     if (p.vi_gate && p.vi_check_s <= 0) throw std::runtime_error("vi.gate needs vi.check_s > 0");
     p.img_eq_ema = c.num("img.eq_ema");
     if (p.img_eq < 0 || p.img_eq > 2) throw std::runtime_error("img.eq: 0 | 1 | 2");
@@ -653,6 +674,7 @@ bool System::track(double t, const cv::Mat &img, const std::vector<ImuSample> &i
             const auto kfs = map_.keyframes();
             double from = have_init_ref_ ? std::min(init_ref_.t, t - 1.0) : t - 1.0;
             if (!kfs.empty()) from = vi_done_ ? std::max(kfs.front()->t, t - std::max(p_.vi_check_window, p_.vi_imu_keep_s) - 1.0) : kfs.front()->t;
+            if (!kfs.empty() && vi_done_ && vi_prov_) from = std::min(from, std::max(kfs.front()->t, vi_prov_t0_));
             while (vi_imu_.size() > 2 && vi_imu_[1].t < from - 0.1) vi_imu_.pop_front();
         }
     }
@@ -3206,6 +3228,7 @@ bool System::try_reloc_prev(bool from_uninit_map)
         prev_mih_.clear();
         vi_done_ = prev_vi_done_;
         prev_vi_done_ = false;
+        vi_prov_ = false;
         map_no_ = prev_map_no_;
         prev_map_no_ = -1;
         cur_.T_cw = tmp.T_cw;
@@ -3466,6 +3489,7 @@ bool System::try_reloc_submap()
             std::swap(map_, sm->map);
             active_submap_id_ = sm->id;
             vi_done_ = sm->vi_done;
+            vi_prov_ = false;
             map_no_ = sm->map_no;
             prev_ba_ = sm->ba;
             prev_bg_ = sm->bg;
@@ -3769,6 +3793,7 @@ void System::reset(const std::string &reason)
     lost_count_ = 0;
     n_suspect_ = 0;
     vi_done_ = false;
+    vi_prov_ = false;
     vi_check_after_t_ = 0;
     zupt_since_ = -1, zupt_still_ = false;
     fr_ok_ = pred_ok_ = false;
@@ -3817,17 +3842,79 @@ void System::vi_step()
     }
     const double t_now = bg_ctx_ ? bg_kf_t_ : cur_.t;
     const bool check = vi_done_;
-    if (!check && (t_now - all.front()->t < p_.vi_init_s || (int)all.size() < p_.vi_min_kfs)) return;
+    if (!check && (int)all.size() < p_.vi_min_kfs) return;
+    if (!check && !p_.vi_init_excite && t_now - all.front()->t < p_.vi_init_s) return;
     if (check && (p_.vi_check_s <= 0 || t_now < vi_next_check_)) return;
     std::vector<KeyFrame *> kfs;
-    const double check_from = check ? std::max(t_now - p_.vi_check_window, vi_check_after_t_) : 0.0;
+    const double check_from = !check ? 0.0
+                              : vi_prov_ ? std::max(vi_prov_t0_, vi_check_after_t_)
+                                         : std::max(t_now - p_.vi_check_window, vi_check_after_t_);
     for (KeyFrame *k : all)
         if ((!check || k->t >= check_from) && k->t >= imu_t0) kfs.push_back(k);
     if (p_.submap_max_count > 0)
         std::sort(kfs.begin(), kfs.end(), [](const KeyFrame *a, const KeyFrame *b) { return a->t < b->t; });
+    if (check && vi_prov_ && (int)kfs.size() > p_.vi_scale_prov_kfs) {
+        // cumulative window: evenly subsampled, first and last kept
+        std::vector<KeyFrame *> sub;
+        const int m = p_.vi_scale_prov_kfs;
+        for (int i = 0; i < m; i++) sub.push_back(kfs[(size_t)((double)i * (kfs.size() - 1) / (m - 1) + 0.5)]);
+        kfs.swap(sub);
+    }
     if ((int)kfs.size() < p_.vi_min_kfs) return;
     const double eff_span = kfs.back()->t - kfs.front()->t;
     if (!check && p_.vi_init_guard && eff_span < p_.vi_init_s) return;
+    double ex_acc = 0.0, ex_par = 0.0;
+    if (!check && p_.vi_init_excite) {
+        // IMU: spread of the mean acceleration over keyframe intervals (VINS-Mono style); a still
+        // or constant-velocity window has ~0 and leaves scale and gravity unobservable
+        std::vector<Vec3> am;
+        {
+            std::lock_guard<std::mutex> ilk(imu_mtx_);
+            size_t j = 0;
+            for (size_t i = 1; i < kfs.size(); i++) {
+                Vec3 s = Vec3::Zero();
+                int n = 0;
+                while (j < vi_imu_.size() && vi_imu_[j].t < kfs[i - 1]->t) j++;
+                for (size_t q = j; q < vi_imu_.size() && vi_imu_[q].t < kfs[i]->t; q++)
+                    s += Vec3(vi_imu_[q].acc[0], vi_imu_[q].acc[1], vi_imu_[q].acc[2]), n++;
+                if (n > 0) am.push_back(s / n);
+            }
+        }
+        if (am.size() >= 2) {
+            Vec3 mean = Vec3::Zero();
+            for (const Vec3 &a : am) mean += a;
+            mean /= (double)am.size();
+            double v = 0.0;
+            for (const Vec3 &a : am) v += (a - mean).squaredNorm();
+            ex_acc = std::sqrt(v / (double)(am.size() - 1));
+        }
+        // vision: median ray parallax of points shared by the first keyframe and a later one
+        KeyFrame *k0 = kfs.front();
+        const Vec3 c0 = k0->T_cw.center();
+        std::vector<double> ang;
+        for (size_t i = 1; i < kfs.size(); i++) {
+            const Vec3 ci = kfs[i]->T_cw.center();
+            ang.clear();
+            for (MapPoint *p : k0->mps) {
+                if (!p || p->bad || p->bearing_only || !p->obs.count(kfs[i])) continue;
+                const Vec3 r0 = (p->X - c0).normalized(), ri = (p->X - ci).normalized();
+                ang.push_back(std::acos(std::max(-1.0, std::min(1.0, r0.dot(ri)))));
+            }
+            if (ang.size() < 20) continue;
+            std::nth_element(ang.begin(), ang.begin() + ang.size() / 2, ang.end());
+            ex_par = std::max(ex_par, ang[ang.size() / 2] * 180.0 / M_PI);
+        }
+        if (ex_acc < p_.vi_init_min_acc || ex_par < p_.vi_init_min_par_deg) {
+            if (t_now - vi_ex_log_t_ >= 1.0) {
+                vi_ex_log_t_ = t_now;
+                out_->event("vi init waiting at %.6f: %zu keyframes over %.1f s, acc std %.3f m/s2, parallax %.2f deg\n",
+                            t_now, kfs.size(), eff_span, ex_acc, ex_par);
+            }
+            return;
+        }
+        out_->event("vi init excitation at %.6f: %zu keyframes over %.1f s, acc std %.3f m/s2, parallax %.2f deg\n",
+                    t_now, kfs.size(), eff_span, ex_acc, ex_par);
+    }
     std::vector<ViInitKf> in;
     for (KeyFrame *k : kfs) in.push_back({k->t, k->T_cw});
     ViInitOptions o;
@@ -3882,8 +3969,29 @@ void System::vi_step()
         vi_next_check_ = t_now + p_.vi_check_s;
         // gravity direction against the aligned world's +z
         const double dg = r.status == 0 ? std::acos(std::min(1.0, r.G.normalized().z())) * 180.0 / M_PI : -1.0;
-        out_->event("vi check at %.6f: status %d, %zu keyframes over %.1f s, scale %.4f, gravity %.2f deg, g ratio %.3f, ba %.3f %.3f %.3f\n",
-                    t_now, r.status, kfs.size(), kfs.back()->t - kfs.front()->t, r.scale, dg, r.g_ratio, r.ba.x(), r.ba.y(), r.ba.z());
+        out_->event("vi check at %.6f: status %d, %zu keyframes over %.1f s, scale %.4f, gravity %.2f deg, g ratio %.3f, ba %.3f %.3f %.3f, scale sig %.4f%s\n",
+                    t_now, r.status, kfs.size(), kfs.back()->t - kfs.front()->t, r.scale, dg, r.g_ratio, r.ba.x(), r.ba.y(), r.ba.z(),
+                    r.scale > 0 ? r.scale_sig / r.scale : -1.0, vi_prov_ ? ", provisional" : "");
+        if (vi_prov_) {
+            // vi.scale_prov: the cumulative alignment refines the scale; a jump is convergence, not a
+            // failure. One check alone is not trusted (its sigma is optimistic): consecutive checks
+            // must agree before the map is re-aligned or the scale confirmed
+            const bool good = r.status == 0 && dg < p_.vi_realign_grav;
+            const double abs_s = good ? vi_prov_acc_ * r.scale : 0.0;
+            const bool agree = good && vi_prov_prev_ > 0 && std::abs(std::log(abs_s / vi_prov_prev_)) < p_.vi_scale_prov_agree;
+            vi_prov_prev_ = abs_s;
+            if (agree && std::abs(std::log(r.scale)) > p_.vi_scale_prov_agree) {
+                vi_prov_acc_ *= r.scale;
+                vi_apply(r, kfs, "vi prov realign");
+            }
+            const bool span_ok = kfs.back()->t - kfs.front()->t >= p_.vi_scale_prov_min_s;
+            if ((agree && span_ok) || t_now - vi_prov_since_ > p_.vi_scale_prov_max_s) {
+                vi_prov_ = false;
+                out_->event("vi scale confirmed at %.6f: %s, scale %.4f of the initial\n", t_now, agree && span_ok ? "converged" : "timeout", vi_prov_acc_);
+            }
+            vi_last_check_ = 0, vi_prev_check_ = 0;
+            return;
+        }
         const double prev_raw = vi_last_check_;
         vi_last_check_ = r.status == 0 && dg < p_.vi_realign_grav ? r.scale : 0;
         if (p_.vi_gate) {
@@ -3922,10 +4030,28 @@ void System::vi_step()
         }
         return;
     }
-    out_->event("vi init try at %.6f: status %d, %zu keyframes over %.1f s, scale %.4f, g ratio %.3f, bg %.4f %.4f %.4f, rot rms %.3f deg, cond %.3g%s\n",
+    out_->event("vi init try at %.6f: status %d, %zu keyframes over %.1f s, scale %.4f, g ratio %.3f, bg %.4f %.4f %.4f, rot rms %.3f deg, cond %.3g, scale sig %.4f%s\n",
                 t_now, r.status, kfs.size(), kfs.back()->t - kfs.front()->t, r.scale, r.g_ratio, r.bg.x(), r.bg.y(), r.bg.z(), r.rot_rms_deg, r.cond,
+                r.scale > 0 ? r.scale_sig / r.scale : -1.0,
                 p_.vi_static ? (std::string(used_static ? ", static used " : ", static not used ") + std::to_string(vi_static_end_ - vi_static_ref_).substr(0, 4) + " s from " + std::to_string(vi_static_ref_ - all.front()->t).substr(0, 5)).c_str() : "");
     if (r.status != 0) return;
+    if (p_.vi_init_excite && !used_static && !o.scale_known && r.rot_rms_deg > 1.0) {
+        out_->event("vi init rejected at %.6f: acc std %.3f m/s2, parallax %.2f deg, cond %.3g, rot_rms %.3f deg\n",
+                    t_now, ex_acc, ex_par, r.cond, r.rot_rms_deg);
+        return;
+    }
+    // self-consistency: the window without its newest keyframe must give the same scale; a weakly
+    // excited window lets the scale move freely with one keyframe more or less
+    if (p_.vi_init_excite && p_.vi_init_agree > 0 && !o.scale_known) {
+        if (in.size() <= (size_t)p_.vi_min_kfs) return;  // the check needs vi.min_kfs keyframes without the newest
+        const std::vector<ViInitKf> in2(in.begin(), in.end() - 1);
+        const ViInitResult r2 = vi_init_align(in2, cam_.T_bc, imu, o);
+        if (r2.status != 0 || r2.scale <= 0 || std::abs(std::log(r2.scale / r.scale)) > p_.vi_init_agree) {
+            out_->event("vi init rejected at %.6f: scale %.4f vs %.4f without the newest keyframe (status %d)\n",
+                        t_now, r.scale, r2.scale, r2.status);
+            return;
+        }
+    }
     if (p_.vi_init_guard && !used_static && !o.scale_known && eff_span < 2.0 * p_.vi_init_s) {
         if ((p_.vi_init_max_cond > 0 && r.cond > p_.vi_init_max_cond) || r.rot_rms_deg > 1.0) {
             out_->event("vi init deferred at %.6f: span %.1f s, cond %.3g > %.3g or rot_rms %.3f deg\n",
@@ -3934,6 +4060,12 @@ void System::vi_step()
         }
     }
     vi_apply(r, kfs, "vi init");
+    if (p_.vi_scale_prov && !o.scale_known && r.scale_sig / r.scale > p_.vi_scale_prov_sig) {
+        vi_prov_ = true;
+        vi_prov_t0_ = kfs.front()->t, vi_prov_since_ = t_now;
+        vi_prov_acc_ = 1.0, vi_prov_prev_ = 0.0;
+        out_->event("vi scale provisional at %.6f: sig %.4f\n", t_now, r.scale_sig / r.scale);
+    }
 }
 
 // The frame's IMU samples end at or before its stamp. EuRoC samples at every image stamp; CID-SIMS
