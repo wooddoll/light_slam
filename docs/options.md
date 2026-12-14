@@ -7,7 +7,7 @@
 ## 1. 개요 및 범례
 
 - **총 선언 옵션 수:** **234개**
-  - `slam/system.cpp` (`SystemParams::declare`): **225개**
+  - `slam/system.cpp` (`SystemParams::declare`): **227개**
   - `apps/run_seq.cpp` (`declare_options`): **7개** (`run.mode`, `run.max_frames`, `run.load_images`, `run.cv_threads`, `gt.scale`, `gt.kf_every`, `imu.td`)
 - **M7 프리셋 상속 구조:** 상위 프리셋이 하위 마일스톤 프리셋을 `include` 체인으로 상속하며, 동일 키는 가장 마지막에 선언된 값이 최종 적용됩니다.
   - **`config/m7_euroc.cfg`** (드론/고동적 VIO + 100% 자체 커널):

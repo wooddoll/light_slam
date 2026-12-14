@@ -1,6 +1,6 @@
 # 인수인계 안내
 
-이 문서만 읽고 light_slam 개발을 이어받을 수 있도록, 목적·현재 상태·규칙·환경·코드 구조·실험 절차·남은 일을 한곳에 모았다. 세부 수치와 판단 근거는 각 절에 적은 문서에 있다. 2026-12-13 기준(M0~M7 완료 + 후속 최적화/확장 검증 완료)이다.
+이 문서만 읽고 light_slam 개발을 이어받을 수 있도록, 목적·현재 상태·규칙·환경·코드 구조·실험 절차·남은 일을 한곳에 모았다. 세부 수치와 판단 근거는 각 절에 적은 문서에 있다. 2026-12-14 기준(M0~M7 완료 + 후속 최적화/확장 검증 완료)이다.
 
 ## 1. 무엇을 만드는가
 
@@ -11,7 +11,7 @@
 - **마일스톤 보고서:** [`reports/M0.md`](../reports/M0.md) ~ [`reports/M7.md`](../reports/M7.md). 각 보고서는 목표, 구현, 정량 표, 실패 원인, 채택/기각 판정, 재현 명령 순서다(`dev_plan.md` 4절 규약).
 - **데이터셋 안내:** [`docs/datasets.md`](datasets.md). 데이터셋별 특징, 변환·보정한 것, 주의사항, 판정 방법.
 
-## 2. 현재 상태 (2026-12-13)
+## 2. 현재 상태 (2026-12-14)
 
 | 마일스톤 | 상태 | 요약 |
 |---|---|---|
@@ -22,9 +22,10 @@
 | M4 MIH 루프 클로저 | **완료 (2026-12-11)** | `slam/mih.{h,cpp}`, `slam/pnp4dof.{h,cpp}`, `slam/pose_graph.{h,cpp}`, `reloc.prev=1`, `loop.enable=1` + 하드웨어 `popcnt`·연령 게이트 MIH(`loop_ms` idle p50 `1.66–6.72 ms`) + twist-yaw 짐벌락 수정(`m4l3`/`m4l3.p`: 섭동 100 붕괴 0·리셋 147, EuRoC GT 오수락 **0/3,016**, `kf_traj` ATE6 gmean 0.0753 m / `rev_t90` gmean 0.0731 m, `odom` RPE 악화 0%) **채택 → `config/m4_*.cfg`**. `reports/M4.md` 2~5절 |
 | M5 장기 주행·다중 세션 | **완료 (2026-12-11)** | 이어 붙인 시퀀스(`MH_01_05`, `V1_01_03`, `V2_01_03` 붕괴 0), 지도 직렬화(`LSMAP001`, `map.save`/`load`)·재세션 재위치(GT 오수락 0/41), ZUPT 재설계(**채택 → `config/m5_robot.cfg`**), 휠 오도메트리 약결합(`m5_w_soft` 로봇 16 전체 루프 오수락 **0/275**, `sim3 ate6` −6.0%, `cid_office_3` `0.237→0.163 m`, **채택 → `config/m5_robot_wheel.cfg`**). `reports/M5.md` |
 | M6 추적 실패 복구 | **완료 (2026-12-12)** | `--blackout` 하네스, 상태 플래그·6-DoF 포즈 공분산(`out.state=1`, `state.csv`)·coast 출력(`track.coast_output=1`), Health Gate 보강(`health.*`, 누적 스케일 드리프트 차단), 원시 IMU `up_c` 2-pt 4-DoF PnP 재위치(`reloc.pnp4=1`), Atlas 서브맵 분할·병합(`submap.max_count=4`, `Map::merge_from`, `PoseGraph` `seq_break`). 암전 0.5 s/3.0 s·kidnapped 8 s/15 s M6 24회 붕괴 **0**, 클린 27개 루프 GT 오수락 **0/473**(**채택 → `config/m6_*.cfg`**). `reports/M6.md` |
-| M7 자체 커널·DSP & 후속 확장 | **완료 (2026-12-13)** | 핫패스 Ceres·OpenCV 호출 **0** 달성(`slam/kernel/`: `ba_kernel`, `klt_kernel`, `feat_kernel`, `pnp_kernel`, `slam/camera.cpp`). 풀스택 27개: EuRoC 11 붕괴 0 · `sim3 ate6 −12.0%`, 로봇 16 16/16 완주 · `sim3 ate6 −16.6%`, `pyr 8×`/`orb 1.8–1.9×`/`ba 2.2–2.6×` 단축, 전체 연산 `1,319 MOPS` (**채택 → `config/m7_*.cfg`**). M7-11 무손실 Streaming Schur(`ba_idm_kb` max **`202.3 KB` < 256 KB IDM**) + `ba.max_pts_grid`, §8.1–8.11 후속 최적화/확장 전수 A/B 완료(권장 opt-in: `kfcull.cell_m=0.5`, `loop.mih_bits=14`, `cam.kb4_lut=1`, `init.sfm+vi.init_guard`, `track.dyn_mask`, `map.two_tier`, `tri.bearing_only` — 상세는 [`docs/options.md`](options.md)). `reports/M7.md` |
+| M7 자체 커널·DSP & 후속 확장 | **완료 (2026-12-13)** | 핫패스 Ceres·OpenCV 호출 **0** 달성(`slam/kernel/`: `ba_kernel`, `klt_kernel`, `feat_kernel`, `pnp_kernel`, `slam/camera.cpp`). 풀스택 27개: EuRoC 11 붕괴 0 · `sim3 ate6 −12.0%`, 로봇 16 16/16 완주 · `sim3 ate6 −16.6%`, `pyr 8×`/`orb 1.8–1.9×`/`ba 2.2–2.6×` 단축, 전체 연산 `1,319 MOPS` (**채택 → `config/m7_*.cfg`**). M7-11 무손실 Streaming Schur(`ba_idm_kb` max **`202.3 KB` < 256 KB IDM**) + `ba.max_pts_grid`, §8.1–8.11 후속 최적화/확장 전수 A/B 완료(권장 opt-in: `kfcull.cell_m=0.5`, `loop.mih_bits=14`, `cam.kb4_lut=1`, `init.sfm+vi.init_guard`, `track.dyn_mask`, `map.two_tier`, `tri.bearing_only` — 상세는 [`docs/options.md`](options.md)), §8.12 데이터셋별 opt-in 조합 전체 A/B, §8.13 `sys.async` 백엔드 hand-over 수정·150 ms 지연 모의 판정(`실험적`, 기본 `0` 유지, `sys.async_defer` 기각). `reports/M7.md` |
 
-- **현재 공식 프리셋 (2026-12-13 기준):**
+- **최신 스냅샷:** `build_snap/run_seq_g76` (§8.13 판정은 `g75`). g76 이후 커밋(`Map::load` 검증, `Config` 엄격 파싱, `search_keyframe` 회전 히스토그램, GFTT 행 버퍼 초기화)은 리뷰 수정이며 판정 세트·대표 시퀀스에서 바이트 동일을 확인했다.
+- **현재 공식 프리셋 (2026-12-14 기준):**
   - `config/m7_euroc.cfg` (드론/고동적 VIO, 100% 자체 커널)
   - `config/m7_robot.cfg` (지상 로봇 VIO + 정지 시작 + ZUPT, 100% 자체 커널)
   - `config/m7_robot_wheel.cfg` (지상 로봇 VIO + 휠 오도메트리 약결합, 100% 자체 커널)
@@ -44,8 +45,8 @@
 - **새 기능은 옵션으로, 기본 off:** 옵션을 끈 상태에서 기존 실행과 출력이 바이트 단위로 같아야 한다(6.4절). 채택이 정해지면 설정 파일(`config/*.cfg`)에 넣고, 코드 기본값은 대개 그대로 둔다.
 - **커밋·푸시:**
   - 단계가 끝날 때마다 묻지 않고 커밋하고 푸시한다. 반쯤 된 작업은 푸시하지 않는다.
-  - `results/runs/`(원시 실행), `build*/`(바이너리, 스냅샷 포함)는 `.gitignore`로 제외된다. `results/tmp_sharp/`도 커밋하지 않는다.
-  - 커밋 작성자 설정은 저장소 소유자(`moonhyun.lee <moonhyun.lee@lge.com>`)를 따르고, 원격 설정(`origin`)은 바꾸지 않고 SSH 주소로 민다: `git push git@github.com:wooddoll/light_slam.git main`.
+  - `results/runs/`(원시 실행), `results/baselines/`, `build*/`(바이너리, 스냅샷 포함)는 `.gitignore`로 제외된다.
+  - 커밋 작성자 설정은 저장소 소유자(`moonhyun.lee <moonhyun.lee@lge.com>`)를 따르고, 원격 설정(`origin`)은 바꾸지 않는다. SSH 키가 있는 호스트는 `git push git@github.com:wooddoll/light_slam.git main`, 없으면 `git push origin main`(https)으로 민다.
 - **문서:** 문서만 보고 이어받을 수 있게 쓴다. 동기·가설, 바뀐 코드와 옵션, 실행 이름·바이너리·설정·재현 명령, 비교 기준과 지표 정의, 결론과 근거, 남은 일(TODO 연결), 실패·버그와 수정을 적는다.
 
 ## 4. 환경
@@ -60,7 +61,7 @@
 | 컨테이너 | `docker/run.sh "<명령>"`. 이미지 `vio-ros2:humble`(vio_test `docker/ros2`에서 빌드: Ubuntu 22.04, OpenCV 4.5, Eigen 3.4, Ceres 2.2, numpy/scipy) |
 
 - 빌드와 실행은 모두 컨테이너 안에서 한다. 평가 스크립트(`tools/*.py`)는 numpy만 있으면 호스트에서도 돈다.
-- 호스트는 WSL2이고 코어 수가 적다. 판정 세트는 `-j 4` 정도로 돌리며, EuRoC 11개 약 15~20분, 섭동 100회 약 1.5~2시간 걸린다. 병렬 실행 중에는 `timing.csv`의 시간이 덜 깨끗하다(비용 판정은 한가한 머신에서 따로 잰다, `results/M2/cost_idle.md`).
+- 호스트 사양은 머신마다 다르다(현재 개발 서버 32코어·62 GiB, 공용). 실행 전 `uptime`·`free -h`로 여유를 보고 `-j`를 정한다. 참고: 4코어 WSL2에서 `-j 4`로 EuRoC 11개 약 15~20분, 섭동 100회 약 1.5~2시간. 병렬 실행 중에는 `timing.csv`의 시간이 덜 깨끗하다(비용 판정은 한가한 머신에서 따로 잰다, `results/M2/cost_idle.md`).
 
 ## 5. 저장소 지도
 
@@ -68,30 +69,33 @@
 
 | 파일 | 역할 |
 |---|---|
-| `config.{h,cpp}` | `key = value` 설정. `declare(키, 기본값, 설명)`로 등록, `--config FILE`(`include FILE` 지원, 포함 파일 기준 상대 경로), `--set k=v`. 실행마다 전체 값이 `run.txt`에 기록된다 |
+| `config.{h,cpp}` | `key = value` 설정. `declare(키, 기본값, 설명)`로 등록, `--config FILE`(`include FILE` 지원, 포함 파일 기준 상대 경로), `--set k=v`. 실행마다 전체 값이 `run.txt`에 기록된다. `num`/`integer`/`flag`는 엄격 파싱(잘못된 값은 메시지와 `exit 2`), `integer()`는 `true/on/yes`·`false/off/no`도 1/0으로 받는다 |
 | `dataset.{h,cpp}` | ASL 레이아웃 로더(EuRoC, OpenLORIS, CID-SIMS 자동 구분). 왜곡 모델, `T_bc`, IMU, GT, `imu.td`, 섭동(시작 오프셋, 프레임 드롭) |
-| `camera.{h,cpp}` | 핀홀. 키포인트를 한 번 왜곡 제거한 뒤 정규화 좌표로 처리(radtan: `cv::undistortPoints`, KB4 어안(OpenLORIS): `cv::fisheye`). `project_distorted()`로 왜곡 영상 좌표 역투영 지원(`klt.pred_distort`) |
-| `orb_features.{h,cpp}` | ORB 추출, GFTT + upright BRIEF 추출(`front.detector=gftt`) |
-| `frame.h`, `map.{h,cpp}` | `Frame`, `KeyFrame`(자세 `T_cw`, IMU 상태 `v`, `ba`, `bg`, `has_imu`), `MapPoint`(점당 다중 descriptor), covisibility |
+| `camera.{h,cpp}` | 핀홀. 키포인트를 한 번 왜곡 제거한 뒤 정규화 좌표로 처리. `cam.kernel=own`(M7 프리셋): radtan·KB4 어안 모두 자체 Newton 역왜곡(선택 `cam.kb4_lut`), `opencv`: `cv::undistortPoints` / `cv::fisheye`. `project_distorted()`로 왜곡 영상 좌표 역투영 지원(`klt.pred_distort`) |
+| `orb_features.{h,cpp}` | ORB 추출, GFTT + upright BRIEF 추출(`front.detector=gftt`; `front.feat_kernel=own`이면 `kernel/feat_kernel`) |
+| `frame.h`, `map.{h,cpp}` | `Frame`, `KeyFrame`(자세 `T_cw`, IMU 상태 `v`, `ba`, `bg`, `has_imu`), `MapPoint`(점당 다중 descriptor), covisibility, `Map::save`/`load`(`LSMAP001`; `load(path, cam, n_levels, meta, err)`는 레코드 수와 octave 범위를 검증), `merge_from`(서브맵 병합) |
 | `matcher.{h,cpp}` | descriptor 매칭(BoW 없음): 직전 프레임 투영, 지역 지도 투영, KF 대 프레임, 초기화, 삼각측량 쌍, 점 융합 |
 | `geometry.h` | SE3, so3 exp/log, skew |
-| `ba_costs.h` | Ceres 비용: `PoseManifold`(T_cw, 오른쪽 섭동), 재투영(`ReprojXYZ`, `ReprojFixedPoint`, `ReprojInvDepth`), `ImuCost`(15차원 사전적분 잔차), `ZeroVelCost`(ZUPT), `PosePriorCost`(5b, 기각된 옵션에서만 쓰임) |
-| `optimizer.{h,cpp}` | `optimize_pose()`(pose-only, Huber, 2패스 outlier 재분류, 선택적 `PosePrior`), Local BA(발산 가드, `ImuBa`로 IMU 인자) |
+| `ba_costs.h` | Ceres 비용: `PoseManifold`(T_cw, 오른쪽 섭동), 재투영(`ReprojXYZ`, `ReprojFixedPoint`, `ReprojInvDepth`), `ImuCost`(15차원 사전적분 잔차), `ZeroVelCost`(ZUPT), `PosePriorCost`(약한 프레임 prior `track.vi_prior_*`; M7 자체 커널에서는 `KPosePrior`) |
+| `optimizer.{h,cpp}` | `optimize_pose()`(pose-only, Huber, 2패스 outlier 재분류, 선택적 `PosePrior`), Local BA(발산 가드, `ImuBa`로 IMU 인자). `ba.kernel`/`track.pose_kernel`로 Ceres 대신 `kernel/ba_kernel` 사용 |
 | `imu.{h,cpp}` | 사전적분(Forster 2017 형태, midpoint), bias 1차 야코비안, 15차원 잔차와 야코비안, `imu_noise_default()`(EuRoC datasheet 백색잡음 × 가속도 15, 자이로 7) |
 | `vi_init.{h,cpp}` | 시각-관성 정렬(VINS-Mono 구조): 자이로 bias → 속도·중력·스케일 선형 → |G| 고정 정밀화. 중력 기지(정지 시작, 5c) 경로 |
 | `system.{h,cpp}` | 전체 파이프라인(5.3절). 옵션(`SystemParams::declare`)이 여기 모여 있다 |
+| `mih.{h,cpp}`, `pnp4dof.{h,cpp}`, `pose_graph.{h,cpp}` | MIH 루프 후보 검색, 4-DoF PnP(재위치·루프 검증), 4-DoF 포즈 그래프(M4, M6) |
+| `kernel/` | M7 자체 커널: `ba_kernel`(BA·pose-only, Streaming Schur), `klt_kernel`(피라미드·KLT), `feat_kernel`(GFTT+BRIEF), `pnp_kernel`, `arena.h`(스레드별 Arena), `opcount.h`, `real.h`, `small.h`, `kernel_common.cpp` |
 | `output.{h,cpp}` | 실행 디렉터리 출력(6.2절) |
 
 ### 5.2 앱, 도구, 스크립트, 테스트
 
 | 경로 | 역할 |
 |---|---|
-| `apps/run_seq.cpp` | 시퀀스 1개를 결정적으로 1회 실행(단일 스레드). `run_seq --seq DIR --out DIR [--config F] [--set k=v ...] [--start-offset S] [--drop-seed K --drop-prob P] [--commit H]`. 인자 없이 실행하면 모든 옵션과 설명을 출력한다 |
+| `apps/run_seq.cpp` | 시퀀스 1개를 결정적으로 1회 실행(`sys.async=0`이면 단일 스레드). `run_seq --seq DIR --out DIR [--config F] [--set k=v ...] [--start-offset S] [--drop-seed K --drop-prob P] [--gap T,D] [--blackout T,D ...] [--commit H]`. 인자 없이 실행하면 모든 옵션과 설명을 출력한다 |
 | `apps/vi_init_eval.cpp` | 기존 실행의 KF 창으로 정렬을 오프라인 평가(`results/M3/vi_init.md`) |
 | `scripts/run_set.sh` | 설정 하나를 시퀀스 세트로 실행(6.1절) |
 | `scripts/lib.sh` | 시퀀스 목록(`EUROC_SEQS`, `OPENLORIS_SEQS`, `CID_SEQS`), 섭동 정의, 데이터 경로 |
 | `scripts/run_seg.sh` | 초기화 구간 단위 테스트(`config/seg_init.txt`, `tools/seg_summary.py`, M2 6.2절) |
 | `scripts/m0.sh`, `import_baselines.sh`, `run_orbslam3_mono.sh` | M0 하네스, vio_test 기준선 가져오기, ORB-SLAM3 단안 기준선 |
+| `scripts/run_m6_scenarios.sh` | M6 암전(`--blackout`)·kidnapped(`--gap`) 시나리오 |
 | `tools/eval.py` | 정확도·안정성·비용 지표(6.3절) |
 | `tools/perturb_summary.py` | 섭동 세트 요약표(리셋, 리셋 난 실행, 붕괴, ATE) |
 | `tools/summarize.py` | 기준 실행 대비 비교표 |
@@ -101,8 +105,10 @@
 | `tools/imu_check.py`, `tools/imu_noise_k.py`, `tools/td_check.py` | IMU 신뢰도(EuRoC GT), 필요 노이즈 팽창 계수(자세 GT만 있는 데이터), 카메라·GT-IMU 시간 오프셋 |
 | `tools/cidsims_to_asl.py` | CID-SIMS zip → ASL 변환 |
 | `tools/scale_track.py`, `depth_check.py`, `feat_overlap.py`, `desc_match.py`, `seq_stats.py`, `still_sharpness.py` | 진단·오프라인 분석(M1~M2) |
-| `tests/test_m0`, `test_m1`, `test_m3` | 단위 테스트(`ctest`). `test_m3`는 사전적분, 정렬, `ImuCost`·`PosePriorCost` 야코비안(수치 미분 대조), EuRoC 실데이터 일관성(`LS_DATA` 필요) |
-| `config/` | `m2_gftt.cfg`(M2 최종), `m3_euroc.cfg`, `m3_robot.cfg`, `m3p_euroc.cfg`, `m3p_robot.cfg`(현재 기본, M3 17절), `seg_init.txt` |
+| `tools/loop_check.py` | 루프 GT 오수락 집계(0.3 m / 5°) |
+| `tools/m6_summary.py`, `m7_profile.py`, `zupt_check.py`, `check_m0.py`, `orb_final_to_tum.py` | M6 시나리오 요약, M7 단계별 시간·연산 프로파일, ZUPT 진단, M0 자체 점검, ORB-SLAM3 결과 변환 |
+| `tests/test_m0`, `test_m1`, `test_m3` ~ `test_m7` | 단위 테스트 7개(`ctest`). `test_m3`는 사전적분, 정렬, `ImuCost`·`PosePriorCost` 야코비안(수치 미분 대조), EuRoC 실데이터 일관성(`LS_DATA` 필요). `test_m5`는 지도 저장·로드와 손상 파일 거부, `test_m7`은 자체 커널 |
+| `config/` | 공식 프리셋 `m7_euroc.cfg`, `m7_robot.cfg`, `m7_robot_wheel.cfg`(현재 기본). `m2_gftt.cfg`, `m3{,p}_{euroc,robot}.cfg`, `m4_{euroc,robot}.cfg`, `m5_robot{,_wheel}.cfg`, `m6_*.cfg`는 상속 체인·과거 기준선용. `seg_init.txt` |
 | `results/M<n>/` | 커밋되는 평가 표·CSV. `results/runs/`의 원시 실행은 커밋하지 않는다 |
 
 ### 5.3 `System` 처리 흐름 (`slam/system.cpp`)
@@ -127,7 +133,7 @@ docker/run.sh "cmake -S . -B build -G Ninja && cmake --build build && ctest --te
 ```
 
 ```bash
-docker/run.sh "scripts/run_set.sh NAME --seqs euroc -j 4 -- --config /light_slam/config/m3_euroc.cfg --set KEY=VALUE"
+docker/run.sh "scripts/run_set.sh NAME --seqs euroc -j 4 -- --config /light_slam/config/m7_euroc.cfg --set KEY=VALUE"
 ```
 
 - `--seqs`: `euroc`(11개), `openloris`(14개), `cid`(2개), 또는 `"SEQ SEQ ..."`.
@@ -146,14 +152,16 @@ docker/run.sh "scripts/run_set.sh NAME --seqs euroc -j 4 -- --config /light_slam
 | `events.log` | 초기화, 리셋("reset at"), 좌표계 변경("frame change at": vi init / vi realign), VI 정렬·check, 재정렬 등 |
 | `timing.csv` | 프레임별 시간·카운터(`total_ms`, `track_path`, `n_inliers`, `klt`, `vi_ms` 등) |
 | `stdout.txt` | 표준 출력·오류. 실행이 바로 끝났으면 여기부터 본다 |
+| `state.csv` | 프레임별 상태 플래그·포즈 공분산(`out.state=1`, M6~M7 프리셋) |
+| `map_dump.csv`, `points.csv` | 선택 진단 출력(`diag.*`) |
 
 ### 6.3 평가 (`tools/eval.py`)
 
 ```bash
-python3 tools/eval.py --root results/runs --names '^(m3e|NAME)$' --csv out.csv
+python3 tools/eval.py --root results/runs --names '(asj_sync|NAME)' --csv out.csv
 ```
 
-- 실행 이름은 `--root` 아래 상대 경로, 시퀀스는 마지막 디렉터리다.
+- 실행 이름은 `--root` 아래 상대 경로, 시퀀스는 마지막 디렉터리다. `--names`는 정규식 **fullmatch**다(`asj_.*`처럼 쓴다).
 - **리셋과 좌표계 변경에서 궤적을 자르고** 구간마다 따로 정렬한다. 5 s 미만 구간은 버린다. 좌표계 변경은 리셋으로 세지 않는다.
 - 지표 (자세한 정의는 `tools/eval.py` 머리말):
   - `n_reset`, `coverage`(평가된 구간이 GT 시간에서 차지하는 비율)
@@ -168,9 +176,11 @@ python3 tools/eval.py --root results/runs --names '^(m3e|NAME)$' --csv out.csv
 
 | 세트 | 명령 | 기준 실행 |
 |---|---|---|
-| 깨끗한 EuRoC 11 | `run_set.sh NAME --seqs euroc -j 4 -- --config .../m4_euroc.cfg ...` | `m4l3` (이전 `m4r1`, `m5g`) |
-| 로봇 16 | `--seqs openloris`와 `--seqs cid`를 `m4_robot.cfg`로 | `m4l3` (이전 `m4r1`, `m5g`) |
-| 섭동 100 | `LS_PERTURB_SEEDS='1 2 3 4' run_set.sh NAME --perturb --seqs "V1_02_medium V1_03_difficult V2_03_difficult MH_03_medium MH_05_difficult" -j 4 -- --config .../m4_euroc.cfg ...` | `m4l3.p` (리셋 147, 리셋 난 실행 70, 붕괴 0; 이전 `m4r1.p` 149/70/0, `m5g.p` 189/70/0) |
+| 깨끗한 EuRoC 11 | `run_set.sh NAME --seqs euroc -j N -- --config .../m7_euroc.cfg ...` | `asj_sync` (g75, M7 §8.13; 이전 `m7_full_euroc`, `m4l3`) |
+| 로봇 16 | `--seqs openloris`와 `--seqs cid`를 `m7_robot.cfg`로 | `asj_sync` (이전 `m7_full_robot`, `m4l3`) |
+| 섭동 100 | `LS_PERTURB_SEEDS='1 2 3 4' run_set.sh NAME --perturb --seqs "V1_02_medium V1_03_difficult V2_03_difficult MH_03_medium MH_05_difficult" -j N -- --config .../m7_euroc.cfg ...` | `asj_sync.p` (리셋 199, 리셋 난 실행 68, 붕괴 0; 이전 `m4l3.p` 147/70/0) |
+
+여러 세트를 한 번에 돌릴 때는 `run_set.sh`를 세트별로 잇달아 돌리지 않고, 모든 실행을 한 큐에 긴 시퀀스부터 넣어 `xargs -P N`으로 돌린다(예: M7 §8.13 `asj_*`). 긴 실행은 `docker/run.sh`가 `-i`로 표준입력을 연결하므로 `setsid nohup ... > LOG 2>&1 < /dev/null &`로 백그라운드 실행한다.
 
 섭동 요약:
 
@@ -193,7 +203,7 @@ python3 tools/perturb_summary.py --label NAME NAME.p.csv --metric NAME.p.m.csv
 3. **바이트 동일성:** 옵션 off로 V1_01을 돌려 기준 실행과 `cmp`한다.
 
 ```bash
-docker/run.sh "cd /light_slam && build/apps/run_seq --seq /data/euroc/V1_01_easy --out /tmp/id --config config/m3_euroc.cfg >/dev/null 2>&1; cmp /tmp/id/traj.txt results/runs/m3e/V1_01_easy/traj.txt && echo identical"
+docker/run.sh "cd /light_slam && build/apps/run_seq --seq /data/euroc/V1_01_easy --out /tmp/id --config config/m7_euroc.cfg >/dev/null 2>&1; cmp /tmp/id/traj.txt results/runs/asj_sync/V1_01_easy/traj.txt && echo identical"
 ```
 
 4. 바이너리를 스냅샷으로 고정한다: `cp build/apps/run_seq build_snap/run_seq_gNN`(다음 번호).

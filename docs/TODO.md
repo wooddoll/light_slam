@@ -108,7 +108,7 @@
 - [x] 비용 정밀 측정 (단독 실행): 프레임 평균 −22~36%, p50 절반, 프론트엔드는 거의 그대로 (M2 5.5절)
 - [x] 비용 목표 해소: M2 시점 GFTT 19~21 ms였으나 M7-7 자체 GFTT+BRIEF 커널로 `orb_ms` **3.0–4.9× 단축**(`reports/M7.md` 7.1절)
 - [x] 리셋 축소: M2 깨끗한 20회 → M3/M4/M6/M7 VI + `reloc.prev` + `coast_through`로 EuRoC 11 리셋 7~10회, 섭동 100회 붕괴 0 해소
-- [x] 후보 구성 반영: `config/m{3,4,5,6,7}_{euroc,robot,robot_wheel}.cfg`로 분리 반영 완료(기본값 `ceres`/`opencv` 바이트 동일성 유지)
+- [x] 후보 구성 반영: `config/m{3,4}_{euroc,robot}`, `m3p_{euroc,robot}`, `m5_robot{,_wheel}`, `m{6,7}_{euroc,robot,robot_wheel}.cfg`로 분리 반영 완료(기본값 `ceres`/`opencv` 바이트 동일성 유지)
 - [x] dev_plan 2.1절 공용점 KF 관측 좌표: KF 새 검출 좌표로 변경 (사용자 확인, 2026-12-07)
 - *(Local BA 관측 가중치 차등 → 상단 4절 백로그로 이동)*
 

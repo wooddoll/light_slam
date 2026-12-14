@@ -60,7 +60,7 @@ light_slam이 개발·판정에 쓰는 데이터셋의 특징, 바꾼 것, 주�
   - 시작 오프셋 0~4 s: 앞부분 이미지를 버리고, IMU는 1 s 전부터 남긴다.
   - 시드 고정 프레임 드롭: 5% 확률로 이미지를 뺀다(IMU는 남긴다).
   - 시드는 기본 1, 2이고 `LS_PERTURB_SEEDS="1 2 3 4"`로 100회가 된다.
-  - 공백 구간(`gap_t`, `gap_d`)은 M6 kidnap용이고 아직 쓰지 않는다.
+  - 공백 구간(`gap_t`, `gap_d`)은 M6 kidnapped 시나리오용이다(`run_seq --gap T,D`, `scripts/run_m6_scenarios.sh`).
   - 섭동 대상: MH_03, MH_05, V1_02, V1_03, V2_03.
 
 ### 2.4 주의사항
@@ -109,9 +109,9 @@ light_slam이 개발·판정에 쓰는 데이터셋의 특징, 바꾼 것, 주�
 
 - **GT 자세는 각속도 수준의 회전 검증에 못 쓴다.** 자이로와의 상관이 0.23~0.61이고 오프셋이 흩어진다. GT 위치 지연은 따로 확인해야 한다(M5).
 - **home, cafe의 GT는 10~40 Hz로 성기다.** 짧은 RPE(1 m 이하)는 GT 보간 오차가 섞인다.
-- **한 시퀀스 안의 재방문 짝은 0~2개뿐이다.** 재방문 평가는 M5 다중 세션에서 한다.
+- **한 시퀀스 안의 재방문 짝은 0~2개뿐이다.** 재방문 평가는 이어 붙인 시퀀스·다중 세션에서 했다(`reports/M5.md`).
 - **M2 구성 첫 결과:** office ATE는 3~57 mm다. home1-4는 sdrift90 48%(td 적용 후 15%)이고 cafe1-2는 32%로 붕괴 기준을 넘는다.
-- **휠 오도메트리(`odom0`)는 아직 쓰지 않는다.** dev_plan에서는 M5에 옵션으로 약결합할 예정이다. 저여기 구간의 스케일 기준 후보다.
+- **휠 오도메트리(`odom0`)는 옵션 `wheel.*`으로 약결합한다.** M5에서 채택되어 `config/m5_robot_wheel.cfg` → `config/m7_robot_wheel.cfg`에 들어 있다(`reports/M5.md`). 저여기 구간의 스케일 기준으로 쓴다.
 
 ## 4. CID-SIMS
 
@@ -143,7 +143,7 @@ light_slam이 개발·판정에 쓰는 데이터셋의 특징, 바꾼 것, 주�
 - **IMU 샘플이 영상 시각에 있지 않다.** 프레임의 마지막 IMU 샘플이 영상 시각보다 최대 한 주기(5 ms) 이르다. 최신 키프레임의 사전적분이 실패하지 않도록, VI 정렬·IMU BA·속도 전파는 마지막 샘플을 영상 시각까지 유지해서 쓴다(`System::vi_imu_to`). EuRoC는 영상 시각마다 샘플이 있어 결과가 같다.
 - **IMU 노이즈:** 원본 값(gyr_n 1.8e-4, acc_n 1.1e-3)은 EuRoC와 같은 자릿수다. 지금은 EuRoC 기준으로 키운 기본 노이즈를 그대로 쓴다.
 - **GT-IMU 오프셋:** `td_check`로 GT는 −5.9 ms(상관 0.72)다. 짧은 RPE에는 영향이 작다.
-- **휠 오도메트리:** `odom0/data.csv`는 원본 열(t x y z qx qy qz qw vx vy vz wx wy wz)을 그대로 두었다. 의미 확인과 사용은 M5에서 한다.
+- **휠 오도메트리:** `odom0/data.csv`는 원본 열(t x y z qx qy qz qw vx vy vz wx wy wz)을 그대로 두었다. 사용법은 `wheel.*` 옵션과 `reports/M5.md`를 본다.
 - **첫 결과 (2026-12-08, `c_m2`, `c_m3`):**
 
 | 시퀀스 | 구성 | 리셋 | 커버리지 | ATE m (Sim3) | ATE m (미터) | sdrift90 |
@@ -169,10 +169,10 @@ docker/run.sh scripts/run_set.sh NAME --seqs euroc -j 4 -- --config /light_slam/
 docker/run.sh "LS_PERTURB_SEEDS='1 2 3 4' scripts/run_set.sh NAME --perturb --seqs 'V1_02_medium V1_03_difficult V2_03_difficult MH_03_medium MH_05_difficult' -j 4 -- ..."
 ```
 
-- **M3 구성:** EuRoC는 `config/m3_euroc.cfg`, OpenLORIS·CID-SIMS는 `config/m3_robot.cfg`(제품 기본). 알고리즘 키는 같고 정지 시작 초기화 같은 플랫폼 키만 다르다(`results/M3/imu_k.md` 5절).
+- **설정:** 현재 공식 프리셋은 EuRoC `config/m7_euroc.cfg`, OpenLORIS·CID-SIMS `config/m7_robot.cfg`(휠 사용 시 `m7_robot_wheel.cfg`)다. M3 당시에는 `m3_euroc.cfg`/`m3_robot.cfg`였고, 알고리즘 키는 같고 정지 시작 초기화 같은 플랫폼 키만 다르다(`results/M3/imu_k.md` 5절).
 - **평가:** `tools/eval.py --root results/runs --names REGEX [--sim3]`.
   - `--sim3`는 스케일 없는 지표다. IMU 정렬 전 단안 실행에 쓴다.
   - IMU 정렬 후 미터 스케일 정확도는 `--sim3` 없이 잰다.
 - **구간 절단:** `events.log`에서 "reset at"(리셋으로 센다)과 "frame change at"(VI 정렬·재정렬; 리셋으로 세지 않는다)에서 궤적을 자르고, 5 s 미만 구간은 평가에서 뺀다.
 - **붕괴:** 구간별 10 m 창 스케일 드리프트의 p90(sdrift90)이 30%를 넘는 경우다.
-- **결정성:** 모든 실행은 단일 스레드이고 결정적이다. 옵션을 추가하면 기본값 출력이 바이트 단위로 같은지(`traj.txt`, `kf_traj.txt`) 확인한다.
+- **결정성:** 기본(`sys.async=0`) 실행은 단일 스레드이고 결정적이다(`sys.async=1`은 `sys.async_sim_ms > 0`일 때만 결정적). 옵션을 추가하면 기본값 출력이 바이트 단위로 같은지(`traj.txt`, `kf_traj.txt`) 확인한다.
