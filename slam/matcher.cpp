@@ -118,7 +118,7 @@ int Matcher::search_keyframe(Frame &cur, const KeyFrame &kf) const
 {
     int n = 0;
     RotHist hist;
-    std::vector<int> best_for(cur.f->size(), 256);
+    std::vector<int> best_for(cur.f->size(), 256), src_for(cur.f->size(), -1);
     for (size_t i = 0; i < kf.mps.size(); i++) {
         MapPoint *p = kf.mps[i];
         if (!p || p->bad) continue;
@@ -129,16 +129,20 @@ int Matcher::search_keyframe(Frame &cur, const KeyFrame &kf) const
             else if (d < second) second = d;
         }
         if (bi < 0 || best > p_.th_low || best > 0.7 * second || best >= best_for[bi]) continue;
-        if (cur.mps[bi]) n--;
+        if (src_for[bi] >= 0) n--;
         best_for[bi] = best;
+        src_for[bi] = (int)i;
         cur.mps[bi] = p;
         cur.outlier[bi] = false;
         n++;
-        if (p_.check_orientation) hist.add(kf.f->kps[i].angle, cur.f->kps[bi].angle, bi);
     }
-    if (p_.check_orientation)
-        for (int j : hist.rejects())
-            if (cur.mps[j]) cur.mps[j] = nullptr, n--;
+    // orientation votes only for the surviving match of each keypoint: a replaced match must not
+    // leave a stale entry that could reject its successor
+    if (p_.check_orientation) {
+        for (int j = 0; j < (int)src_for.size(); j++)
+            if (src_for[j] >= 0) hist.add(kf.f->kps[src_for[j]].angle, cur.f->kps[j].angle, j);
+        for (int j : hist.rejects()) cur.mps[j] = nullptr, n--;
+    }
     return n;
 }
 
