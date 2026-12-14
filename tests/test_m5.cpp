@@ -152,7 +152,7 @@ static void test_map_roundtrip_and_mih()
 
     Map loaded;
     MapMeta meta_in;
-    CHECK(loaded.load(path, cam, &meta_in, &err), "Map::load succeeds");
+    CHECK(loaded.load(path, cam, 8, &meta_in, &err), "Map::load succeeds");
 
     CHECK(loaded.n_keyframes() == 2, "loaded n_keyframes() == 2");
     const auto lkfs = loaded.keyframes();
@@ -232,7 +232,7 @@ static void test_load_errors()
     MapMeta meta;
     std::string err;
 
-    CHECK(!m.load("/tmp/test_m5_nonexistent_file_xyz.bin", cam, &meta, &err),
+    CHECK(!m.load("/tmp/test_m5_nonexistent_file_xyz.bin", cam, 8, &meta, &err),
           "Map::load returns false on nonexistent file");
 
     const std::string bad_path = "/tmp/test_m5_bad_magic.bin";
@@ -241,8 +241,51 @@ static void test_load_errors()
         const char bad_magic[12] = {'B', 'A', 'D', 'M', 'A', 'G', 'I', 'C', 1, 0, 0, 0};
         os.write(bad_magic, sizeof(bad_magic));
     }
-    CHECK(!m.load(bad_path, cam, &meta, &err), "Map::load returns false on corrupted magic");
+    CHECK(!m.load(bad_path, cam, 8, &meta, &err), "Map::load returns false on corrupted magic");
     std::remove(bad_path.c_str());
+
+    // huge keyframe count with no payload: must be rejected without allocating
+    const std::string huge_path = "/tmp/test_m5_huge_nk.bin";
+    {
+        std::ofstream os(huge_path, std::ios::binary);
+        const char magic[8] = {'L', 'S', 'M', 'A', 'P', '0', '0', '1'};
+        const int32_t ver = 1;
+        const uint8_t flags[2] = {0, 0};
+        const double bias[6] = {0, 0, 0, 0, 0, 0};
+        const uint32_t nk = 0xFFFFFFFFu;
+        os.write(magic, 8);
+        os.write(reinterpret_cast<const char *>(&ver), sizeof(ver));
+        os.write(reinterpret_cast<const char *>(flags), sizeof(flags));
+        os.write(reinterpret_cast<const char *>(bias), sizeof(bias));
+        os.write(reinterpret_cast<const char *>(&nk), sizeof(nk));
+    }
+    err.clear();
+    CHECK(!m.load(huge_path, cam, 8, &meta, &err), "Map::load returns false on oversized keyframe count");
+    CHECK(m.n_keyframes() == 0, "Map is empty after oversized keyframe count");
+    std::remove(huge_path.c_str());
+
+    // keypoint octave outside [0, n_levels)
+    const std::string oct_path = "/tmp/test_m5_octave.bin";
+    {
+        Map small;
+        KeyFrame *kf = small.new_keyframe();
+        kf->frame_id = 1;
+        kf->t = 0.0;
+        auto feat = std::make_shared<Features>();
+        feat->kps.assign(1, cv::KeyPoint(320.0f, 240.0f, 31.0f, 0.0f, 100.0f, 0));
+        feat->kpu.assign(1, Vec2(320.0, 240.0));
+        feat->desc = cv::Mat::zeros(1, 32, CV_8UC1);
+        kf->f = feat;
+        kf->mps.assign(1, nullptr);
+        build_features_grid(feat.get(), cam);
+        CHECK(small.save(oct_path, MapMeta{}, &err), "Map::save succeeds for octave test map");
+    }
+    CHECK(m.load(oct_path, cam, 8, &meta, &err), "Map::load accepts octave 0 with n_levels 8");
+    err.clear();
+    CHECK(!m.load(oct_path, cam, 0, &meta, &err), "Map::load returns false on octave out of range");
+    CHECK(!err.empty(), "Map::load sets err on octave out of range");
+    CHECK(m.n_keyframes() == 0, "Map is empty after octave out of range");
+    std::remove(oct_path.c_str());
 }
 
 static void test_wheel_vel_cost_jacobian()

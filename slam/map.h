@@ -124,7 +124,8 @@ public:
     void merge_from(Map &src, const SE3 &T_dst_src);
 
     bool save(const std::string &path, const MapMeta &meta, std::string *err) const;
-    bool load(const std::string &path, const PinholeCamera &cam, MapMeta *meta, std::string *err);
+    // n_levels: scale pyramid levels; stored octaves outside [0, n_levels) are rejected
+    bool load(const std::string &path, const PinholeCamera &cam, int n_levels, MapMeta *meta, std::string *err);
 
     MapParams params;
 

@@ -445,13 +445,26 @@ bool Map::save(const std::string &path, const MapMeta &meta, std::string *err) c
     return true;
 }
 
-bool Map::load(const std::string &path, const PinholeCamera &cam, MapMeta *meta, std::string *err)
+bool Map::load(const std::string &path, const PinholeCamera &cam, int n_levels, MapMeta *meta, std::string *err)
 {
-    std::ifstream is(path, std::ios::binary);
+    std::ifstream is(path, std::ios::binary | std::ios::ate);
     if (!is) {
         if (err) *err = "cannot open for read: " + path;
         return false;
     }
+    const uint64_t file_size = (uint64_t)is.tellg();
+    is.seekg(0);
+    // a stored count is only plausible if the remaining bytes can hold that many minimum-size records
+    auto fits = [&](uint64_t count, uint64_t min_bytes) {
+        const std::streamoff pos = is.tellg();
+        return pos >= 0 && count * min_bytes <= file_size - (uint64_t)pos;
+    };
+    auto fail = [&](const char *why) {
+        clear();
+        if (err) *err = std::string(why) + ": " + path;
+        return false;
+    };
+    constexpr uint64_t KF_BYTES = 200, KP_BYTES = 72, MP_BYTES = 104, DESC_BYTES = 68, OBS_BYTES = 12;
     char magic[8];
     if (!is.read(magic, 8) || std::memcmp(magic, "LSMAP001", 8) != 0) {
         if (err) *err = "invalid map magic: " + path;
@@ -478,10 +491,8 @@ bool Map::load(const std::string &path, const PinholeCamera &cam, MapMeta *meta,
 
     clear();
     uint32_t nk = 0;
-    if (!rd(is, &nk)) {
-        if (err) *err = "truncated keyframe count";
-        return false;
-    }
+    if (!rd(is, &nk)) return fail("truncated keyframe count");
+    if (!fits(nk, KF_BYTES)) return fail("keyframe count exceeds file size");
     std::unordered_map<long, KeyFrame *> kf_by_id;
     kf_by_id.reserve(nk);
     for (uint32_t i = 0; i < nk; i++) {
@@ -511,6 +522,7 @@ bool Map::load(const std::string &path, const PinholeCamera &cam, MapMeta *meta,
             if (err) *err = "truncated keyframe features";
             return false;
         }
+        if (!fits(nkp, KP_BYTES)) return fail("keypoint count exceeds file size");
         auto feat = std::make_shared<Features>();
         feat->single_level = sl != 0;
         feat->kps.resize(nkp);
@@ -523,9 +535,11 @@ bool Map::load(const std::string &path, const PinholeCamera &cam, MapMeta *meta,
             rd(is, &x), rd(is, &y), rd(is, &sz), rd(is, &ang), rd(is, &resp), rd(is, &oct);
             rd(is, &ux), rd(is, &uy);
             is.read(reinterpret_cast<char *>(feat->desc.ptr<uint8_t>((int)j)), 32);
+            if (oct < 0 || oct >= n_levels) return fail("keypoint octave out of range");
             feat->kps[j] = cv::KeyPoint(x, y, sz, ang, resp, oct);
             feat->kpu[j] = Vec2(ux, uy);
         }
+        if (!is) return fail("truncated keypoints");
         build_features_grid(feat.get(), cam);
         kf->f = feat;
         kf->mps.assign(nkp, nullptr);
@@ -539,6 +553,7 @@ bool Map::load(const std::string &path, const PinholeCamera &cam, MapMeta *meta,
         if (err) *err = "truncated point count";
         return false;
     }
+    if (!fits(np, MP_BYTES)) return fail("point count exceeds file size");
     for (uint32_t i = 0; i < np; i++) {
         int64_t id = 0, fkf = -1, rkf = -1;
         if (!rd(is, &id) || !rd(is, &fkf) || !rd(is, &rkf)) {
@@ -558,12 +573,15 @@ bool Map::load(const std::string &path, const PinholeCamera &cam, MapMeta *meta,
         uint32_t nd = 0, no = 0;
         rd(is, &mp->min_dist), rd(is, &mp->max_dist), rd(is, &nv), rd(is, &nf), rd(is, &nd);
         mp->n_visible = nv, mp->n_found = nf;
+        if (!is) return fail("truncated point");
+        if (!fits(nd, DESC_BYTES)) return fail("descriptor count exceeds file size");
         mp->descs.resize(nd);
         for (uint32_t j = 0; j < nd; j++) {
             is.read(reinterpret_cast<char *>(mp->descs[j].d), 32);
             is.read(reinterpret_cast<char *>(mp->descs[j].n.data()), 3 * sizeof(double));
             int32_t oct = 0;
             rd(is, &mp->descs[j].dist), rd(is, &oct);
+            if (oct < 0 || oct >= n_levels) return fail("descriptor octave out of range");
             mp->descs[j].octave = oct;
         }
         if (!rd(is, &no)) {
@@ -571,6 +589,7 @@ bool Map::load(const std::string &path, const PinholeCamera &cam, MapMeta *meta,
             if (err) *err = "truncated point obs";
             return false;
         }
+        if (!fits(no, OBS_BYTES)) return fail("observation count exceeds file size");
         MapPoint *mp_ptr = mp.get();
         mps_.push_back(std::move(mp));
         for (uint32_t j = 0; j < no; j++) {

@@ -553,7 +553,7 @@ System::System(const Camera &cam, const SystemParams &p, Output *out) : p_(p), m
         if (p_.submap_max_count > 0) {
             std::unique_ptr<Submap> sm(new Submap());
             sm->map.params = p.map;
-            if (sm->map.load(p_.map_load, cam_, &meta, &merr)) {
+            if (sm->map.load(p_.map_load, cam_, (int)pyr_.s.size(), &meta, &merr)) {
                 sm->id = active_submap_id_;
                 active_submap_id_ = next_submap_id_++;
                 sm->map_no = 0;
@@ -572,7 +572,7 @@ System::System(const Camera &cam, const SystemParams &p, Output *out) : p_(p), m
             } else if (out_) {
                 out_->event("map load failed (%s): %s\n", p_.map_load.c_str(), merr.c_str());
             }
-        } else if (prev_map_.load(p_.map_load, cam_, &meta, &merr)) {
+        } else if (prev_map_.load(p_.map_load, cam_, (int)pyr_.s.size(), &meta, &merr)) {
             prev_vi_done_ = meta.vi_done;
             prev_has_bias_ = meta.has_bias;
             prev_ba_ = meta.ba;
