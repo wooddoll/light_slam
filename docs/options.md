@@ -6,7 +6,7 @@
 
 ## 1. 개요 및 범례
 
-- **총 선언 옵션 수:** **232개**
+- **총 선언 옵션 수:** **234개**
   - `slam/system.cpp` (`SystemParams::declare`): **225개**
   - `apps/run_seq.cpp` (`declare_options`): **7개** (`run.mode`, `run.max_frames`, `run.load_images`, `run.cv_threads`, `gt.scale`, `gt.kf_every`, `imu.td`)
 - **M7 프리셋 상속 구조:** 상위 프리셋이 하위 마일스톤 프리셋을 `include` 체인으로 상속하며, 동일 키는 가장 마지막에 선언된 값이 최종 적용됩니다.
@@ -74,13 +74,15 @@
 
 ---
 
-## 4. 서브시스템별 전체 옵션 레퍼런스 (232개 전수 수록)
+## 4. 서브시스템별 전체 옵션 레퍼런스 (234개 전수 수록)
 
-### 4.1 실행·출력·진단·스레딩 (`run.*`, `gt.*`, `out.*`, `diag.*`, `sys.*` — 10개)
+### 4.1 실행·출력·진단·스레딩 (`run.*`, `gt.*`, `out.*`, `diag.*`, `sys.*` — 12 개)
 
 | 옵션 | 기본값 | M7 (EuRoC / Robot / Wheel) | 상태 | 목적 | 구현 위치 | 데이터셋별 A/B 결과 및 적용/비적용 이유 |
 |---|---|---|---|---|---|---|
-| `sys.async` | `0` | `0` / `0` / `0` | `실험적` | 비동기 KF 백엔드 스레드 활성화 (전경 KLT+pose-only wait-free 실행, `0`=동기 결정론적) | `slam/system.cpp`: `System::System`, `klt_seed`, `klt_track`, `run_kf_backend`, `track`, `vi_frame_predict`, `vi_frame_update`, `vi_step`, `wait_bg` | **M7 §8.7** (EuRoC 3+로봇 2): 비키프레임 6.6–10.7 ms wait-free 달성했으나 오프라인 무대기 재생 시 `wait_bg()` 블로킹으로 KLT 비율 반감(`V1_03` 825→398), `sdrift90` 51~54% 붕괴, `cid_office_3` FA 13건. 실기 20 Hz 페이싱 환경 재튜닝 전까지 보류. |
+| `sys.async` | `0` | `0` / `0` / `0` | `실험적` | 비동기 KF 백엔드 스레드 활성화 (전경 KLT+pose-only wait-free 실행, `0`=동기 결정론적) | `slam/system.cpp`: `System::System`, `klt_seed`, `klt_track`, `run_kf_backend`, `track`, `vi_frame_predict`, `vi_frame_update`, `vi_step`, `launch_bg`, `bg_handover`, `bg_sync`, `wait_bg` | **M7 §8.7** (EuRoC 3+로봇 2): 비키프레임 6.6–10.7 ms wait-free 달성했으나 오프라인 무대기 재생 시 `wait_bg()` 블로킹으로 KLT 비율 반감(`V1_03` 825→398), `sdrift90` 51~54% 붕괴, `cid_office_3` FA 13건. **2026-12-14 원인 수정 (hand-over):** 백엔드가 `cur_`/`last_`/`vel_`/`fr_*`를 직접 덮어쓰고(`cur_.T_cw = kf->T_cw`, `vi_apply`), BA 종료 순간부터 BA 이후 점을 BA 이전 포즈로 투영하던 결함. 이제 백엔드는 지도만 갱신하고, 전경이 다음 프레임(또는 KF 프레임 대기 직후)에 `T' = (T·T_kf0⁻¹, 병진×s)·T_kf_new`로 KLT 프레임 포즈를 넘겨받는다(world change는 hand-over 프레임에 `frame change at` 기록). 섭동 없는 5개(`V1_01/03`, `V2_03`, `cid_office_3`, `office1-4`, m7 cfg): 기존 구현 리셋 `3/10/9/8/0`·`sdrift90` 최대 49% → 수정 후 실스레드 `0/0/5/0/0`·`sdrift90` 0.9–10.4%(동기 `0/0/4/1/0`, 0.6–8.4%). `async=0` 바이트 동일. **판정 세트(M7 §8.13, `sim_ms=150`)**: EuRoC 11 `sim3` mean 0.089→0.095, Robot 16 0.073→0.185(`home1-3` 4.8×), 섭동 100 붕괴 0 → 실제 150 ms 지연에서 동기보다 나쁨, 기본 `0` 유지. |
+| `sys.async_sim_ms` | `0` | `0` / `0` / `0` | `실험적` | `sys.async` 결정적 단일 스레드 모의: 백엔드를 KF 시점에 바로 돌리고 결과는 `kf.t + 지연` 이후 프레임에서 hand-over (`0`=실제 스레드) | `slam/system.cpp`: `launch_bg`, `bg_running`, `wait_bg` | 2026-12-14: 재실행 바이트 동일(5/5). `1 ms`면 KF 수·정확도가 동기와 같음(KF `484/1172/1181/2386/74` vs 동기 `470/1177/1191/2417/74`). `150 ms`(지연 보류 없음)는 KF가 +20~70% 늘고 `V1_03` `sim3 0.118→0.243`. 오프라인 실스레드는 병렬 부하에서 대기 수백 ms라 지연 판정에는 이 모의를 쓴다. |
+| `sys.async_defer` | `0` | `0` / `0` / `0` | `실험적` | `sys.async`: 백엔드가 바쁠 때 KF가 필요한 프레임을 최대 N프레임까지 KLT 프레임으로 유지 (KLT inlier ≥ `klt.min`일 때만; `0`=대기) | `slam/system.cpp`: `track` | 2026-12-14 (`sim_ms=150`, `defer=5`): KF 수가 동기 수준으로 복귀(`454/618/657/1501/116`), `V1_01` `sim3 0.018`(동기 0.016), `V1_03` 0.116(0.118), `cid_office_3` 리셋 1→0, 단 `V2_03` 리셋 4→6·`ate6 0.188→0.296`, `office1-4` `ate6 0.045→0.053`. **판정 세트(M7 §8.13)**: EuRoC 11 `sim3` mean 0.089→**0.072**이지만 Robot 16 0.073→0.117(`home1-3` `sdrift90` 35%), 섭동 100 리셋 199→231·**붕괴 2**(`MH_03`) → 기각(`0` 권장). |
 | `diag.map_dump` | `0` | `0` / `0` / `0` | `기본(인프라)` | 매 리셋 및 종료 시 `map_dump.csv` 기록 (KF 포즈, 기술자, 맵 포인트 ID; M4 revisit recall 게이트용) | `slam/system.cpp`: `System::dump_map` | 진단 전용 덤프 플래그(`tools/revisit_recall.py` 검증용). 런타임 비활성 유지. |
 | `diag.points` | `0` | `0` / `0` / `0` | `기본(인프라)` | GT 깊이 검증용 `points.csv` 출력 (신규 점 및 최종 관측 기록) | `slam/system.cpp`: `System::create_points`, `dump_points` | 진단 전용 출력 플래그. 일반 주행/벤치마크에서는 비활성. |
 | `out.state` | `0` | **`1`** / **`1`** / **`1`** | `채택(M7)` | 프레임별 `state.csv` 기록 (추적 상태 플래그, `submap_id`, `coast_s`, 포즈, 6-DoF 표준편차) | `slam/system.cpp`: `System::track` | **M6 §2–3**: 추적 실패 방어 계층 상태 관측성 확보를 위해 `m6_*.cfg`에서 채택. |

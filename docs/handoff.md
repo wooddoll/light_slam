@@ -6,7 +6,7 @@
 
 - **목표:** 같은 공간을 오래 반복 주행하는 실내 로봇(목표 제품: 로봇청소기, 나중에 임베디드 벡터 DSP — 256b VPU×2, 800 MHz, 256 KB IDM)용 경량 하이브리드 단안 Visual-Inertial SLAM (향후 Sparse Stereo / ToF / LiDAR ICP 착탈식 확장).
 - **설계 문서:** [`docs/dev_plan.md`](dev_plan.md). 마일스톤 M0~M7, 아키텍처(KLT 전용·ORB 전용·공용 특징점, 점당 다중 descriptor, 매 프레임 경로와 KF 경로 분리, MIH 루프 클로저), 평가 원칙(1.3절)이 있다.
-- **전체 옵션 레퍼런스:** [`docs/options.md`](options.md). 선언된 전체 232개 옵션의 기본값, M7 3종 프리셋 적용값, 구현 위치, M1–M7 데이터셋별 A/B 결과 및 채택·opt-in·기각 근거, 상황별 권장 조합표(Quick Recipe)를 정리했다.
+- **전체 옵션 레퍼런스:** [`docs/options.md`](options.md). 선언된 전체 234개 옵션의 기본값, M7 3종 프리셋 적용값, 구현 위치, M1–M7 데이터셋별 A/B 결과 및 채택·opt-in·기각 근거, 상황별 권장 조합표(Quick Recipe)를 정리했다.
 - **할 일 목록:** [`docs/TODO.md`](TODO.md). 상단 "미구현 · 후속 과제"에 남은 항목을 모았고, 완료 항목에는 결과·근거 문서가 붙어 있다.
 - **마일스톤 보고서:** [`reports/M0.md`](../reports/M0.md) ~ [`reports/M7.md`](../reports/M7.md). 각 보고서는 목표, 구현, 정량 표, 실패 원인, 채택/기각 판정, 재현 명령 순서다(`dev_plan.md` 4절 규약).
 - **데이터셋 안내:** [`docs/datasets.md`](datasets.md). 데이터셋별 특징, 변환·보정한 것, 주의사항, 판정 방법.

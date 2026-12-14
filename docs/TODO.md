@@ -15,6 +15,7 @@
 - [x] **KB4 왜곡 LUT** (`cam.kb4_lut`, `reports/M7.md` 8.7절): 4 KB float32 `theta(td)` LUT + 1-step branchless Newton 보정 (`test_m7` `kb4_lut_err=1.66e-8 px`). `office1-4` 정확도 동일(`ate6 0.041 m`), `total_ms` p50 −4.4% / p90 −9.8% (**PASS**, 기본 `0` opt-in 유지)
 - [x] **BA Powell Dogleg** (`ba.dogleg`, `reports/M7.md` 8.7절): `test_m7` `2.57 µm` 일치, `ba_ms` p50 −25~40% 단축이나 저시차 점 고정 `mu_gn=1e-6` 특이로 `ba_reject` 급증(`0→59/78`) → **기각(기본 `0` LM 유지)**. *(warm start / redescending polish는 후속 후보)*
 - [x] **추적·매핑 경로 비동기 분리 1차** (`sys.async`, `reports/M7.md` 8.7절): `thread_local` Arena + 스냅샷 KLT + 백그라운드 KF 스레드 구현. 비키프레임 `6.6–10.7 ms` wait-free 확인했으나 오프라인 무대기 재생에서 `wait_bg()` 경합·스냅샷 지연으로 정확도 악화 → **기본 `0` 동기 유지**(실기 20 Hz 페이싱 + 비블로킹 KF 큐는 실기 통합 시 보강)
+- [x] **`sys.async` hand-over 수정 및 지연 모의 판정** (`run_seq_g75`, `reports/M7.md` 8.13절): 백엔드 전경 상태 덮어쓰기 결함 수정(상대포즈 hand-over), `sys.async_sim_ms`/`sys.async_defer` 추가. `sim_ms=150` 판정 세트에서 Robot 16 `sim3` 0.073→0.185(defer 0.117), defer는 섭동 붕괴 2 → **기본 `0` 동기 유지**, 지연 대응은 백엔드 시간 단축 우선
 
 ### 2. 로봇 · 정확도 확장
 - [x] **중력 정렬 BRIEF 패치** (`front.grav_brief`, `reports/M7.md` 8.8절): EuRoC 루프 −68%(`197→63`)·2 FA, 로봇 `cid_office_3` 리셋 0→1 → **기각(기본 `0` upright 유지)**
