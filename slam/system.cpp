@@ -57,6 +57,8 @@ void SystemParams::declare(Config *c)
     c->declare("cam.kb4_lut", "0", "KB4 fisheye 1D 1024-entry float32 undistortion LUT (4 KB, 1 = on)");
     c->declare("reloc.pnp_kernel", "opencv", "M7-8 6-DoF reloc PnP: opencv | own (Lambda Twist P3P + MSAC RANSAC)");
     c->declare("sys.async", "0", "async KF backend thread (KLT+pose-only runs wait-free on foreground; 0 = sync deterministic)");
+    c->declare("sys.async_sim_ms", "0", "sys.async: simulate the backend deterministically on one thread with this latency (ms; 0 = real thread)");
+    c->declare("sys.async_defer", "0", "sys.async: a due keyframe stays a KLT frame for up to this many frames while the backend is busy (0 = block)");
     c->declare("init.min_matches", "100", "initialization: minimum matches");
     c->declare("init.min_tri", "50", "initialization: minimum triangulated points");
     c->declare("init.gyro_gate_deg", "0", "initialization: reject the two-view solution if its rotation differs from the gyro by more than this (deg, 0 = off)");
@@ -294,6 +296,8 @@ SystemParams SystemParams::from(const Config &c)
     p.cam_kb4_lut = c.integer("cam.kb4_lut") != 0;
     p.pnp_kernel = c.str("reloc.pnp_kernel");
     p.sys_async = c.integer("sys.async") != 0;
+    p.sys_async_sim_ms = c.num("sys.async_sim_ms");
+    p.sys_async_defer = c.integer("sys.async_defer");
     if (p.cam_kernel != "opencv" && p.cam_kernel != "own") throw std::runtime_error("cam.kernel: opencv | own");
     if (p.pnp_kernel != "opencv" && p.pnp_kernel != "own") throw std::runtime_error("reloc.pnp_kernel: opencv | own");
     p.init_min_matches = c.integer("init.min_matches");
@@ -540,7 +544,7 @@ System::System(const Camera &cam, const SystemParams &p, Output *out) : p_(p), m
     cam_.init(cam, p_.cam_kernel, p_.cam_kb4_lut);
     pyr_.init(p.orb.scale, p.orb.levels);
     set_pose_kernel(p_.pose_kernel);
-    if (p_.sys_async) bg_thread_ = std::thread(&System::bg_worker_loop, this);
+    if (p_.sys_async && p_.sys_async_sim_ms <= 0) bg_thread_ = std::thread(&System::bg_worker_loop, this);
     map_.params = p.map;
     prev_map_.params = p.map;
     if (!p_.map_load.empty()) {
@@ -623,6 +627,7 @@ bool System::wheel_at(double t, double *vx, double *wz) const
 bool System::track(double t, const cv::Mat &img, const std::vector<ImuSample> &imu, const std::vector<OdomSample> &odom, SE3 *T_wb)
 {
     if (p_.wheel_enable && has_wheel_) {
+        std::lock_guard<std::mutex> ilk(imu_mtx_);  // sys.async: vi_step reads odom_buf_
         for (const auto &o : odom)
             if (odom_buf_.empty() || o.t > odom_buf_.back().t) odom_buf_.push_back(o);
         const double keep_from = t - std::max(20.0, p_.vi_imu_keep_s + 2.0);
@@ -643,7 +648,7 @@ bool System::track(double t, const cv::Mat &img, const std::vector<ImuSample> &i
         std::lock_guard<std::mutex> ilk(imu_mtx_);
         for (const auto &s : imu)
             if (vi_imu_.empty() || s.t > vi_imu_.back().t) vi_imu_.push_back(s);
-        if (!bg_busy_.load(std::memory_order_acquire)) {
+        if (!bg_pending_) {
             // from the oldest keyframe the next alignment may use (before a map: the init reference)
             const auto kfs = map_.keyframes();
             double from = have_init_ref_ ? std::min(init_ref_.t, t - 1.0) : t - 1.0;
@@ -743,6 +748,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         wait_bg();
         reset("session gap");
     }
+    if (bg_pending_ && !bg_running(t)) bg_handover(t);
     const cv::Mat img = normalize_brightness(img_in);
     cur_ = Frame();
     cur_.id = frame_id_++;
@@ -809,16 +815,23 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
             const double a = Eigen::AngleAxisd(dRb).angle() * 180.0 / M_PI / std::max(1e-3, cur_.t - last_.t);
             if (a > p_.klt_blur_dps) klt = 2;
         }
+        // sys.async_defer: a busy backend delays the keyframe while the KLT pose still holds
+        if (klt == 1 && p_.sys_async_defer > 0 && bg_running(cur_.t) && bg_defer_n_ < p_.sys_async_defer && n_inliers_ >= p_.klt_min) {
+            klt = 2;
+            bg_defer_n_++;
+            n_bg_defer_++;
+        }
         out_->value("klt", klt);
+    }
+    if (klt != 2) {
+        bg_defer_n_ = 0;
+        bg_sync();  // the keyframe frame works on the backend's map
     }
     // the KLT result, restored if the keyframe frame fails (klt.fallback)
     Frame klt_frame;
     int klt_inl = 0;
     if (klt == 1 && (p_.klt_fallback || p_.klt_keep_fallback || p_.klt_seed_local)) klt_frame = cur_, klt_inl = n_inliers_;
-    if (klt != 2) {
-        wait_bg();
-        extract();
-    }
+    if (klt != 2) extract();
 
     auto t1 = std::chrono::steady_clock::now();
     bool ok = false;
@@ -975,7 +988,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     // a pose far beyond the motion model under weak tracking starts the V1_02 collapse (M1 report
     // 5.6): such a frame makes no keyframe and does not become the motion-model reference
     bool suspect = false;
-    if (tracked && state_ == State::Ok && p_.jump_ratio > 0 && have_vel_ && have_last_ && ref_kf_) {
+    if (tracked && state_ == State::Ok && p_.jump_ratio > 0 && have_vel_ && have_last_ && ref_kf_ && !bg_pending_) {
         const Vec3 c_last = last_.T_cw.center();
         const double step = (cur_.T_cw.center() - c_last).norm();
         const double pred = (predict().center() - c_last).norm();
@@ -1003,7 +1016,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         for (size_t i = 0; i < cur_.mps.size(); i++)
             if (cur_.outlier[i]) cur_.mps[i] = nullptr;
         *T_wb = cur_.T_cw.inv() * cam_.T_bc.inv();
-        out_->value("n_kfs", (double)map_.n_keyframes());
+        out_->value("n_kfs", (double)(bg_pending_ ? bg_n_kfs0_ : map_.n_keyframes()));
         if (p_.out_state) {
             Vec3 sp = have_cov_ ? last_cov_wb_.diagonal().head<3>().cwiseSqrt() : Vec3(-1, -1, -1);
             Vec3 sr = have_cov_ ? last_cov_wb_.diagonal().tail<3>().cwiseSqrt() : Vec3(-1, -1, -1);
@@ -1013,12 +1026,12 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     }
     const bool was_reloc = lost_reloc_hit_;
     if (tracked) {
-        if (p_.health_max_dp > 0 && vi_done_ && vi_reset_.empty() && have_last_ && !coast_rec && !lost_reloc_hit_ && cur_.t - last_.t < 0.5) {
+        if (p_.health_max_dp > 0 && vi_done_fg() && (bg_pending_ ? fg_reset_.empty() : vi_reset_.empty()) && have_last_ && !coast_rec && !lost_reloc_hit_ && cur_.t - last_.t < 0.5) {
             const double dp = (cur_.T_cw.center() - last_.T_cw.center()).norm();
             if (dp > p_.health_max_dp) {
                 char why[96];
                 std::snprintf(why, sizeof why, "health pos jump %.2f m", dp);
-                vi_reset_ = why;
+                (bg_pending_ ? fg_reset_ : vi_reset_) = why;
             }
         }
         state_ = State::Ok;
@@ -1158,7 +1171,12 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
             write_state_row(state_ == State::NotInit ? TrackStatus::NotInit : TrackStatus::Lost, 0.0, nullptr, nullptr, nullptr);
         }
     }
-    if (!vi_reset_.empty() && !bg_busy_.load(std::memory_order_acquire)) {
+    if (!fg_reset_.empty()) {
+        bg_sync();
+        if (vi_reset_.empty()) vi_reset_.swap(fg_reset_);
+        fg_reset_.clear();
+    }
+    if (!bg_pending_ && !vi_reset_.empty()) {
         // the frame's pose comes from the map the gate rejected: not reported
         n_health_resets_++;
         reset(vi_reset_);
@@ -1168,7 +1186,9 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     } else if (tracked && p_.out_state) {
         Mat6 cov;
         Vec3 sp(-1, -1, -1), sr(-1, -1, -1);
-        if (compute_pose_cov(cur_, cam_, pyr_, vi_prior(), &cov)) {
+        if (bg_pending_) {  // the map points are the backend's: the last covariance stands
+            if (have_cov_) sp = last_cov_wb_.diagonal().head<3>().cwiseSqrt(), sr = last_cov_wb_.diagonal().tail<3>().cwiseSqrt();
+        } else if (compute_pose_cov(cur_, cam_, pyr_, vi_prior(), &cov)) {
             last_cov_wb_ = cov;
             have_cov_ = true;
             sp = cov.diagonal().head<3>().cwiseSqrt();
@@ -1176,7 +1196,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         }
         write_state_row(was_reloc ? TrackStatus::Reloc : TrackStatus::Ok, 0.0, T_wb, &sp, &sr);
     }
-    out_->value("n_kfs", (double)map_.n_keyframes());
+    out_->value("n_kfs", (double)(bg_pending_ ? bg_n_kfs0_ : map_.n_keyframes()));
     return ok;
 }
 
@@ -2026,11 +2046,11 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
     int flags = 0;
     if (p_.klt_predict && have_vel_) {
         // shift by the predicted motion of the map point (distorted pixels when klt.pred_distort is on)
-        const bool use_snap = p_.sys_async && bg_busy_.load(std::memory_order_acquire) && klt_snap_X_.size() == p1.size();
+        const bool use_snap = bg_pending_ && klt_snap_X_.size() == p1.size();
         const Mat3 Rrel = Tp.R * last_.T_cw.R.transpose();
         for (size_t i = 0; i < p1.size(); i++) {
             MapPoint *p = klt_mps_[i];
-            if (!p || (!use_snap && (p->bad || p->bearing_only))) {
+            if (!p || (use_snap ? klt_snap_bo_[i] != 0 : (p->bad || p->bearing_only))) {
                 // no depth: rotation only (point at infinity)
                 const Vec2 &u = klt_kpu_[i];
                 const Vec3 r0((u.x() - cam_.cx) / cam_.fx, (u.y() - cam_.cy) / cam_.fy, 1.0);
@@ -2117,8 +2137,9 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
     auto f = std::make_shared<Features>();
     std::vector<MapPoint *> mps;
     std::vector<Vec3> surv_X;
+    std::vector<uint8_t> surv_bo;
     std::vector<float> flow;
-    const bool use_snap = p_.sys_async && bg_busy_.load(std::memory_order_acquire) && klt_snap_X_.size() == p1.size();
+    const bool use_snap = bg_pending_ && klt_snap_X_.size() == p1.size();
     const float w = (float)cam_.width, h = (float)cam_.height;
     for (size_t i = 0; i < p1.size(); i++) {
         MapPoint *p = (klt_mps_[i] && (use_snap || !klt_mps_[i]->bad)) ? klt_mps_[i] : nullptr;
@@ -2129,7 +2150,7 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
         if (p_.klt_fb > 0 && dx * dx + dy * dy > p_.klt_fb * p_.klt_fb) continue;
         f->kps.emplace_back(q, 7.f, -1.f, 0.f, 0);
         mps.push_back(p);
-        if (use_snap) surv_X.push_back(p ? klt_snap_X_[i] : Vec3::Zero());
+        if (use_snap) surv_X.push_back(p ? klt_snap_X_[i] : Vec3::Zero()), surv_bo.push_back(p ? klt_snap_bo_[i] : 0);
         flow.push_back(std::hypot(q.x - klt_pts_[i].x, q.y - klt_pts_[i].y));
     }
     if (p_.vi_zupt) {
@@ -2185,6 +2206,7 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
             if (mps[i]) {
                 tmp_mps[i].X = surv_X[i];
                 tmp_mps[i].bad = false;
+                tmp_mps[i].bearing_only = surv_bo[i] != 0;
                 cur_.mps[i] = &tmp_mps[i];
                 n_mp++;
             } else {
@@ -2199,6 +2221,7 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
     if (use_snap) {
         for (size_t i = 0; i < mps.size(); i++) cur_.mps[i] = mps[i];
         klt_snap_X_.swap(surv_X);
+        klt_snap_bo_.swap(surv_bo);
     }
     n_inliers_ = inl;
     out_->value("klt_ms", ms_since(t0));
@@ -2229,10 +2252,11 @@ bool System::track_seeded(const std::vector<MapPoint *> &seeds)
 void System::klt_seed(bool fresh)
 {
     // tracks of cur_'s inlier map points (an ORB frame: all its matches; a KLT frame: the survivors)
-    const bool use_snap = !fresh && p_.sys_async && bg_busy_.load(std::memory_order_acquire) && klt_snap_X_.size() == cur_.mps.size();
+    const bool use_snap = !fresh && bg_pending_ && klt_snap_X_.size() == cur_.mps.size();
     std::vector<Vec3> prev_snap;
-    if (use_snap) prev_snap.swap(klt_snap_X_);
-    else klt_snap_X_.clear();
+    std::vector<uint8_t> prev_bo;
+    if (use_snap) prev_snap.swap(klt_snap_X_), prev_bo.swap(klt_snap_bo_);
+    else klt_snap_X_.clear(), klt_snap_bo_.clear();
     klt_pts_.clear(), klt_mps_.clear(), klt_kpu_.clear();
     int n_mp = 0;
     for (size_t i = 0; i < cur_.mps.size(); i++) {
@@ -2242,7 +2266,10 @@ void System::klt_seed(bool fresh)
         klt_pts_.push_back(cur_.f->kps[i].pt);
         klt_kpu_.push_back(cur_.f->kpu[i]);
         klt_mps_.push_back(good ? p : nullptr);
-        if (p_.sys_async) klt_snap_X_.push_back(good ? (use_snap ? prev_snap[i] : p->X) : Vec3::Zero());
+        if (p_.sys_async) {
+            klt_snap_X_.push_back(good ? (use_snap ? prev_snap[i] : p->X) : Vec3::Zero());
+            klt_snap_bo_.push_back(good ? (use_snap ? prev_bo[i] : (uint8_t)p->bearing_only) : 0);
+        }
         n_mp += good;
     }
     if (fresh && p_.klt_carry && !klt_carry_mps_.empty()) {
@@ -2258,6 +2285,7 @@ void System::klt_seed(bool fresh)
             klt_pts_.push_back(klt_carry_pts_[i]);
             klt_kpu_.push_back(klt_carry_kpu_[i]);
             klt_mps_.push_back(p);
+            if (p_.sys_async) klt_snap_X_.push_back(p->X), klt_snap_bo_.push_back((uint8_t)p->bearing_only);
             n++, n_mp++;
         }
         out_->value("n_carry", n);
@@ -2565,7 +2593,7 @@ void System::local_mapping(KeyFrame *kf)
         std::vector<ImuSample> ibuf;
         const bool use_imu = p_.vi_ba && vi_done_;
         if (use_imu) {
-            ibuf = vi_imu_to(cur_.t);
+            ibuf = vi_imu_to(kf->t);
             ib.imu = &ibuf;
             ib.chain = map_.keyframes();
             if (p_.submap_max_count > 0)
@@ -2606,7 +2634,7 @@ void System::local_mapping(KeyFrame *kf)
         out_->value("ba_scale", st.scale_ratio);
         if (st.rejected) {
             out_->value("ba_reject", 1);
-            out_->event("local BA rejected at %.6f (keyframe %ld): %s\n", cur_.t, kf->id, st.reject_reason.c_str());
+            out_->event("local BA rejected at %.6f (keyframe %ld): %s\n", kf->t, kf->id, st.reject_reason.c_str());
             ba_reject_streak_++;
             if (p_.health_max_ba_reject > 0 && ba_reject_streak_ >= p_.health_max_ba_reject && vi_reset_.empty()) {
                 char why[96];
@@ -2616,8 +2644,8 @@ void System::local_mapping(KeyFrame *kf)
         } else {
             ba_reject_streak_ = 0;
         }
-        // the tracked frame pose follows its keyframe
-        cur_.T_cw = kf->T_cw;
+        // the tracked frame pose follows its keyframe (async: at the hand-over)
+        if (!bg_ctx_) cur_.T_cw = kf->T_cw;
     }
     ta = std::chrono::steady_clock::now();
     cull_keyframes(kf);
@@ -3634,6 +3662,11 @@ void System::finish_reloc_prev(const std::vector<cv::Mat> &pyr, const cv::Mat &i
 
 void System::reset(const std::string &reason)
 {
+    wait_bg();
+    bg_pending_ = false;  // the result belongs to the map being dropped
+    bg_ho_kf_ = nullptr;
+    bg_defer_n_ = 0;
+    fg_reset_.clear();
     lost_mih_.clear();
     lost_reloc_streak_ = 0;
     lost_reloc_hit_ = false;
@@ -3782,7 +3815,7 @@ void System::vi_step()
         if (vi_imu_.empty()) return;
         imu_t0 = vi_imu_.front().t;
     }
-    const double t_now = (p_.sys_async && bg_busy_.load(std::memory_order_acquire)) ? bg_kf_t_ : cur_.t;
+    const double t_now = bg_ctx_ ? bg_kf_t_ : cur_.t;
     const bool check = vi_done_;
     if (!check && (t_now - all.front()->t < p_.vi_init_s || (int)all.size() < p_.vi_min_kfs)) return;
     if (check && (p_.vi_check_s <= 0 || t_now < vi_next_check_)) return;
@@ -3805,8 +3838,10 @@ void System::vi_step()
     if (!check && p_.vi_static && vi_static_end_ - vi_static_ref_ >= p_.vi_static_min_s && std::abs(all.front()->t - vi_static_ref_) < 1e-6) {
         Vec3 am = Vec3::Zero(), gm = Vec3::Zero();
         int m = 0;
+        std::unique_lock<std::mutex> ilk(imu_mtx_);
         for (const auto &q : vi_imu_)
             if (q.t >= vi_static_ref_ && q.t <= vi_static_end_) am += Vec3(q.acc[0], q.acc[1], q.acc[2]), gm += Vec3(q.gyr[0], q.gyr[1], q.gyr[2]), m++;
+        ilk.unlock();
         if (m > 20) {
             const Mat3 R_wb0 = (all.front()->T_cw.inv() * cam_.T_bc.inv()).R;  // reference keyframe = still pose
             o.g_known = o.bg_known = true;
@@ -3815,7 +3850,8 @@ void System::vi_step()
             used_static = true;
         }
     }
-    if (!check && p_.wheel_enable && p_.wheel_init && has_wheel_ && odom_buf_.size() >= 2) {
+    if (!check && p_.wheel_enable && p_.wheel_init && has_wheel_) {
+        std::lock_guard<std::mutex> olk(imu_mtx_);  // the foreground appends odom_buf_
         const double t0_w = kfs.front()->t, t1_w = kfs.back()->t;
         const Vec3 p_bc = T_bi_.R * cam_.T_bc.t + T_bi_.t;  // camera position in base_link
         double l_wheel = 0.0;
@@ -3937,9 +3973,8 @@ int System::opt_pose()
 void System::vi_frame_predict()
 {
     pred_ok_ = false;
-    if (p_.sys_async && bg_busy_.load(std::memory_order_acquire)) return;
     const bool need_pred = p_.track_vi_pred || p_.track_vi_coast_s > 0 || p_.track_vi_motion_map;
-    if (!need_pred || !vi_done_ || !fr_ok_) return;
+    if (!need_pred || !vi_done_fg() || !fr_ok_) return;
     const double dt = cur_.t - fr_t_;
     if (dt <= 0 || dt > p_.vi_ba_max_dt) return;
     const std::vector<ImuSample> imu = vi_imu_to(cur_.t);
@@ -3957,7 +3992,6 @@ void System::vi_frame_predict()
 void System::vi_frame_update(bool from_kf, const KeyFrame *kf)
 {
     if (!p_.track_vi_pred && p_.track_vi_coast_s <= 0 && !p_.track_vi_motion_map) return;
-    if (!from_kf && p_.sys_async && bg_busy_.load(std::memory_order_acquire)) return;
     if (from_kf) {
         if (!vi_done_ || !kf || kf->bad || !kf->has_imu) return;
         const SE3 T_wb = kf->T_cw.inv() * cam_.T_bc.inv();
@@ -3991,7 +4025,7 @@ void System::vi_propagate(KeyFrame *prev, KeyFrame *kf)
 // so the event cuts the trajectory for evaluation like a reset ("frame change at").
 void System::vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs, const char *what)
 {
-    fr_ok_ = false;  // track.vi_pred: the frame state is set again from the next VI keyframe
+    if (!bg_ctx_) fr_ok_ = false;  // track.vi_pred: the frame state is set again from the next VI keyframe
     const double s = r.scale;
     const Mat3 Rg = r.R_gw;
     auto pose = [&](SE3 &T) { T = SE3(T.R * Rg.transpose(), s * T.t); };
@@ -4015,15 +4049,29 @@ void System::vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs,
         kfs[i]->v = Rg * r.v[i];
         kfs[i]->bg = r.bg, kfs[i]->ba = r.ba;
     }
-    pose(cur_.T_cw);
-    pose(last_.T_cw);
-    vel_.t *= s;  // relative motion: rotation unchanged
-    gb_R_wb_ = Rg * gb_R_wb_;
+    if (bg_ctx_) {
+        // the foreground's frames follow at the hand-over
+        bg_frame_s_ *= s;
+        bg_frame_R_ = Rg * bg_frame_R_;
+        bg_frame_change_ = true;
+    } else {
+        pose(cur_.T_cw);
+        pose(last_.T_cw);
+        vel_.t *= s;  // relative motion: rotation unchanged
+        gb_R_wb_ = Rg * gb_R_wb_;
+    }
+    const double t_now = bg_ctx_ ? bg_kf_t_ : cur_.t;
     vi_done_ = true;
-    vi_next_check_ = cur_.t + p_.vi_check_s;
+    vi_next_check_ = t_now + p_.vi_check_s;
     if (std::string(what) == "vi init" && prev_map_.n_keyframes() > 0) discard_prev_map();
     if (p_.loop_enable) loop_init_from_map();
-    out_->event("frame change at %.6f: %s, scale %.4f, %zu keyframes\n", cur_.t, what, s, kfs.size());
+    if (bg_ctx_) {
+        // eval cuts at "frame change at": stamped by the hand-over, where the output changes frame
+        bg_frame_what_ = what;
+        out_->event("backend %s at %.6f: scale %.4f, %zu keyframes (pending hand-over)\n", what, t_now, s, kfs.size());
+    } else {
+        out_->event("frame change at %.6f: %s, scale %.4f, %zu keyframes\n", t_now, what, s, kfs.size());
+    }
 }
 
 PoseGraphParams System::pg_params() const
@@ -4364,6 +4412,7 @@ void System::run_kf_backend(KeyFrame *kf)
     if (p_.submap_max_count > 0 && p_.submap_merge && vi_done_ && vi_reset_.empty() && !kf->bad && !submaps_.empty())
         try_merge_submaps(kf);
     if (p_.loop_enable && vi_done_ && vi_reset_.empty() && !kf->bad) loop_step(kf);
+    if (bg_ctx_) return;  // the foreground takes the keyframe state at the hand-over
     if (p_.track_vi_bg && vi_done_ && !kf->bad && kf->has_imu && kf->bg.allFinite() && kf->bg.norm() < 0.5) gyro_bias_ = kf->bg;
     vi_frame_update(true, kf);
 }
@@ -4380,7 +4429,9 @@ void System::bg_worker_loop()
             kf = bg_kf_;
         }
         const auto tb0 = std::chrono::steady_clock::now();
+        bg_ctx_ = true;
         run_kf_backend(kf);
+        bg_ctx_ = false;
         const double ms = ms_since(tb0);
         {
             std::lock_guard<std::mutex> lk(bg_mtx_);
@@ -4395,6 +4446,25 @@ void System::bg_worker_loop()
 
 void System::launch_bg(KeyFrame *kf)
 {
+    bg_pending_ = true;
+    bg_ho_kf_ = kf;
+    bg_kf_T0_ = kf->T_cw;
+    bg_vi_done0_ = vi_done_;
+    bg_n_kfs0_ = map_.n_keyframes();
+    bg_frame_s_ = 1.0;
+    bg_frame_R_ = Mat3::Identity();
+    bg_frame_change_ = false;
+    bg_frame_what_.clear();
+    n_bg_launch_++;
+    if (p_.sys_async_sim_ms > 0) {
+        // deterministic simulation: the backend runs now; the foreground sees it after the latency
+        bg_kf_t_ = kf->t;
+        bg_ctx_ = true;
+        run_kf_backend(kf);
+        bg_ctx_ = false;
+        bg_sim_until_ = kf->t + 1e-3 * p_.sys_async_sim_ms;
+        return;
+    }
     {
         std::lock_guard<std::mutex> lk(bg_mtx_);
         bg_kf_ = kf;
@@ -4404,11 +4474,75 @@ void System::launch_bg(KeyFrame *kf)
     bg_cv_.notify_all();
 }
 
+bool System::bg_running(double t) const
+{
+    if (!bg_pending_) return false;
+    if (p_.sys_async_sim_ms > 0) return t < bg_sim_until_;
+    return bg_busy_.load(std::memory_order_acquire);
+}
+
 void System::wait_bg()
 {
-    if (!p_.sys_async) return;
+    if (!p_.sys_async || !bg_running(cur_.t)) return;
+    n_bg_wait_++;
+    if (p_.sys_async_sim_ms > 0) {
+        bg_wait_ms_ += 1e3 * (bg_sim_until_ - cur_.t);
+        bg_sim_until_ = cur_.t;
+        return;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
     std::unique_lock<std::mutex> lk(bg_mtx_);
     bg_cv_.wait(lk, [&]() { return !bg_busy_.load(std::memory_order_acquire); });
+    bg_wait_ms_ += ms_since(t0);
+}
+
+// sys.async: the foreground takes over a finished backend result (the backend is idle). The frames
+// tracked since the launch hold poses relative to the launched keyframe's pose at launch: they keep
+// that relative pose (scaled by a backend world change) on the keyframe's new pose.
+void System::bg_handover(double t)
+{
+    if (!bg_pending_) return;
+    bg_pending_ = false;
+    n_bg_handover_++;
+    KeyFrame *kf = bg_ho_kf_;
+    bg_ho_kf_ = nullptr;
+    const bool kf_ok = kf && !kf->bad;
+    const double s = bg_frame_s_;
+    const Mat3 Rg = bg_frame_R_;
+    const SE3 T0i = bg_kf_T0_.inv();
+    auto fix = [&](SE3 &T) {
+        if (kf_ok) {
+            const SE3 rel = T * T0i;
+            T = SE3(rel.R, s * rel.t) * kf->T_cw;
+        } else if (bg_frame_change_) {
+            T = SE3(T.R * Rg.transpose(), s * T.t);
+        }
+    };
+    fix(last_.T_cw);
+    fix(cur_.T_cw);
+    vel_.t *= s;
+    if (bg_frame_change_) {
+        fr_ok_ = false;
+        out_->event("frame change at %.6f: %s (async hand-over, keyframe %.6f), scale %.4f\n", t, bg_frame_what_.c_str(),
+                    kf ? kf->t : -1.0, s);
+    }
+    if (kf_ok) {
+        if (p_.track_vi_bg && vi_done_ && kf->has_imu && kf->bg.allFinite() && kf->bg.norm() < 0.5) gyro_bias_ = kf->bg;
+        vi_frame_update(true, kf);
+    }
+    // tracks of points the backend culled: sync seeding never counts them (the keyframe ratio test)
+    int n_cull = 0;
+    for (MapPoint *p : klt_mps_)
+        if (p && p->bad) n_cull++;
+    klt_seed_n_ = std::max(0, klt_seed_n_ - n_cull);
+}
+
+void System::bg_sync()
+{
+    if (!bg_pending_) return;
+    wait_bg();
+    bg_handover(cur_.t);
+    vi_frame_predict();  // this frame's IMU prediction, from the keyframe state just taken over
 }
 
 void System::stop_bg()
@@ -4469,6 +4603,9 @@ void System::finish()
                     n_loop_accepted_, n_loop_pnp_ok_, n_loop_tries_, n_loop_reject_rival_,
                     n_loop_reject_yaw_, n_loop_reject_spread_);
     if (p_.track_vi_coast_s > 0) out_->event("vi coast recovered %d lost frames\n", n_coast_rec_);
+    if (p_.sys_async)
+        out_->event("async: %d launched, %d handed over, %d waits (%.1f ms), %d deferred frames (sim %.1f ms)\n", n_bg_launch_,
+                    n_bg_handover_, n_bg_wait_, bg_wait_ms_, n_bg_defer_, p_.sys_async_sim_ms);
     if (p_.track_vi_prior_weak > 0) out_->event("vi prior used on %d weak pose solves\n", n_prior_used_);
     if (p_.wheel_enable && has_wheel_)
         out_->event("wheel: %d used, %d slip-rejected, final scale %.4f\n", n_wheel_used_, n_wheel_slip_, wheel_scale_);

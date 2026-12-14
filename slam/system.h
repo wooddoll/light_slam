@@ -222,6 +222,8 @@ struct SystemParams {
     bool cam_kb4_lut = false;           // 1D 1024-entry float32 KB4 undistort LUT (4 KB, default off)
     std::string pnp_kernel = "opencv";  // opencv | own
     bool sys_async = false;             // async KF backend thread (KLT+pose-only stays wait-free, default 0 = sync)
+    double sys_async_sim_ms = 0.0;      // sys.async: >0 = deterministic single-thread simulation of a backend latency (ms)
+    int sys_async_defer = 0;            // sys.async: KLT frames a due keyframe may wait for a busy backend (0 = block)
     // M5: ground-robot wheel odometry weak coupling (default off)
     bool wheel_enable = false;
     double wheel_sigma_v = 0.05;
@@ -518,6 +520,27 @@ private:
     KeyFrame *bg_kf_ = nullptr;
     double bg_kf_t_ = 0.0;
     double bg_last_ms_ = 0.0;
+    // hand-over: the foreground tracks against a snapshot until it applies the backend result
+    bool bg_ctx_ = false;          // run_kf_backend runs as the async backend (no foreground state writes)
+    bool bg_pending_ = false;      // a launched backend result not yet applied by the foreground
+    KeyFrame *bg_ho_kf_ = nullptr;  // launched keyframe
+    SE3 bg_kf_T0_;                 // its pose at launch
+    bool bg_vi_done0_ = false;     // vi_done_ at launch (the foreground's view while pending)
+    size_t bg_n_kfs0_ = 0;
+    double bg_frame_s_ = 1.0;      // backend world change X' = s R X (vi_apply), composed
+    Mat3 bg_frame_R_ = Mat3::Identity();
+    bool bg_frame_change_ = false;
+    std::string bg_frame_what_;
+    double bg_sim_until_ = 0.0;    // sys.async_sim_ms: simulated completion time
+    int bg_defer_n_ = 0;
+    std::string fg_reset_;         // foreground health reset raised while a result is pending
+    std::vector<uint8_t> klt_snap_bo_;  // bearing_only flags of klt_snap_X_
+    int n_bg_launch_ = 0, n_bg_handover_ = 0, n_bg_wait_ = 0, n_bg_defer_ = 0;
+    double bg_wait_ms_ = 0.0;
+    bool bg_running(double t) const;
+    bool vi_done_fg() const { return bg_pending_ ? bg_vi_done0_ : vi_done_; }
+    void bg_handover(double t);
+    void bg_sync();  // wait for the backend, then hand over
     void run_kf_backend(KeyFrame *kf);
     void bg_worker_loop();
     void launch_bg(KeyFrame *kf);
