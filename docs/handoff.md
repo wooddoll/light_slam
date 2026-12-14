@@ -165,8 +165,10 @@ python3 tools/eval.py --root results/runs --names '(asj_sync|NAME)' --csv out.cs
 - **리셋과 좌표계 변경에서 궤적을 자르고** 구간마다 따로 정렬한다. 5 s 미만 구간은 버린다. 좌표계 변경은 리셋으로 세지 않는다.
 - 지표 (자세한 정의는 `tools/eval.py` 머리말):
   - `n_reset`, `coverage`(평가된 구간이 GT 시간에서 차지하는 비율)
-  - `ate6`/`ate4`: SE3 / 4-DoF 정렬 후 ATE RMSE (m). IMU가 있으면 스케일을 맞추지 않은 미터 단위 값이다
+  - **판정 우선순위: RPE가 먼저, ATE는 그다음.** 약간의 전역 스케일 오차는 주행에 문제가 되지 않으므로 ATE에서 봐준다
   - `rpe<D>_t50/t90`: GT 경로 D m 상대 자세의 이동 오차 % (vio_test `eval_rpe.py`와 같은 정의). `rpe<D>_r`: 회전 °
+  - `ate6`/`ate4`: SE3 / 4-DoF 정렬 후 ATE RMSE (m). 정렬할 때 스케일을 `1 ± scale_tol` 안에서 함께 맞춘다(`--scale_tol`, 기본 0.03). 그 밖의 스케일 오차는 그대로 남는다
+  - `ate6_se3`: 스케일 없는 SE3 정렬 ATE. 2026-12-14 이전 보고서의 `ate6`가 이 값이다(`--scale_tol 0`이면 `ate6`도 같아진다). `scale`: 가장 긴 구간의 Sim3 스케일(추정→GT, 제한 없음)
   - `rev_t/r`: 재방문 오차
   - `--sim3`: 구간마다 Sim3 스케일을 먼저 맞춘다(스케일 무관 지표, M1 단안용). `sdrift50/90`: 10 m 창 스케일 드리프트 %
   - `frame_ms50/90/max`, `kf_ms50/90`, `n_kf`

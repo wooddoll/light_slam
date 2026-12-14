@@ -15,7 +15,12 @@ Metrics (all per run directory):
              is aligned on its own. Segments shorter than 5 s are skipped. A world frame change
              ("frame change at <t>", vi.init) also cuts, without counting as a reset
   coverage   share of the GT time span (over the delivered images) covered by evaluated segments
-  ate6/ate4  ATE RMSE (m) after SE3 / 4-DoF (yaw + translation) alignment per segment, pooled
+  Priority: RPE (local accuracy) first, ATE second.
+  ate6/ate4  ATE RMSE (m) after SE3 / 4-DoF (yaw + translation) alignment per segment, pooled; a
+             small global scale error is forgiven: each alignment also takes a scale clamped to
+             [1 - scale_tol, 1 + scale_tol] (--scale_tol, default 0.03; 0 = plain SE3 / 4-DoF)
+  ate6_se3   ATE RMSE (m) after plain SE3 alignment (no scale), as before --scale_tol
+  scale      (without --sim3) unclamped Sim3 scale (estimate -> GT) of the longest segment
   rpe<D>_t   translation error of the relative pose over D m of GT path, % of D (p50, p90)
   rpe<D>_r   rotation error of that relative pose, deg (p50, p90)
   rev_t/r    revisit error: pose j and an earlier pose i of the same segment at the same place
@@ -168,7 +173,9 @@ def sim3_scale(src, dst):
     return float(np.trace(np.diag(S) @ D) / len(A) / va) if va > 0 else 1.0
 
 
-def align(src, dst, yaw_only):
+def align(src, dst, yaw_only, scale_tol=0.0):
+    """(R, s, t, unclamped s): dst ~ s R src + t, s clamped to [1 - scale_tol, 1 + scale_tol].
+    The best R does not depend on s > 0 and the error is quadratic in s, so the clamp is exact."""
     ms, md = src.mean(0), dst.mean(0)
     A, B = src - ms, dst - md
     if yaw_only:
@@ -182,7 +189,10 @@ def align(src, dst, yaw_only):
         D = np.eye(3)
         D[2, 2] = np.sign(np.linalg.det(Vt.T @ U.T))
         Rm = Vt.T @ D @ U.T
-    return Rm, md - Rm @ ms
+    va = np.sum(A ** 2)
+    s_raw = float(np.sum(B * (A @ Rm.T)) / va) if va > 0 else 1.0
+    s = min(max(s_raw, 1.0 - scale_tol), 1.0 + scale_tol)
+    return Rm, s, md - s * Rm @ ms, s_raw
 
 
 def pct(v, p):
@@ -222,14 +232,14 @@ def timing(run_dir):
     return out
 
 
-def evaluate(run_dir, seq, dists, traj_name, sim3=False):
+def evaluate(run_dir, seq, dists, traj_name, sim3=False, scale_tol=0.03):
     gt = read_gt(seq)
     tp = os.path.join(run_dir, traj_name)
     if gt is None or not os.path.exists(tp):
         return None
     t, P, Q = read_tum(tp)
     cuts, frames = read_cuts(run_dir)
-    out = {"n_reset": len(cuts), "span_s": 0.0, "coverage": 0.0, "ate4": math.nan, "ate6": math.nan, "scale": math.nan}
+    out = {"n_reset": len(cuts), "span_s": 0.0, "coverage": 0.0, "ate4": math.nan, "ate6": math.nan, "ate6_se3": math.nan, "scale": math.nan}
     sdr = []
     best_len = 0.0
     out.update(timing(run_dir))
@@ -239,7 +249,7 @@ def evaluate(run_dir, seq, dists, traj_name, sim3=False):
         Pg, Rg, ok = associate(t, gt)
         # a pose stamped at a frame change is already in the new frame: (a, b] would put it in the old segment
         edges = [-math.inf] + sorted(cuts + [f - 1e-6 for f in frames]) + [math.inf]
-        sq4 = sq6 = 0.0
+        sq4 = sq6 = sq6r = 0.0
         n_al = 0
         span = 0.0
         for a, b in zip(edges[:-1], edges[1:]):
@@ -254,12 +264,16 @@ def evaluate(run_dir, seq, dists, traj_name, sim3=False):
                 c = P[idx].mean(0)
                 P[idx] = c + sc * (P[idx] - c)
             for yaw_only in (True, False):
-                Rm, tm = align(P[idx], Pg[idx], yaw_only)
-                e2 = np.sum((P[idx] @ Rm.T + tm - Pg[idx]) ** 2, 1).sum()
+                Rm, s, tm, s_raw = align(P[idx], Pg[idx], yaw_only, scale_tol)
+                e2 = np.sum((s * P[idx] @ Rm.T + tm - Pg[idx]) ** 2, 1).sum()
                 if yaw_only:
                     sq4 += e2
                 else:
                     sq6 += e2
+                    Rm, _, tm, _ = align(P[idx], Pg[idx], False)
+                    sq6r += np.sum((P[idx] @ Rm.T + tm - Pg[idx]) ** 2, 1).sum()
+                    if not sim3 and t[idx[-1]] - t[idx[0]] > best_len:
+                        best_len, out["scale"] = t[idx[-1]] - t[idx[0]], s_raw
             n_al += len(idx)
             seg = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(Pg[idx], axis=0), axis=1))])
             if sim3:  # scale drift over 10 m GT windows
@@ -313,7 +327,7 @@ def evaluate(run_dir, seq, dists, traj_name, sim3=False):
                     rpe[dd][0].append(100.0 * float(np.linalg.norm(pt)) / (seg[j] - seg[k]))
                     rpe[dd][1].append(rot_deg(Rgr.T @ Re))
         if n_al:
-            out.update(ate4=math.sqrt(sq4 / n_al), ate6=math.sqrt(sq6 / n_al))
+            out.update(ate4=math.sqrt(sq4 / n_al), ate6=math.sqrt(sq6 / n_al), ate6_se3=math.sqrt(sq6r / n_al))
         out["span_s"] = span
         if seq in CONCAT_SEQS:
             tot = 0.0
@@ -343,9 +357,9 @@ def evaluate(run_dir, seq, dists, traj_name, sim3=False):
 
 
 def keys_for(dists):
-    return (["name", "sequence", "n_reset", "coverage", "span_s", "ate6", "ate4"]
+    return (["name", "sequence", "n_reset", "coverage", "span_s"]
             + [f"rpe{d:g}_{k}" for d in dists for k in ("t50", "t90", "r50", "r90", "n")]
-            + ["rev_t50", "rev_t90", "rev_r50", "rev_r90", "rev_n",
+            + ["ate6", "ate4", "ate6_se3", "rev_t50", "rev_t90", "rev_r50", "rev_r90", "rev_n",
                "scale", "sdrift50", "sdrift90", "frame_ms50", "frame_ms90", "frame_msmax", "kf_ms50", "kf_ms90", "n_kf"])
 
 
@@ -357,6 +371,8 @@ def main():
     ap.add_argument("--dist", default="1,5,10")
     ap.add_argument("--csv")
     ap.add_argument("--sim3", action="store_true", help="scale-free metrics (monocular without IMU)")
+    ap.add_argument("--scale_tol", type=float, default=0.03,
+                    help="global scale error forgiven by ate6/ate4 (fraction; 0 = plain SE3 / 4-DoF)")
     a = ap.parse_args()
     dists = [float(x) for x in a.dist.split(",")]
     rows = []
@@ -367,7 +383,7 @@ def main():
         name, seq = os.path.dirname(rel), os.path.basename(rel)
         if not name or not re.fullmatch(a.names, name):
             continue
-        r = evaluate(dirpath, seq, dists, a.traj, a.sim3)
+        r = evaluate(dirpath, seq, dists, a.traj, a.sim3, a.scale_tol)
         if r:
             r.update(name=name, sequence=seq)
             rows.append(r)
@@ -380,10 +396,12 @@ def main():
             w.writeheader()
             for r in rows:
                 w.writerow({k: (round(r[k], 5) if isinstance(r[k], float) else r[k]) for k in keys})
-    print("run | seq | reset | cov | ate6 | ate4 | " + " | ".join(f"rpe{d:g} t50 % / r50 deg" for d in dists) + " | rev t50/t90 m | frame ms p50")
+    print("run | seq | reset | cov | " + " | ".join(f"rpe{d:g} t50 % / r50 deg" for d in dists)
+          + f" | ate6 (scale ±{100 * a.scale_tol:g}%) | ate4 | ate6_se3 | scale | rev t50/t90 m | frame ms p50")
     for r in rows:
-        print(f"{r['name']} | {r['sequence']} | {r['n_reset']} | {r['coverage']:.2f} | {r['ate6']:.3f} | {r['ate4']:.3f} | "
+        print(f"{r['name']} | {r['sequence']} | {r['n_reset']} | {r['coverage']:.2f} | "
               + " | ".join(f"{r[f'rpe{d:g}_t50']:.2f} / {r[f'rpe{d:g}_r50']:.2f}" for d in dists)
+              + f" | {r['ate6']:.3f} | {r['ate4']:.3f} | {r['ate6_se3']:.3f} | {r['scale']:.3f}"
               + f" | {r['rev_t50']:.3f}/{r['rev_t90']:.3f} n{r['rev_n']} | {r['frame_ms50']:.2f}"
               + (f" | s {r['scale']:.3f} drift {r['sdrift50']:.1f}/{r['sdrift90']:.1f}%" if a.sim3 else ""))
 
