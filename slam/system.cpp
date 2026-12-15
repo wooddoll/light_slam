@@ -2851,6 +2851,27 @@ void System::local_mapping(KeyFrame *kf)
             }
         }
         const BaStats st = local_ba(map_, kf, cam_, pyr_, p_.ba, use_imu ? &ib : nullptr);
+        static const bool wheel_dbg = std::getenv("LS_WHEEL_DEBUG") != nullptr;
+        if (wheel_dbg && use_imu && has_wheel_) {
+            // wheel-gyro vs BA displacement from the time predecessor (stderr; offline GT comparison)
+            KeyFrame *kp = nullptr;
+            for (KeyFrame *k : map_.keyframes())
+                if (!k->bad && k->t < kf->t && (!kp || k->t > kp->t)) kp = k;
+            std::vector<OdomSample> od;
+            {
+                std::lock_guard<std::mutex> olk(imu_mtx_);
+                od.assign(odom_buf_.begin(), odom_buf_.end());
+            }
+            Mat3 dRw;
+            Vec3 dpw;
+            double dist = 0, mdw = 0, sdw = 0;
+            if (kp && wheel_gyro_delta(ibuf, od, kp->t, kf->t, kp->bg, T_bi_, wheel_scale_, &dRw, &dpw, &dist, &mdw, &sdw)) {
+                const SE3 Ti = kp->T_cw.inv() * cam_.T_bc.inv(), Tj = kf->T_cw.inv() * cam_.T_bc.inv();
+                const Vec3 dpb = Ti.R.transpose() * (Tj.t - Ti.t);
+                std::fprintf(stderr, "wdbg %.6f %.6f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %d\n", kp->t, kf->t, dist, dpw.norm(), dpb.norm(),
+                             (dpb - dpw).norm(), mdw, sdw, wheel_scale_, st.rejected ? 1 : 0);
+            }
+        }
         if (use_imu && !st.rejected && p_.wheel_enable && p_.wheel_calib_scale && has_wheel_ && kf->has_wheel && kf->has_imu &&
             std::abs(kf->wheel_vx) > 0.1 && std::abs(kf->wheel_wz) < 0.2) {
             const double v_ba_x = (T_bi_.R * cam_.T_bc.R * kf->T_cw.R * kf->v).x() + kf->wheel_wz * T_bi_.t.y();

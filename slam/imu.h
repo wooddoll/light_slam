@@ -99,9 +99,11 @@ void imu_residual(const ImuPreint &pre, const ImuState &si, const ImuState &sj, 
 // both midpoint-sampled on the IMU sample boundaries. dR = R_{b0 b1}, dp = body-0 frame
 // displacement, dist = path length. False if the IMU or odometry does not cover [t0, t1] or an
 // odometry gap exceeds 0.3 s. Containers: random access, time ordered (vector or deque).
+// max_dw (optional): largest |wz_wheel - (R_bi w_gyro).z| over the sub-intervals (slip / lift check);
+// mean_dw (optional): |integral of (wz_wheel - (R_bi w_gyro).z)| / (t1 - t0).
 template <class ImuC, class OdomC>
 bool wheel_gyro_delta(const ImuC &imu, const OdomC &odom, double t0, double t1, const Vec3 &bg, const SE3 &T_bi, double wscale,
-                      Mat3 *dR, Vec3 *dp, double *dist)
+                      Mat3 *dR, Vec3 *dp, double *dist, double *max_dw = nullptr, double *mean_dw = nullptr)
 {
     if (!(t1 > t0) || imu.size() < 2 || odom.size() < 2) return false;
     if (imu.front().t > t0 || imu.back().t < t1 - 0.02) return false;
@@ -114,7 +116,7 @@ bool wheel_gyro_delta(const ImuC &imu, const OdomC &odom, double t0, double t1, 
         const double s = b.t > a.t ? (t - a.t) / (b.t - a.t) : 0.0;
         return Vec3(a.gyr[0] + s * (b.gyr[0] - a.gyr[0]), a.gyr[1] + s * (b.gyr[1] - a.gyr[1]), a.gyr[2] + s * (b.gyr[2] - a.gyr[2])) - bg;
     };
-    auto vel_at = [&](double t, Vec3 *v) -> bool {
+    auto vel_at = [&](double t, Vec3 *v, double *wz_out) -> bool {
         auto it = std::lower_bound(odom.begin(), odom.end(), t, [](const OdomSample &a, double x) { return a.t < x; });
         double vx, wz;
         if (it == odom.begin() || it == odom.end()) {
@@ -129,6 +131,7 @@ bool wheel_gyro_delta(const ImuC &imu, const OdomC &odom, double t0, double t1, 
         }
         const Vec3 v_base(wscale * vx - wz * T_bi.t.y(), wz * T_bi.t.x(), 0.0);
         *v = T_bi.R.transpose() * v_base;
+        *wz_out = wz;
         return true;
     };
     std::vector<double> ts{t0};
@@ -138,19 +141,24 @@ bool wheel_gyro_delta(const ImuC &imu, const OdomC &odom, double t0, double t1, 
     ts.push_back(t1);
     Mat3 R = Mat3::Identity();
     Vec3 p = Vec3::Zero();
-    double d = 0.0;
+    double d = 0.0, mdw = 0.0, sdw = 0.0;
     for (size_t i = 1; i < ts.size(); i++) {
         const double dt = ts[i] - ts[i - 1];
         if (dt <= 0) continue;
         const double tm = 0.5 * (ts[i] + ts[i - 1]);
         Vec3 v;
-        if (!vel_at(tm, &v)) return false;
+        double wz;
+        if (!vel_at(tm, &v, &wz)) return false;
         const Vec3 w = gyr_at(tm);
+        mdw = std::max(mdw, std::abs(wz - (T_bi.R * w).z()));
+        sdw += (wz - (T_bi.R * w).z()) * dt;
         p += R * so3_exp(w * (0.5 * dt)) * v * dt;
         d += v.norm() * dt;
         R = R * so3_exp(w * dt);
     }
     *dR = R, *dp = p, *dist = d;
+    if (max_dw) *max_dw = mdw;
+    if (mean_dw) *mean_dw = std::abs(sdw) / (t1 - t0);
     return true;
 }
 
