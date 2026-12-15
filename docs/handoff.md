@@ -111,7 +111,23 @@
 | `config/` | 공식 프리셋 `m7_euroc.cfg`, `m7_robot.cfg`, `m7_robot_wheel.cfg`(현재 기본). `m2_gftt.cfg`, `m3{,p}_{euroc,robot}.cfg`, `m4_{euroc,robot}.cfg`, `m5_robot{,_wheel}.cfg`, `m6_*.cfg`는 상속 체인·과거 기준선용. `seg_init.txt` |
 | `results/M<n>/` | 커밋되는 평가 표·CSV. `results/runs/`의 원시 실행은 커밋하지 않는다 |
 
-### 5.3 `System` 처리 흐름 (`slam/system.cpp`)
+### 5.3 `System` 처리 흐름 (`slam/system*.cpp`)
+
+`System` 구현은 기능별 파일로 나뉘어 있다(멤버·헤더는 `slam/system.h` 하나). 기능을 빌드에서 빼거나 고칠 때 해당 파일만 보면 된다.
+
+| 파일 | 내용 |
+|---|---|
+| `system.cpp` | 생성자, `track()` 프레임 진입점, `reset`, `finish`, 밝기 정규화, 자이로 헬퍼 |
+| `system_params.cpp` | 옵션 선언(`SystemParams::declare`)과 파싱(`from`)·검증 |
+| `system_init.cpp` | 단안 지도 초기화(`initialize_sfm`, `initialize`) |
+| `system_track.cpp` | 매 프레임 경로: `predict`, `klt_track`, `track_local_map`, KF 판단, 동적 마스크 |
+| `system_svo.cpp` | `track.svo_align` 블러 폴백 |
+| `system_mapping.cpp` | KF 경로: `local_mapping`, 점 생성·승격·융합·컬링, KF 컬링 |
+| `system_reloc.cpp` | `reloc.*`·`submap.*` 재위치, 서브맵 병합 |
+| `system_vi.cpp` | VI 초기화·IMU BA·건강 게이트(`vi_step`, `vi_apply`), 프레임 IMU 예측 |
+| `system_loop.cpp` | 루프 검출·pose graph |
+| `system_async.cpp` | `sys.async` 백그라운드 KF 스레드 |
+| `system_output.cpp` | 지도·KF 덤프, `state.csv` |
 
 - **`track(t, img, imu)`** (프레임마다):
   1. IMU를 `imu_buf_`(추적용, 몇 초)와 `vi_imu_`(정렬·BA용, 첫 KF부터 또는 `vi.imu_keep_s`)에 쌓는다.

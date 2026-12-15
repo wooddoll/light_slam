@@ -1,0 +1,399 @@
+#include "system.h"
+#include "system_internal.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <map>
+#include <stdexcept>
+
+#include "kernel/opcount.h"
+#include "kernel/pnp_kernel.h"
+
+#include <opencv2/calib3d.hpp>
+#include <opencv2/imgproc.hpp>
+#include <opencv2/video/tracking.hpp>
+
+namespace ls {
+
+// vi.init (M3 step 3b): visual-inertial alignment of the current map's keyframes once the map is
+// vi.init_s old (results/M3/vi_init.md: 4 s windows, gravity 1-2 deg, scale p50 ~4.5 %), then
+// optional diagnostic re-alignments (vi.check_s) that only log the scale the IMU now sees.
+void System::vi_step()
+{
+    const std::vector<KeyFrame *> all = map_.keyframes();
+    if (all.empty()) return;
+    double imu_t0 = 0.0;
+    {
+        std::lock_guard<std::mutex> ilk(imu_mtx_);
+        if (vi_imu_.empty()) return;
+        imu_t0 = vi_imu_.front().t;
+    }
+    const double t_now = bg_ctx_ ? bg_kf_t_ : cur_.t;
+    const bool check = vi_done_;
+    if (!check && (int)all.size() < p_.vi_min_kfs) return;
+    if (!check && !p_.vi_init_excite && t_now - all.front()->t < p_.vi_init_s) return;
+    if (check && (p_.vi_check_s <= 0 || t_now < vi_next_check_)) return;
+    std::vector<KeyFrame *> kfs;
+    const double check_from = !check ? 0.0
+                              : vi_prov_ ? std::max(vi_prov_t0_, vi_check_after_t_)
+                                         : std::max(t_now - p_.vi_check_window, vi_check_after_t_);
+    for (KeyFrame *k : all)
+        if ((!check || k->t >= check_from) && k->t >= imu_t0) kfs.push_back(k);
+    if (p_.submap_max_count > 0)
+        std::sort(kfs.begin(), kfs.end(), [](const KeyFrame *a, const KeyFrame *b) { return a->t < b->t; });
+    if (check && vi_prov_ && (int)kfs.size() > p_.vi_scale_prov_kfs) {
+        // cumulative window: evenly subsampled, first and last kept
+        std::vector<KeyFrame *> sub;
+        const int m = p_.vi_scale_prov_kfs;
+        for (int i = 0; i < m; i++) sub.push_back(kfs[(size_t)((double)i * (kfs.size() - 1) / (m - 1) + 0.5)]);
+        kfs.swap(sub);
+    }
+    if ((int)kfs.size() < p_.vi_min_kfs) return;
+    const double eff_span = kfs.back()->t - kfs.front()->t;
+    if (!check && p_.vi_init_guard && eff_span < p_.vi_init_s) return;
+    double ex_acc = 0.0, ex_par = 0.0;
+    if (!check && p_.vi_init_excite) {
+        // IMU: spread of the mean acceleration over keyframe intervals (VINS-Mono style); a still
+        // or constant-velocity window has ~0 and leaves scale and gravity unobservable
+        std::vector<Vec3> am;
+        {
+            std::lock_guard<std::mutex> ilk(imu_mtx_);
+            size_t j = 0;
+            for (size_t i = 1; i < kfs.size(); i++) {
+                Vec3 s = Vec3::Zero();
+                int n = 0;
+                while (j < vi_imu_.size() && vi_imu_[j].t < kfs[i - 1]->t) j++;
+                for (size_t q = j; q < vi_imu_.size() && vi_imu_[q].t < kfs[i]->t; q++)
+                    s += Vec3(vi_imu_[q].acc[0], vi_imu_[q].acc[1], vi_imu_[q].acc[2]), n++;
+                if (n > 0) am.push_back(s / n);
+            }
+        }
+        if (am.size() >= 2) {
+            Vec3 mean = Vec3::Zero();
+            for (const Vec3 &a : am) mean += a;
+            mean /= (double)am.size();
+            double v = 0.0;
+            for (const Vec3 &a : am) v += (a - mean).squaredNorm();
+            ex_acc = std::sqrt(v / (double)(am.size() - 1));
+        }
+        // vision: median ray parallax of points shared by the first keyframe and a later one
+        KeyFrame *k0 = kfs.front();
+        const Vec3 c0 = k0->T_cw.center();
+        std::vector<double> ang;
+        for (size_t i = 1; i < kfs.size(); i++) {
+            const Vec3 ci = kfs[i]->T_cw.center();
+            ang.clear();
+            for (MapPoint *p : k0->mps) {
+                if (!p || p->bad || p->bearing_only || !p->obs.count(kfs[i])) continue;
+                const Vec3 r0 = (p->X - c0).normalized(), ri = (p->X - ci).normalized();
+                ang.push_back(std::acos(std::max(-1.0, std::min(1.0, r0.dot(ri)))));
+            }
+            if (ang.size() < 20) continue;
+            std::nth_element(ang.begin(), ang.begin() + ang.size() / 2, ang.end());
+            ex_par = std::max(ex_par, ang[ang.size() / 2] * 180.0 / M_PI);
+        }
+        if (ex_acc < p_.vi_init_min_acc || ex_par < p_.vi_init_min_par_deg) {
+            if (t_now - vi_ex_log_t_ >= 1.0) {
+                vi_ex_log_t_ = t_now;
+                out_->event("vi init waiting at %.6f: %zu keyframes over %.1f s, acc std %.3f m/s2, parallax %.2f deg\n",
+                            t_now, kfs.size(), eff_span, ex_acc, ex_par);
+            }
+            return;
+        }
+        out_->event("vi init excitation at %.6f: %zu keyframes over %.1f s, acc std %.3f m/s2, parallax %.2f deg\n",
+                    t_now, kfs.size(), eff_span, ex_acc, ex_par);
+    }
+    std::vector<ViInitKf> in;
+    for (KeyFrame *k : kfs) in.push_back({k->t, k->T_cw});
+    ViInitOptions o;
+    o.max_g_ratio_err = p_.vi_max_g_ratio_err;
+    o.ba_prior_sigma = p_.vi_init_ba_prior;
+    o.estimate_ba = check && p_.vi_check_ba;
+    bool used_static = false;
+    if (!check && p_.vi_static && vi_static_end_ - vi_static_ref_ >= p_.vi_static_min_s && std::abs(all.front()->t - vi_static_ref_) < 1e-6) {
+        Vec3 am = Vec3::Zero(), gm = Vec3::Zero();
+        int m = 0;
+        std::unique_lock<std::mutex> ilk(imu_mtx_);
+        for (const auto &q : vi_imu_)
+            if (q.t >= vi_static_ref_ && q.t <= vi_static_end_) am += Vec3(q.acc[0], q.acc[1], q.acc[2]), gm += Vec3(q.gyr[0], q.gyr[1], q.gyr[2]), m++;
+        ilk.unlock();
+        if (m > 20) {
+            const Mat3 R_wb0 = (all.front()->T_cw.inv() * cam_.T_bc.inv()).R;  // reference keyframe = still pose
+            o.g_known = o.bg_known = true;
+            o.G_known = R_wb0 * (am / m);
+            o.bg0 = gm / m;
+            used_static = true;
+        }
+    }
+    if (!check && p_.wheel_enable && p_.wheel_init && has_wheel_) {
+        std::lock_guard<std::mutex> olk(imu_mtx_);  // the foreground appends odom_buf_
+        const double t0_w = kfs.front()->t, t1_w = kfs.back()->t;
+        const Vec3 p_bc = T_bi_.R * cam_.T_bc.t + T_bi_.t;  // camera position in base_link
+        double l_wheel = 0.0;
+        for (size_t i = 1; i < odom_buf_.size(); i++) {
+            const double ta = std::max(t0_w, odom_buf_[i - 1].t), tb = std::min(t1_w, odom_buf_[i].t);
+            if (tb <= ta || tb - ta > 0.3) continue;
+            const double vx = 0.5 * (odom_buf_[i - 1].vx + odom_buf_[i].vx);
+            const double wz = 0.5 * (odom_buf_[i - 1].wz + odom_buf_[i].wz);
+            const Vec3 vc(wheel_scale_ * vx - wz * p_bc.y(), wz * p_bc.x(), 0.0);
+            l_wheel += vc.norm() * (tb - ta);
+        }
+        double l_vis = 0.0;
+        for (size_t i = 1; i < kfs.size(); i++)
+            l_vis += (kfs[i]->T_cw.center() - kfs[i - 1]->T_cw.center()).norm();
+        if (l_wheel >= 0.25 && l_vis > 1e-4) {
+            o.scale_known = true;
+            o.scale0 = l_wheel / l_vis;
+        }
+    }
+    if (!check && p_.vi_init_guard && !used_static && !o.scale_known && kfs.size() >= 2 &&
+        (kfs[1]->t - kfs[0]->t > 1.0) && (kfs.back()->t - kfs[1]->t < std::min(p_.vi_init_s, 2.0)))
+        return;
+    const std::vector<ImuSample> imu = vi_imu_to(t_now);
+    const auto t0 = std::chrono::steady_clock::now();
+    const ViInitResult r = vi_init_align(in, cam_.T_bc, imu, o);
+    out_->value("vi_ms", ms_since(t0));
+    if (check) {
+        vi_next_check_ = t_now + p_.vi_check_s;
+        // gravity direction against the aligned world's +z
+        const double dg = r.status == 0 ? std::acos(std::min(1.0, r.G.normalized().z())) * 180.0 / M_PI : -1.0;
+        out_->event("vi check at %.6f: status %d, %zu keyframes over %.1f s, scale %.4f, gravity %.2f deg, g ratio %.3f, ba %.3f %.3f %.3f, scale sig %.4f%s\n",
+                    t_now, r.status, kfs.size(), kfs.back()->t - kfs.front()->t, r.scale, dg, r.g_ratio, r.ba.x(), r.ba.y(), r.ba.z(),
+                    r.scale > 0 ? r.scale_sig / r.scale : -1.0, vi_prov_ ? ", provisional" : "");
+        if (vi_prov_) {
+            // vi.scale_prov: the cumulative alignment refines the scale; a jump is convergence, not a
+            // failure. One check alone is not trusted (its sigma is optimistic): consecutive checks
+            // must agree before the map is re-aligned or the scale confirmed
+            const bool good = r.status == 0 && dg < p_.vi_realign_grav;
+            const double abs_s = good ? vi_prov_acc_ * r.scale : 0.0;
+            const bool agree = good && vi_prov_prev_ > 0 && std::abs(std::log(abs_s / vi_prov_prev_)) < p_.vi_scale_prov_agree;
+            vi_prov_prev_ = abs_s;
+            if (agree && std::abs(std::log(r.scale)) > p_.vi_scale_prov_agree) {
+                vi_prov_acc_ *= r.scale;
+                vi_apply(r, kfs, "vi prov realign");
+            }
+            const bool span_ok = kfs.back()->t - kfs.front()->t >= p_.vi_scale_prov_min_s;
+            if ((agree && span_ok) || t_now - vi_prov_since_ > p_.vi_scale_prov_max_s) {
+                vi_prov_ = false;
+                out_->event("vi scale confirmed at %.6f: %s, scale %.4f of the initial\n", t_now, agree && span_ok ? "converged" : "timeout", vi_prov_acc_);
+            }
+            vi_last_check_ = 0, vi_prev_check_ = 0;
+            return;
+        }
+        const double prev_raw = vi_last_check_;
+        vi_last_check_ = r.status == 0 && dg < p_.vi_realign_grav ? r.scale : 0;
+        if (p_.vi_gate) {
+            // results/M3/vi_init.md (3c): the check scale follows the GT local scale (|log| p90 5 %),
+            // its gravity does not (low excitation trades it against b_a), so gravity only screens
+            char why[96] = "";
+            if (r.status == -5 && vi_prev_check_ > 0)
+                std::snprintf(why, sizeof why, "vi scale non-positive");
+            else if (r.status == 0 && dg < p_.vi_gate_grav) {
+                if (vi_prev_check_ > 0 && std::abs(std::log(r.scale / vi_prev_check_)) > p_.vi_gate_jump)
+                    std::snprintf(why, sizeof why, "vi scale jump %.3f -> %.3f", vi_prev_check_, r.scale);
+                else if (p_.health_scale_hard > 0 && std::abs(std::log(r.scale)) > p_.health_scale_hard)
+                    std::snprintf(why, sizeof why, "health scale drift %.3f", r.scale);
+                vi_prev_check_ = r.scale;
+            } else if (p_.health_scale_hard > 0 && r.status == 0 && vi_prev_check_ > 0 &&
+                       std::abs(std::log(r.scale / vi_prev_check_)) > p_.health_scale_hard) {
+                std::snprintf(why, sizeof why, "health hard scale jump %.3f -> %.3f", vi_prev_check_, r.scale);
+            }
+            if (why[0]) vi_reset_ = why;
+        }
+        if (p_.vi_realign && vi_reset_.empty() && vi_last_check_ > 0 && prev_raw > 0 &&
+            std::abs(std::log(vi_last_check_ / prev_raw)) < p_.vi_realign_agree && std::abs(std::log(r.scale)) > p_.vi_realign_min) {
+            if (p_.vi_realign_keep_g) {
+                // the check's scale follows the GT local scale, its gravity does not (3c): the
+                // re-alignment keeps the current world gravity (+z) and solves velocities and scale
+                ViInitOptions og = o;
+                og.g_known = true, og.G_known = Vec3::UnitZ();
+                const ViInitResult rg = vi_init_align(in, cam_.T_bc, imu, og);
+                out_->event("vi realign keep gravity: status %d, scale %.4f (check %.4f)\n", rg.status, rg.scale, r.scale);
+                // 2: the gravity-fixed scale must agree with the check scale (vi.realign_agree)
+                const bool agree = p_.vi_realign_keep_g < 2 || (rg.scale > 0 && std::abs(std::log(rg.scale / r.scale)) < p_.vi_realign_agree);
+                if (rg.status == 0 && agree) vi_apply(rg, kfs, "vi realign");
+            } else
+                vi_apply(r, kfs, "vi realign");
+            vi_last_check_ = 0, vi_prev_check_ = 0;  // later checks are in the new frame
+        }
+        return;
+    }
+    out_->event("vi init try at %.6f: status %d, %zu keyframes over %.1f s, scale %.4f, g ratio %.3f, bg %.4f %.4f %.4f, rot rms %.3f deg, cond %.3g, scale sig %.4f%s\n",
+                t_now, r.status, kfs.size(), kfs.back()->t - kfs.front()->t, r.scale, r.g_ratio, r.bg.x(), r.bg.y(), r.bg.z(), r.rot_rms_deg, r.cond,
+                r.scale > 0 ? r.scale_sig / r.scale : -1.0,
+                p_.vi_static ? (std::string(used_static ? ", static used " : ", static not used ") + std::to_string(vi_static_end_ - vi_static_ref_).substr(0, 4) + " s from " + std::to_string(vi_static_ref_ - all.front()->t).substr(0, 5)).c_str() : "");
+    if (r.status != 0) return;
+    if (p_.vi_init_excite && !used_static && !o.scale_known && r.rot_rms_deg > 1.0) {
+        out_->event("vi init rejected at %.6f: acc std %.3f m/s2, parallax %.2f deg, cond %.3g, rot_rms %.3f deg\n",
+                    t_now, ex_acc, ex_par, r.cond, r.rot_rms_deg);
+        return;
+    }
+    // self-consistency: the window without its newest keyframe must give the same scale; a weakly
+    // excited window lets the scale move freely with one keyframe more or less
+    if (p_.vi_init_excite && p_.vi_init_agree > 0 && !o.scale_known) {
+        if (in.size() <= (size_t)p_.vi_min_kfs) return;  // the check needs vi.min_kfs keyframes without the newest
+        const std::vector<ViInitKf> in2(in.begin(), in.end() - 1);
+        const ViInitResult r2 = vi_init_align(in2, cam_.T_bc, imu, o);
+        if (r2.status != 0 || r2.scale <= 0 || std::abs(std::log(r2.scale / r.scale)) > p_.vi_init_agree) {
+            out_->event("vi init rejected at %.6f: scale %.4f vs %.4f without the newest keyframe (status %d)\n",
+                        t_now, r.scale, r2.scale, r2.status);
+            return;
+        }
+    }
+    if (p_.vi_init_guard && !used_static && !o.scale_known && eff_span < 2.0 * p_.vi_init_s) {
+        if ((p_.vi_init_max_cond > 0 && r.cond > p_.vi_init_max_cond) || r.rot_rms_deg > 1.0) {
+            out_->event("vi init deferred at %.6f: span %.1f s, cond %.3g > %.3g or rot_rms %.3f deg\n",
+                        t_now, eff_span, r.cond, p_.vi_init_max_cond, r.rot_rms_deg);
+            return;
+        }
+    }
+    vi_apply(r, kfs, "vi init");
+    if (p_.vi_scale_prov && !o.scale_known && r.scale_sig / r.scale > p_.vi_scale_prov_sig) {
+        vi_prov_ = true;
+        vi_prov_t0_ = kfs.front()->t, vi_prov_since_ = t_now;
+        vi_prov_acc_ = 1.0, vi_prov_prev_ = 0.0;
+        out_->event("vi scale provisional at %.6f: sig %.4f\n", t_now, r.scale_sig / r.scale);
+    }
+}
+
+// The frame's IMU samples end at or before its stamp. EuRoC samples at every image stamp; CID-SIMS
+// and OpenLORIS do not (and the camera-IMU offset shifts them), so the newest keyframe would lie
+// past the buffer and its preintegration fail. The last sample is held up to t (< 1 IMU period).
+std::vector<ImuSample> System::vi_imu_to(double t) const
+{
+    std::vector<ImuSample> v;
+    {
+        std::lock_guard<std::mutex> ilk(imu_mtx_);
+        v.assign(vi_imu_.begin(), vi_imu_.end());
+    }
+    if (!v.empty() && v.back().t < t && t - v.back().t < 0.02) {
+        ImuSample s = v.back();
+        s.t = t;
+        v.push_back(s);
+    }
+    return v;
+}
+
+// pose-only solve of the current frame; with track.vi_prior_weak the IMU prior is added only
+// when the visual solve alone is weak (M3 5b redesign, reports/M3.md 15)
+int System::opt_pose()
+{
+    const PosePrior *pr = vi_prior();
+    if (!pr || p_.track_vi_prior_weak <= 0) return optimize_pose(cur_, cam_, pyr_, 5.991, pr, p_.track_pose_passes);
+    const SE3 T0 = cur_.T_cw;
+    const int inl = optimize_pose(cur_, cam_, pyr_, 5.991, nullptr, p_.track_pose_passes);
+    if (inl >= p_.track_vi_prior_weak) return inl;
+    cur_.T_cw = T0;
+    n_prior_used_++;
+    return optimize_pose(cur_, cam_, pyr_, 5.991, pr, p_.track_pose_passes);
+}
+
+// track.vi_pred (M3 5b): body pose at the current frame from the last frame's IMU state,
+// R_j = R_i dR, p_j = p_i + v_i dt + G dt^2 / 2 + R_i dp (G = (0, 0, -9.81), aligned metric world)
+void System::vi_frame_predict()
+{
+    pred_ok_ = false;
+    const bool need_pred = p_.track_vi_pred || p_.track_vi_coast_s > 0 || p_.track_vi_motion_map;
+    if (!need_pred || !vi_done_fg() || !fr_ok_) return;
+    const double dt = cur_.t - fr_t_;
+    if (dt <= 0 || dt > p_.vi_ba_max_dt) return;
+    const std::vector<ImuSample> imu = vi_imu_to(cur_.t);
+    if (!preintegrate(imu, fr_t_, cur_.t, fr_ba_, fr_bg_, imu_noise_default(), &pred_pre_)) return;
+    const Vec3 G(0, 0, -9.81);
+    const SE3 T_wb(fr_Rwb_ * pred_pre_.dR, fr_p_ + fr_v_ * dt + 0.5 * G * dt * dt + fr_Rwb_ * pred_pre_.dp);
+    pred_prior_.T_cw = (T_wb * cam_.T_bc).inv();
+    pred_prior_.sigma_r = p_.track_vi_prior_r * M_PI / 180.0;
+    pred_prior_.sigma_p = p_.track_vi_prior_p;
+    pred_ok_ = true;
+}
+
+// the frame state follows the tracked pose; the velocity is carried by the IMU from the last
+// keyframe state (a new VI keyframe resets it to its BA / propagated estimate)
+void System::vi_frame_update(bool from_kf, const KeyFrame *kf)
+{
+    if (!p_.track_vi_pred && p_.track_vi_coast_s <= 0 && !p_.track_vi_motion_map) return;
+    if (from_kf) {
+        if (!vi_done_ || !kf || kf->bad || !kf->has_imu) return;
+        const SE3 T_wb = kf->T_cw.inv() * cam_.T_bc.inv();
+        fr_Rwb_ = T_wb.R, fr_p_ = T_wb.t, fr_v_ = kf->v, fr_ba_ = kf->ba, fr_bg_ = kf->bg, fr_t_ = kf->t;
+        fr_ok_ = fr_v_.allFinite();
+        return;
+    }
+    if (!pred_ok_) {
+        fr_ok_ = false;  // stale until the next VI keyframe
+        return;
+    }
+    const SE3 T_wb = cur_.T_cw.inv() * cam_.T_bc.inv();
+    fr_v_ = fr_v_ + Vec3(0, 0, -9.81) * pred_pre_.dt + fr_Rwb_ * pred_pre_.dv;
+    fr_Rwb_ = T_wb.R, fr_p_ = T_wb.t, fr_t_ = cur_.t;
+}
+
+void System::vi_propagate(KeyFrame *prev, KeyFrame *kf)
+{
+    if (!prev || prev->bad || !prev->has_imu || kf->t - prev->t > p_.vi_ba_max_dt) return;
+    const std::vector<ImuSample> imu = vi_imu_to(kf->t);
+    ImuPreint pre;
+    if (!preintegrate(imu, prev->t, kf->t, prev->ba, prev->bg, imu_noise_default(), &pre)) return;
+    const Mat3 R_wb = (prev->T_cw.inv() * cam_.T_bc.inv()).R;
+    kf->v = prev->v - Vec3(0, 0, 9.81) * pre.dt + R_wb * pre.dv;
+    kf->ba = prev->ba, kf->bg = prev->bg;
+    kf->has_imu = true;
+}
+
+// world change X_g = s R_gw X_w: camera poses R' = R R_gw^T, t' = s t; points, viewing
+// statistics, keyframe velocities and the tracker's frames follow. The odom output jumps here,
+// so the event cuts the trajectory for evaluation like a reset ("frame change at").
+void System::vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs, const char *what)
+{
+    if (!bg_ctx_) fr_ok_ = false;  // track.vi_pred: the frame state is set again from the next VI keyframe
+    const double s = r.scale;
+    const Mat3 Rg = r.R_gw;
+    auto pose = [&](SE3 &T) { T = SE3(T.R * Rg.transpose(), s * T.t); };
+    for (KeyFrame *k : map_.keyframes()) pose(k->T_cw);
+    for (MapPoint *p : map_.points()) {
+        p->X = p->bearing_only ? Vec3((Rg * p->X).normalized()) : Vec3(s * (Rg * p->X));
+        p->normal = Rg * p->normal;
+        if (!p->bearing_only) p->min_dist *= s, p->max_dist *= s;
+        for (auto &d : p->descs) d.n = Rg * d.n, d.dist = p->bearing_only ? 1.0 : d.dist * s;
+    }
+    for (auto &c : cands_) {
+        c.X = s * (Rg * c.X);
+        c.normal = Rg * c.normal;
+        c.min_dist *= s;
+        c.max_dist *= s;
+    }
+    for (KeyFrame *k : map_.keyframes())
+        if (k->has_imu) k->v = s * (Rg * k->v);  // re-alignment: keyframes outside the window
+    for (size_t i = 0; i < kfs.size(); i++) {
+        kfs[i]->has_imu = true;
+        kfs[i]->v = Rg * r.v[i];
+        kfs[i]->bg = r.bg, kfs[i]->ba = r.ba;
+    }
+    if (bg_ctx_) {
+        // the foreground's frames follow at the hand-over
+        bg_frame_s_ *= s;
+        bg_frame_R_ = Rg * bg_frame_R_;
+        bg_frame_change_ = true;
+    } else {
+        pose(cur_.T_cw);
+        pose(last_.T_cw);
+        vel_.t *= s;  // relative motion: rotation unchanged
+        gb_R_wb_ = Rg * gb_R_wb_;
+    }
+    const double t_now = bg_ctx_ ? bg_kf_t_ : cur_.t;
+    vi_done_ = true;
+    vi_next_check_ = t_now + p_.vi_check_s;
+    if (std::string(what) == "vi init" && prev_map_.n_keyframes() > 0) discard_prev_map();
+    if (p_.loop_enable) loop_init_from_map();
+    if (bg_ctx_) {
+        // eval cuts at "frame change at": stamped by the hand-over, where the output changes frame
+        bg_frame_what_ = what;
+        out_->event("backend %s at %.6f: scale %.4f, %zu keyframes (pending hand-over)\n", what, t_now, s, kfs.size());
+    } else {
+        out_->event("frame change at %.6f: %s, scale %.4f, %zu keyframes\n", t_now, what, s, kfs.size());
+    }
+}
+
+}  // namespace ls

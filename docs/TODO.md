@@ -48,6 +48,23 @@
 - [ ] **M3 잔여:** `vi.realign_keep_g` 중력 신뢰 판별 결합 재시험(`MH_02` 0.091 m 여지); `m5g` `V2_03` 섭동 `sdrift90` 구간 길이 분리; VI 초기화 전환 조건 튜닝 및 초기화 검증 구간(`considerations` 1-3); 고정 KF 없는 관성 Local BA 사전적분 보관 비용 확인; 섭동 리셋 2/110 목표 추가 축소
 - [ ] **M4 잔여:** 재방문 약한 구간 원인 분석(`V1_03` 74%, `home1-1` 38%, `home1-4` 59%, `results/M4/csv/rv_*_pairs.csv`)
 
+### 5. 기각 옵션 재검토 후보 (2026-12-15, `docs/options.md` `기각` 49개)
+
+8.19절(`svo_align`)처럼 판정 기준선이 다른 바이너리였거나, 판정 뒤 관련 경로가 크게 바뀐 항목을 골랐다. 재판정은 `g82` 이후 같은 바이너리, EuRoC 11 + Robot 16(+ 필요 시 섭동)으로 한다. 기각 기능 코드는 재검토가 끝날 때까지 지우지 않는다.
+
+| 우선 | 옵션 | 판정 시점 | 다시 볼 이유 |
+|---|---|---|---|
+| 높음 | `ba.max_pts`, `cull.max_miss` | M5 concat (`V2_01_03` 1개) | BA 80%+가 IDM 128 KB 초과(8.18절). 창 크기 상한이 DSP에 필요하고, 그때는 `ba.max_pts_grid`·스트리밍 Schur가 없었다 |
+| 높음 | `ba.dogleg` | M7 §8.7 | 실패 원인이 저시차 점 `Hpp` 특이. 그 뒤 `tri.bearing_only`가 생겼다. `ba_ms` −25~40% |
+| 높음 | `kf.min_frames`, `kf.min_baseline`, `kf.young_kfs`, `kf.weak_ratio` | M1 (IMU 없는 ORB) | KF 비율이 BA 호출·DMA를 정한다. 지금은 KLT 하이브리드 + VI라 KF 정책 조건이 다르다 |
+| 높음 | `fuse.max_targets` | M2 / M5 concat | KF 경로 비용 상한(DSP). 판정은 GFTT 초기·IMU 없음 |
+| 중간 | `track.jump_ratio`, `track.gyro_gate_deg`, `track.vel_dt` | M1~M2 (IMU 없음) | 지금은 IMU 예측·VI 건강 게이트가 있다. 일부는 대체됐을 수 있음 |
+| 중간 | `tri.starve_points`, `init.min_tri`, `init.min_parallax_deg`, `init.gyro_gate_deg`, `init.reuse_s` | M2 (단안) | VI 초기화·`init.*` 변경 이후 미검증 |
+| 중간 | `vi.ba_fixed_max` | M5 (`calib_scale=1` 휠) | 휠 보정 끔(8.17절) 뒤 robot 조건이 바뀌었다 |
+| 중간 | `track.pose_passes`, `map.replace_clean` | M7 §8.1~8.4, EuRoC 3개만 | 세트가 작고 robot 미검증 |
+| 낮음 | `front.grav_brief`, `track.cov_radius`, `init.multi_parallax`, `tri.rot_comp_px`, `ba.cull_sigma`, `vi.init_excite`(+`vi.init_min_acc`/`min_par_deg`/`init_agree`), `wheel.calib_scale` | M7 (최근) | 최근 판정, 근거가 분명 |
+| 낮음 | `front.klt`, `klt.carry`, `gftt.fast`, `track.reloc_kfs`, `reloc.lost`, `loop.fuse`, `img.eq`, `klt.keep_fallback`/`fallback`/`fallback_min`/`blur_dps`/`seed_local`/`seed_radius`/`gain_max`/`pred_distort`, `match.level_win`, `track.vi_bg`, `track.gyro_bias_ema`, `vi.realign_grav` | M1~M3 | 다른 기능이 대체했거나(`reloc.prev`·`submap`, 자체 커널) 경로 자체가 기본 구성에서 쓰이지 않음 |
+
 ---
 
 ## 시작 전 결정·확인 (2026-12-05)
