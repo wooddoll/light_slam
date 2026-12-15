@@ -50,7 +50,7 @@ struct BaParams {
     // M7-11b: spatially balanced 8x6 grid cap on BA points (0 = off)
     int max_pts_grid = 0;
     // Powell Dogleg trust-region solver (reuses Schur/LDLT on rejected steps; default off = LM)
-    bool dogleg = false;
+    int dogleg = 0;  // 1 = camera-space trust region, 2 = full-space (points inside the radius)
 };
 
 // IMU factors in the local BA (M3 step 4, after the visual-inertial alignment): every free

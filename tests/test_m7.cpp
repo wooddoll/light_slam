@@ -1576,6 +1576,34 @@ void test_ba_dogleg()
 
     std::printf("11 ba_dogleg: cost_rel=%.2e, c_diff=%.2e m, it=%d/%d, arena=%zu B\n",
                 cost_rel, max_c_diff, r_dl.iterations, r_lm.iterations, r_dl.arena_bytes);
+
+    // full-space trust region (points inside the radius)
+    kern::KOptions ko_fu = ko_dl;
+    ko_fu.dl_full = true, ko_fu.dl_rej_raise = 0, ko_fu.max_iters = 20;
+    kern::KProblem Pfu = P;
+    const kern::KResult r_fu = kern::ba_solve<float>(Pfu, ko_fu);
+    double fu_c_diff = 0.0;
+    for (int k = 2; k < 6; k++)
+        fu_c_diff = std::max(fu_c_diff, (kcam_to_se3(Pfu.cams[k]).center() - kcam_to_se3(Plm.cams[k]).center()).norm());
+    const double fu_rel = std::abs(r_fu.cost1 - r_lm.cost1) / std::max(1.0, r_lm.cost1);
+    EXPECT(r_fu.usable);
+    EXPECT(fu_rel < 1e-3);
+    EXPECT(fu_c_diff < 1e-3);
+    std::printf("11 ba_dogleg full: cost_rel=%.2e, c_diff=%.2e m, it=%d (ok %d, GN/B/SD %d/%d/%d)\n", fu_rel, fu_c_diff, r_fu.iterations,
+                r_fu.successful, r_fu.dl[1], r_fu.dl[2], r_fu.dl[3]);
+
+    // small initial radius forces Cauchy / blended steps (exact model => rho ~ 1 near the solution)
+    kern::KOptions ko_fs = ko_fu;
+    ko_fs.dl_init = 2, ko_fs.dl_init_radius = 0.05, ko_fs.max_iters = 60;
+    ko_fs.dl_trace = std::getenv("LS_DL_TRACE") != nullptr;
+    kern::KProblem Pfs = P;
+    const kern::KResult r_fs = kern::ba_solve<float>(Pfs, ko_fs);
+    const double fs_rel = std::abs(r_fs.cost1 - r_lm.cost1) / std::max(1.0, r_lm.cost1);
+    EXPECT(r_fs.usable);
+    EXPECT(r_fs.dl[2] + r_fs.dl[3] > 0);
+    EXPECT(fs_rel < 1e-3);
+    std::printf("11 ba_dogleg full r0=0.05: cost_rel=%.2e, it=%d (ok %d, GN/B/SD %d/%d/%d, rej<0 %d)\n", fs_rel, r_fs.iterations, r_fs.successful,
+                r_fs.dl[1], r_fs.dl[2], r_fs.dl[3], r_fs.dl[6]);
 }
 
 void test_svo_align()

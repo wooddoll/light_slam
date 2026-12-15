@@ -95,6 +95,14 @@ struct KOptions {
     double model_stop = 0.0;   // M7-4: early stop when predicted decrease <= model_stop * cost (0 = off)
     long long max_ops = 0;     // M7-4: early stop when estimated BA ops >= max_ops (0 = off)
     bool dogleg = false;       // Powell dogleg trust-region (reuses Schur/LDLT on rejected steps)
+    // dogleg trust-region knobs (defaults = shipped behaviour; others only for LS_DL_SHADOW sweeps)
+    int dl_init = 0;           // initial radius: 0 = max(1, |gn|), 1 = 0.1 |gn|, 2 = dl_init_radius
+    double dl_init_radius = 1.0;
+    double dl_grow = 3.0;      // rho > 0.75: delta = max(delta, dl_grow * |step|)
+    int dl_rej_raise = 2;      // consecutive rejects before raising mu_gn and refactoring (0 = never)
+    double dl_mu_floor = 1e-3; // mu_gn after a reject-raise is at least this
+    bool dl_trace = false;     // per-iteration line on stderr
+    bool dl_full = false;      // full-space trust region (points inside delta; Ceres-style) instead of camera-only
 };
 
 struct KResult {
@@ -105,6 +113,9 @@ struct KResult {
     size_t arena_bytes = 0;  // peak total arena use of this call (including obs)
     size_t idm_bytes = 0;    // peak IDM working set excluding read-only obs (DMA-streamed obs)
     int n_dim = 0;           // reduced system size
+    // dogleg diagnostics: factorizations, steps GN/blend/SD, accepted GN/other, rejects rho<0,
+    // rejects with point step > camera step, first step rejected, mu raises
+    int dl[10] = {};
 };
 
 // T: float | double | cfloat. Solves in place (cams/vbs/pts written back on success).

@@ -55,8 +55,8 @@
 | 우선 | 옵션 | 판정 시점 | 다시 볼 이유 |
 |---|---|---|---|
 | 높음 | `ba.max_pts`, `cull.max_miss` | M5 concat (`V2_01_03` 1개) | BA 80%+가 IDM 128 KB 초과(8.18절). 창 크기 상한이 DSP에 필요하고, 그때는 `ba.max_pts_grid`·스트리밍 Schur가 없었다 |
-| 높음 | `ba.dogleg` | M7 §8.7 | 실패 원인이 저시차 점 `Hpp` 특이. 그 뒤 `tri.bearing_only`가 생겼다. `ba_ms` −25~40% |
-| 높음 | `kf.min_frames`, `kf.min_baseline`, `kf.young_kfs`, `kf.weak_ratio` | M1 (IMU 없는 ORB) | KF 비율이 BA 호출·DMA를 정한다. 지금은 KLT 하이브리드 + VI라 KF 정책 조건이 다르다 |
+| ~~높음~~ 완료 | `ba.dogleg` | M7 §8.7 → **§8.20** | 버그 3개 수정 + 전체 공간 정석 구현(`ba.dogleg=2`) + 같은 문제 shadow 비교: LM(BA당 3~4회, 거절 ~20%)보다 이득 없음 → 기각 유지 |
+| ~~높음~~ 해당 없음 | `kf.min_frames`, `kf.min_baseline`, `kf.young_kfs`, `kf.weak_ratio` | M1 (IMU 없는 ORB) | GFTT+KLT 구성에서 죽은 경로(아래 1단계). DSP용 KF 비율 조절은 `klt_track` 쪽 옵션으로 새로 |
 | 높음 | `fuse.max_targets` | M2 / M5 concat | KF 경로 비용 상한(DSP). 판정은 GFTT 초기·IMU 없음 |
 | 중간 | `track.jump_ratio`, `track.gyro_gate_deg`, `track.vel_dt` | M1~M2 (IMU 없음) | 지금은 IMU 예측·VI 건강 게이트가 있다. 일부는 대체됐을 수 있음 |
 | 중간 | `tri.starve_points`, `init.min_tri`, `init.min_parallax_deg`, `init.gyro_gate_deg`, `init.reuse_s` | M2 (단안) | VI 초기화·`init.*` 변경 이후 미검증 |
@@ -64,6 +64,17 @@
 | 중간 | `track.pose_passes`, `map.replace_clean` | M7 §8.1~8.4, EuRoC 3개만 | 세트가 작고 robot 미검증 |
 | 낮음 | `front.grav_brief`, `track.cov_radius`, `init.multi_parallax`, `tri.rot_comp_px`, `ba.cull_sigma`, `vi.init_excite`(+`vi.init_min_acc`/`min_par_deg`/`init_agree`), `wheel.calib_scale` | M7 (최근) | 최근 판정, 근거가 분명 |
 | 낮음 | `front.klt`, `klt.carry`, `gftt.fast`, `track.reloc_kfs`, `reloc.lost`, `loop.fuse`, `img.eq`, `klt.keep_fallback`/`fallback`/`fallback_min`/`blur_dps`/`seed_local`/`seed_radius`/`gain_max`/`pred_distort`, `match.level_win`, `track.vi_bg`, `track.gyro_bias_ema`, `vi.realign_grav` | M1~M3 | 다른 기능이 대체했거나(`reloc.prev`·`submap`, 자체 커널) 경로 자체가 기본 구성에서 쓰이지 않음 |
+
+**1단계 바이트 동일 탐침** (`run_seq_g83`, `build_base_src/probe_rej.sh`, `results/runs/prb_g83/`; `V1_01`·`V2_03`(`m7_euroc`) + `office1-4`·`office1-1`(`m7_robot_wheel`), 기준 실행은 g82와 바이트 동일; 하위 옵션은 상위 옵션 실행과 비교):
+
+- **현재 구성에서 죽은 경로 (코드로 확인):**
+  - `gftt.fast`: OpenCV GFTT(`orb_features.cpp`)에서만 읽는다. 프리셋은 `front.feat_kernel=own`.
+  - `front.klt`: `front.detector=gftt`이면 내부에서 켜진다(`system_params.cpp`).
+  - `klt.carry`: carry 트랙은 ORB 검출기에서만 채워진다(`system.cpp`, `!p_.gftt`). 기본 `1`이지만 GFTT에서는 효과 없음.
+  - **`kf.min_frames`, `kf.min_baseline`, `kf.young_kfs`, `kf.weak_ratio`: `need_keyframe()`는 KLT 모드가 아닐 때만 불린다**(`system.cpp` `p_.klt ? klt != 2 : need_keyframe()`). GFTT+KLT의 KF 판단은 `klt_track` 안(`kf.max_frames`, 트랙 비율)에 있다. M1의 기각은 지금 구성과 무관하고, DSP용 KF 비율 조절은 `klt_track` 쪽 옵션으로 해야 한다.
+  - `init.multi_parallax`, `init.reuse_s`: `init.multi>0`일 때만. 프리셋은 `init.multi=0`.
+- **4 seq에서 발동하지 않음 (데이터 의존, 삭제 판단 보류):** `klt.fallback`(기본 임계 `klt.min`에서 미발동, `fallback_min=30`이면 발동), `klt.gain_max`, `init.gyro_gate_deg`, `vi.realign_grav`, `reloc.lost`(`V2_03`에서 호출되지만 0회 복구, `reloc.prev`·`submap`이 먼저 처리).
+- **결과가 바뀜 → 2단계 대상:** 나머지 37개 탐침. EuRoC에서만 바뀜: `front.grav_brief`, `klt.blur_dps`, `track.vi_bg`, `track.gyro_bias_ema`, `loop.fuse`. robot에서만 바뀜: `tri.rot_comp_px`(`office1-4`), `wheel.calib_scale`, `vi.init_excite`(`office1-4`). `V2_03`에서만: `klt.keep_fallback`, `klt.seed_local`, `track.reloc_kfs`, `track.gyro_gate_deg`.
 
 ---
 

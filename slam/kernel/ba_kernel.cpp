@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <utility>
@@ -102,6 +103,7 @@ struct Ba {
     // M7-11a streaming Schur: packed lower-triangle S (N*(N+1)/2), no Hcc/Wt/Hpp/Hinv/gp/Dp/Wh/dp!
     T *S, *gc, *Dc, *rhs, *sc, *ftmp, *fd, *finv, *dc;
     T *dc_gn = nullptr, *dc_sd = nullptr;  // Powell dogleg cached steps (allocated only when opt.dogleg)
+    T *gp_all = nullptr, *Dp_all = nullptr, *dp_gn = nullptr;  // full-space dogleg: point gradient, diag, GN step
     int *lcol;
     T *wtmp;  // 1-point streaming scratch: (max_pobs + 1) * 6 * pd (~2.5 KB)
     int no_free = 0;
@@ -626,10 +628,13 @@ struct Ba {
 
     // Factor once for Powell Dogleg: computes lightly-damped GN step (dc_gn) and Cauchy step (dc_sd)
     // in Jacobi-scaled coordinates, returning their scaled norms so rejected steps reuse both in O(N).
-    bool factor_dogleg(T mu_gn, T *gmax_out, T *gn_norm_s, T *sd_norm_s, T *sd_model)
+    // mq = {c0, g.sd, g.gn, sd'S sd}: reduced-space quadratic so any blend a*sd + b*gn gets the exact
+    // (damped) model c0 - g.d - 0.5 d'S d; c0 = 0.5 gp'Hpp^-1 gp is the point-only gain.
+    bool factor_dogleg(T mu_gn, T *gmax_out, T *gn_norm_s, T *sd_norm_s, T *mq)
     {
+        for (int i = 0; i < 4; i++) mq[i] = T(0.0);
         if (N <= 0) {
-            *gmax_out = T(0.0), *gn_norm_s = T(0.0), *sd_norm_s = T(0.0), *sd_model = T(0.0);
+            *gmax_out = T(0.0), *gn_norm_s = T(0.0), *sd_norm_s = T(0.0);
             return true;
         }
         const size_t n_pack = (size_t)N * (size_t)(N + 1) / 2;
@@ -714,6 +719,7 @@ struct Ba {
                 for (int a = 0; a < pd; a++) {
                     gmax = vmax(gmax, vabs(gp_p[a]));
                     Dp_p[a] = clampd(Hpp_p[a * pd + a]);
+                    if (gp_all) gp_all[p * pd + a] = gp_p[a], Dp_all[p * pd + a] = Dp_p[a];
                 }
                 if (pd == 1) {
                     const T h = Hpp_p[0] + Dp_p[0] * mu_gn;
@@ -726,6 +732,7 @@ struct Ba {
                 T hgp[3] = {};
                 for (int a = 0; a < pd; a++)
                     for (int b = 0; b < pd; b++) hgp[a] += Hi_p[a * pd + b] * gp_p[b];
+                for (int a = 0; a < pd; a++) mq[0] += T(0.5) * gp_p[a] * hgp[a];
                 for (int s = 0; s < nl; s++) {
                     const int ci = lcol[s];
                     const T *wi = wtmp + (size_t)s * 6 * pd;
@@ -859,7 +866,8 @@ struct Ba {
             const T alpha = (gSg > T(1e-30)) ? (gs2 / gSg) : T(1.0);
             for (int i = 0; i < N; i++) dc_sd[i] = -alpha * ftmp[i] * sc[i];
             *sd_norm_s = alpha * vsqrt(gs2);
-            *sd_model = T(0.5) * alpha * gs2;
+            mq[1] = -alpha * gs2;      // g.sd
+            mq[3] = alpha * alpha * gSg;  // sd'S sd
 
             if (ldlt_factor_env_packed(N, S, env, finv, ftmp, fd) != 0) return false;
             for (int i = 0; i < N; i++) dc_gn[i] = rhs[i] * sc[i];
@@ -869,13 +877,14 @@ struct Ba {
                 if (!is_finite(dc_gn[i])) return false;
                 gns2 += dc_gn[i] * dc_gn[i];
                 dc_gn[i] = dc_gn[i] * sc[i];
+                mq[2] -= rhs[i] * dc_gn[i];  // g.gn (rhs = -g_reduced)
             }
             *gn_norm_s = vsqrt(gns2);
         }
         return true;
     }
 
-    bool backsub_apply(T mu, KProblem &Pout, T *model, T *step_norm, T *x_norm)
+    bool backsub_apply(T mu, KProblem &Pout, T *model, T *step_norm, T *x_norm, T *dd_out = nullptr)
     {
         // Pass 2: Streaming point back-substitution + apply into cand + model cost change
         {
@@ -974,10 +983,178 @@ struct Ba {
                 Pout.pts[p].sigma = tr > 0.0 ? std::sqrt(tr) : 0.0;
             }
             *model = -T(0.5) * gd + T(0.5) * mu * dd;
+            if (dd_out) *dd_out = dd;
             *step_norm = vsqrt(sn);
             *x_norm = vsqrt(xn);
         }
         solved_once = true;
+        return true;
+    }
+
+    // ---- full-space Powell dogleg (Ceres-style: trust region over cameras AND points) ----------
+    // After factor_dogleg: point GN steps dp_gn = (Hpp + mu Dp)^-1 (-gp - W^T dc_gn) and the Cauchy
+    // curvature |J v|^2, v = g / diag(J^T J), over every residual. Outputs g.gn, |gn|_D^2, g.v.
+    bool prep_full(T mu, KProblem &Pout, T *jv2_out, T *G2_out, T *gn2_out, T *gDg_out)
+    {
+        PhaseScope ph(PH_BA_BACKSUB);
+        T jv2 = T(0.0), G2 = T(0.0), gn2 = T(0.0), gDg = T(0.0);
+        for (int i = 0; i < N; i++) {
+            if (!is_finite(dc_gn[i])) return false;
+            G2 += gc[i] * dc_gn[i], gn2 += Dc[i] * dc_gn[i] * dc_gn[i], gDg += gc[i] * gc[i] / Dc[i];
+        }
+        for (int p = 0; p < np; p++) {
+            T Hpp_p[9] = {}, b_p[3] = {}, Hi_p[9] = {}, vp[3] = {}, dp_p[3] = {};
+            const T *gp = gp_all + (size_t)p * pd, *Dp = Dp_all + (size_t)p * pd;
+            for (int a = 0; a < pd; a++) vp[a] = gp[a] / Dp[a];
+            const int hc = pd == 1 ? pose_col[phost[p]] : -1;
+            for (int j = pbeg[p]; j < pbeg[p + 1]; j++) {
+                if (!obs_active(j)) continue;
+                T r[2], Jt[12], Jh[12], Jp[6];
+                if (!vis(cur, p, j, r, Jt, pd == 1 ? Jh : nullptr, Jp)) continue;
+                const T w = huber_sqrt_w(r[0] * r[0] + r[1] * r[1], delta);
+                if (w < T(1.0)) {
+                    for (int k = 0; k < 12; k++) Jt[k] = Jt[k] * w;
+                    if (pd == 1)
+                        for (int k = 0; k < 12; k++) Jh[k] = Jh[k] * w;
+                    for (int k = 0; k < 2 * pd; k++) Jp[k] = Jp[k] * w;
+                }
+                for (int a = 0; a < pd; a++)
+                    for (int b = 0; b < pd; b++) Hpp_p[a * pd + b] += Jp[a] * Jp[b] + Jp[pd + a] * Jp[pd + b];
+                T u0 = T(0.0), u1 = T(0.0), q0 = T(0.0), q1 = T(0.0);  // J dc_gn (camera part), J v
+                for (int b = 0; b < pd; b++) q0 += Jp[b] * vp[b], q1 += Jp[pd + b] * vp[b];
+                const int cols[2] = {pose_col[ocam[j]], hc};
+                const T *Js[2] = {Jt, Jh};
+                for (int s = 0; s < 2; s++) {
+                    const int c = cols[s];
+                    if (c < 0) continue;
+                    for (int a = 0; a < 6; a++) {
+                        const T va = gc[c + a] / Dc[c + a];
+                        u0 += Js[s][a] * dc_gn[c + a], u1 += Js[s][6 + a] * dc_gn[c + a];
+                        q0 += Js[s][a] * va, q1 += Js[s][6 + a] * va;
+                    }
+                }
+                for (int b = 0; b < pd; b++) b_p[b] -= Jp[b] * u0 + Jp[pd + b] * u1;
+                jv2 += q0 * q0 + q1 * q1;
+            }
+            for (int a = 0; a < pd; a++) b_p[a] -= gp[a];
+            if (pd == 1) {
+                const T h = Hpp_p[0] + Dp[0] * mu;
+                if (!(h > T(0.0))) return false;
+                Hi_p[0] = T(1.0) / h;
+                dp_p[0] = Hi_p[0] * b_p[0];
+            } else {
+                for (int a = 0; a < 3; a++) Hpp_p[4 * a] += Dp[a] * mu;
+                if (!inv3_spd(Hpp_p, Hi_p)) return false;
+                for (int k = 0; k < 3; k++) dp_p[k] = Hi_p[3 * k] * b_p[0] + Hi_p[3 * k + 1] * b_p[1] + Hi_p[3 * k + 2] * b_p[2];
+            }
+            double tr = 0.0;
+            for (int a = 0; a < pd; a++) {
+                if (!is_finite(dp_p[a])) return false;
+                dp_gn[(size_t)p * pd + a] = dp_p[a];
+                G2 += gp[a] * dp_p[a], gn2 += Dp[a] * dp_p[a] * dp_p[a], gDg += gp[a] * vp[a];
+                tr += to_d(Hi_p[a * pd + a]);
+            }
+            Pout.pts[p].sigma = tr > 0.0 ? std::sqrt(tr) : 0.0;
+        }
+        {
+            PhaseScope ph2(PH_BA_IMU);
+            auto vv = [&](int col, int k) { return col >= 0 ? gc[col + k] / Dc[col + k] : T(0.0); };
+            for (const KImu &f : P.imus) {
+                T r[15], Jpi[90], Jvi[135], Jpj[90], Jvj[135];
+                imu(cur, f, r, Jpi, Jvi, Jpj, Jvj);
+                const int cols[4] = {pose_col[f.ci], vb_col[f.vi], pose_col[f.cj], vb_col[f.vj]};
+                const int dims[4] = {6, 9, 6, 9};
+                const T *Js[4] = {Jpi, Jvi, Jpj, Jvj};
+                for (int i = 0; i < 15; i++) {
+                    T u = T(0.0);
+                    for (int b = 0; b < 4; b++)
+                        if (cols[b] >= 0)
+                            for (int k = 0; k < dims[b]; k++) u += Js[b][i * dims[b] + k] * vv(cols[b], k);
+                    jv2 += u * u;
+                }
+            }
+            for (const KZupt &f : P.zupts) {
+                const int c = vb_col[f.vb];
+                if (c < 0) continue;
+                const T *v = cur.vb + 9 * f.vb;
+                const T w = T(f.w);
+                const T sw = huber_sqrt_w(w * w * (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]), T(f.huber));
+                for (int k = 0; k < 3; k++) {
+                    const T u = w * sw * vv(c, k);
+                    jv2 += u * u;
+                }
+            }
+            for (const KWheel &f : P.wheels) {
+                T r[3], Jp[18], Jv[27];
+                wheel(cur, f, r, Jp, Jv);
+                const T sw = huber_sqrt_w(r[0] * r[0] + r[1] * r[1] + r[2] * r[2], T(f.huber));
+                const int pc = pose_col[f.cam], vc = vb_col[f.vb];
+                for (int i = 0; i < 3; i++) {
+                    T u = T(0.0);
+                    for (int k = 0; k < 6; k++) u += Jp[6 * i + k] * vv(pc, k);
+                    for (int k = 0; k < 9; k++) u += Jv[9 * i + k] * vv(vc, k);
+                    u = u * sw;
+                    jv2 += u * u;
+                }
+            }
+            for (const KWheelRel &f : P.wrels) {
+                T r[3], Jpi[18], Jpj[18];
+                wrel(cur, f, r, Jpi, Jpj);
+                const T sw = huber_sqrt_w(r[0] * r[0] + r[1] * r[1] + r[2] * r[2], T(f.huber));
+                const int ci = pose_col[f.ci], cj = pose_col[f.cj];
+                for (int i = 0; i < 3; i++) {
+                    T u = T(0.0);
+                    for (int k = 0; k < 6; k++) u += Jpi[6 * i + k] * vv(ci, k) + Jpj[6 * i + k] * vv(cj, k);
+                    u = u * sw;
+                    jv2 += u * u;
+                }
+            }
+        }
+        *jv2_out = jv2, *G2_out = G2, *gn2_out = gn2, *gDg_out = gDg;
+        return is_finite(jv2) && is_finite(G2) && is_finite(gn2);
+    }
+
+    // cand = cur + wa * sd + wb * gn over all parameters (sd = -alpha g / diag(J^T J))
+    bool apply_full(T wa, T wb, T alpha, T *step_norm, T *x_norm)
+    {
+        PhaseScope ph(PH_BA_BACKSUB);
+        for (int i = 0; i < N; i++) {
+            dc[i] = -wa * alpha * gc[i] / Dc[i] + wb * dc_gn[i];
+            if (!is_finite(dc[i])) return false;
+        }
+        T sn = T(0.0), xn = T(0.0);
+        for (int c = 0; c < nc; c++) {
+            for (int k = 0; k < 9; k++) cand.R[9 * c + k] = cur.R[9 * c + k];
+            for (int k = 0; k < 3; k++) cand.t[3 * c + k] = cur.t[3 * c + k];
+            xn += T(1.0);
+            for (int k = 0; k < 3; k++) xn += cur.t[3 * c + k] * cur.t[3 * c + k];
+            const int col = pose_col[c];
+            if (col < 0) continue;
+            for (int k = 0; k < 3; k++) cand.t[3 * c + k] = cur.t[3 * c + k] + dc[col + k];
+            rotate_right(cand.R + 9 * c, dc + col + 3);
+            for (int k = 0; k < 6; k++) sn += dc[col + k] * dc[col + k];
+        }
+        for (int v = 0; v < nv; v++) {
+            const int col = vb_col[v];
+            for (int k = 0; k < 9; k++) {
+                const T d = col >= 0 ? dc[col + k] : T(0.0);
+                cand.vb[9 * v + k] = cur.vb[9 * v + k] + d;
+                sn += d * d;
+                xn += cur.vb[9 * v + k] * cur.vb[9 * v + k];
+            }
+        }
+        for (size_t i = 0; i < (size_t)np * pd; i++) {
+            const T d = -wa * alpha * gp_all[i] / Dp_all[i] + wb * dp_gn[i];
+            if (!is_finite(d)) return false;
+            T x = cur.X[i] + d;
+            if (pd == 1 && x < rho_min) x = rho_min;
+            const T dx = x - cur.X[i];
+            sn += dx * dx;
+            xn += cur.X[i] * cur.X[i];
+            cand.X[i] = x;
+        }
+        *step_norm = vsqrt(sn);
+        *x_norm = vsqrt(xn);
         return true;
     }
 };
@@ -1027,6 +1204,8 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
         B.gc = a.array<T>(N), B.Dc = a.array<T>(N), B.rhs = a.array<T>(N), B.sc = a.array<T>(N);
         B.ftmp = a.array<T>(N), B.fd = a.array<T>(N), B.finv = a.array<T>(N), B.dc = a.array<T>(N);
         if (opt.dogleg) B.dc_gn = a.array<T>(N), B.dc_sd = a.array<T>(N);
+        if (opt.dogleg && opt.dl_full && N > 0)
+            B.gp_all = a.array<T>((size_t)np * pd), B.Dp_all = a.array<T>((size_t)np * pd), B.dp_gn = a.array<T>((size_t)np * pd);
         B.lcol = a.array<int>(max_pobs + 1);
         B.wtmp = a.array<T>((size_t)(max_pobs + 1) * 6 * pd);
         const size_t before_obs = a.used;
@@ -1133,10 +1312,18 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
     if (opt.dogleg) {
         // Powell Dogleg trust-region: factors Schur/LDLT ONCE per accepted state; rejected steps
         // shrink trust radius delta and re-blend h_sd / h_gn in O(N) without re-factoring S.
-        const T mu_gn = T(1e-6);
+        // GN damping: a near-singular point block (low-parallax Hpp) fails the factorization; shrinking
+        // delta alone never changes it, so raise mu_gn and refactor (decays back after accepted steps)
+        const T mu_gn_min = T(1e-6), mu_gn_max = T(1e2);
+        T mu_gn = mu_gn_min;
         T delta = T(1e2);
-        bool need_factor = true;
-        T gn_norm = T(0.0), sd_norm = T(0.0), sd_mod = T(0.0), gmax = T(0.0);
+        bool need_factor = true, delta_set = false;
+        int reject_run = 0;
+        T gn_norm = T(0.0), sd_norm = T(0.0), gmax = T(0.0), mq[4] = {};
+        // full-space mode: trust region in D = diag(J^T J) norm over all parameters; exact quadratic model
+        // from scalars fG = {g.sd, g.gn}, fQ = {sd'H sd, sd'H gn, gn'H gn}, fSG = <sd, gn>_D
+        const bool full = opt.dl_full && N > 0;
+        T alpha = T(0.0), gn2 = T(0.0), fG1 = T(0.0), fG2 = T(0.0), fQ11 = T(0.0), fQ12 = T(0.0), fQ22 = T(0.0), fSG = T(0.0);
         while (res.iterations < opt.max_iters) {
             if (opt.max_ops > 0 && res.iterations > 0 && ops_est >= opt.max_ops) {
                 res.message = "max ops";
@@ -1145,10 +1332,23 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
             res.iterations++;
             if (need_factor) {
                 ops_est += ops_per_iter;
-                const bool fok = B.factor_dogleg(mu_gn, &gmax, &gn_norm, &sd_norm, &sd_mod);
+                res.dl[0]++;
+                bool fok = B.factor_dogleg(mu_gn, &gmax, &gn_norm, &sd_norm, mq);
                 if (gmax <= T(opt.gradient_tol)) {
                     res.message = "gradient tolerance";
                     break;
+                }
+                if (fok && full) {
+                    T jv2 = T(0.0), gDg = T(0.0);
+                    fok = B.prep_full(mu_gn, P, &jv2, &fG2, &gn2, &gDg);
+                    if (fok) {
+                        alpha = jv2 > T(1e-30) ? gDg / jv2 : T(0.0);
+                        gn_norm = vsqrt(gn2), sd_norm = alpha * vsqrt(gDg);
+                        fG1 = -alpha * gDg, fQ11 = alpha * gDg;
+                        fQ22 = -fG2 - mu_gn * gn2;
+                        fQ12 = alpha * gDg + mu_gn * alpha * fG2;
+                        fSG = -alpha * fG2;
+                    }
                 }
                 if (!fok) {
                     res.invalid++;
@@ -1158,35 +1358,67 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
                         break;
                     }
                     delta = delta * T(0.25);
+                    mu_gn = vmin(mu_gn_max, mu_gn * T(10.0));
                     continue;
                 }
                 need_factor = false;
-                if (res.iterations == 1 && gn_norm > T(0.0)) delta = vmax(T(1.0), gn_norm);
-            }
-            T step_s_norm = T(0.0);
-            if (gn_norm <= delta) {
-                for (int i = 0; i < N; i++) B.dc[i] = B.dc_gn[i];
-                step_s_norm = gn_norm;
-            } else if (sd_norm >= delta && sd_norm > T(0.0)) {
-                const T k = delta / sd_norm;
-                for (int i = 0; i < N; i++) B.dc[i] = k * B.dc_sd[i];
-                step_s_norm = delta;
-            } else {
-                T a = T(0.0), b = T(0.0), c = sd_norm * sd_norm - delta * delta;
-                for (int i = 0; i < N; i++) {
-                    const T inv_sc = T(1.0) / B.sc[i];
-                    const T s_i = B.dc_sd[i] * inv_sc;
-                    const T d_i = (B.dc_gn[i] - B.dc_sd[i]) * inv_sc;
-                    a += d_i * d_i;
-                    b += s_i * d_i;
+                if (!delta_set && gn_norm > T(0.0)) {
+                    delta_set = true;
+                    if (opt.dl_init == 1) delta = vmax(T(1e-3), T(0.1) * gn_norm);
+                    else if (opt.dl_init == 2) delta = T(opt.dl_init_radius);
+                    else delta = vmax(T(1.0), gn_norm);
                 }
-                const T disc = vmax(T(0.0), b * b - a * c);
-                const T beta = a > T(1e-30) ? ((-b + vsqrt(disc)) / a) : T(0.0);
-                for (int i = 0; i < N; i++) B.dc[i] = B.dc_sd[i] + beta * (B.dc_gn[i] - B.dc_sd[i]);
-                step_s_norm = delta;
             }
-            T model = T(0.0), sn = T(0.0), xn = T(0.0);
-            const bool bok = B.backsub_apply(mu_gn, P, &model, &sn, &xn);
+            T step_s_norm = T(0.0), wa = T(0.0), wb = T(0.0);  // dc = wa*sd + wb*gn
+            const bool pure_gn = gn_norm <= delta;
+            T model = T(0.0), sn = T(0.0), xn = T(0.0), dd = T(0.0);
+            bool bok = false;
+            if (full) {
+                if (pure_gn) wb = T(1.0), step_s_norm = gn_norm;
+                else if (sd_norm >= delta && sd_norm > T(0.0)) wa = delta / sd_norm, step_s_norm = delta;
+                else {
+                    const T sd2 = sd_norm * sd_norm;
+                    const T a = gn2 - T(2.0) * fSG + sd2, b = fSG - sd2, c = sd2 - delta * delta;
+                    const T disc = vmax(T(0.0), b * b - a * c);
+                    const T beta = a > T(1e-30) ? ((-b + vsqrt(disc)) / a) : T(0.0);
+                    wa = T(1.0) - beta, wb = beta, step_s_norm = delta;
+                }
+                bok = B.apply_full(wa, wb, alpha, &sn, &xn);
+                model = -(wa * fG1 + wb * fG2) - T(0.5) * (wa * wa * fQ11 + T(2.0) * wa * wb * fQ12 + wb * wb * fQ22);
+            } else {
+                if (pure_gn) {
+                    for (int i = 0; i < N; i++) B.dc[i] = B.dc_gn[i];
+                    step_s_norm = gn_norm;
+                    wb = T(1.0);
+                } else if (sd_norm >= delta && sd_norm > T(0.0)) {
+                    const T k = delta / sd_norm;
+                    for (int i = 0; i < N; i++) B.dc[i] = k * B.dc_sd[i];
+                    step_s_norm = delta;
+                    wa = k;
+                } else {
+                    T a = T(0.0), b = T(0.0), c = sd_norm * sd_norm - delta * delta;
+                    for (int i = 0; i < N; i++) {
+                        const T inv_sc = T(1.0) / B.sc[i];
+                        const T s_i = B.dc_sd[i] * inv_sc;
+                        const T d_i = (B.dc_gn[i] - B.dc_sd[i]) * inv_sc;
+                        a += d_i * d_i;
+                        b += s_i * d_i;
+                    }
+                    const T disc = vmax(T(0.0), b * b - a * c);
+                    const T beta = a > T(1e-30) ? ((-b + vsqrt(disc)) / a) : T(0.0);
+                    for (int i = 0; i < N; i++) B.dc[i] = B.dc_sd[i] + beta * (B.dc_gn[i] - B.dc_sd[i]);
+                    step_s_norm = delta;
+                    wa = T(1.0) - beta, wb = beta;
+                }
+                bok = B.backsub_apply(mu_gn, P, &model, &sn, &xn, &dd);
+                // backsub's -0.5 g.d + 0.5 mu d'Dd identity holds only for the pure GN step; SD / blended
+                // steps need the full quadratic (S gn = -g gives gn'S gn = -g.gn, sd'S gn = -g.sd)
+                if (bok && !pure_gn)
+                    model = mq[0] - (wa * mq[1] + wb * mq[2]) - T(0.5) * (wa * wa * mq[3] - T(2.0) * wa * wb * mq[1] - wb * wb * mq[2]) +
+                            T(0.5) * mu_gn * dd;
+            }
+            const int kind = pure_gn ? 0 : (wb > T(0.0) ? 1 : 2);
+            res.dl[1 + kind]++;
             if (!bok || !(model > T(0.0)) || !is_finite(model)) {
                 delta = delta * T(0.5);
                 if (delta < T(1e-8)) {
@@ -1214,19 +1446,43 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
                 }
             }
             const T quality = valid ? (cost - new_cost) / model : T(-1.0);
-            if (valid && quality > T(kMinRelDecrease)) {
+            const bool accept = valid && quality > T(kMinRelDecrease);
+            T cam2 = T(0.0);
+            for (int i = 0; i < N; i++) cam2 += B.dc[i] * B.dc[i];
+            const T pt2 = vmax(T(0.0), sn * sn - cam2);
+            if (accept) res.dl[kind == 0 ? 4 : 5]++;
+            else {
+                if (!(quality > T(0.0))) res.dl[6]++;
+                if (pt2 > cam2) res.dl[7]++;
+                if (res.successful == 0 && res.dl[1] + res.dl[2] + res.dl[3] == 1) res.dl[8]++;
+            }
+            if (opt.dl_trace)
+                std::fprintf(stderr, "dlit %d %c d %.3g gn %.3g sd %.3g rho %.3g cam %.3g pt %.3g mu %.1e %s\n", res.iterations, "GBS"[kind],
+                             to_d(delta), to_d(gn_norm), to_d(sd_norm), to_d(quality), std::sqrt(to_d(cam2)), std::sqrt(to_d(pt2)),
+                             to_d(mu_gn), accept ? "acc" : "rej");
+            if (accept) {
                 std::swap(B.cur, B.cand);
                 cost = new_cost;
-                if (quality > T(0.75)) delta = vmax(delta, T(3.0) * step_s_norm);
+                if (quality > T(0.75)) delta = vmax(delta, T(opt.dl_grow) * step_s_norm);
                 else if (quality < T(0.25)) delta = delta * T(0.5);
                 if (delta > T(kMaxRadius)) delta = T(kMaxRadius);
+                mu_gn = vmax(mu_gn_min, mu_gn * T(0.1));
                 res.successful++;
                 need_factor = true;
+                reject_run = 0;
             } else {
                 delta = delta * T(0.5);
                 if (delta < T(1e-8)) {
                     res.message = "radius underflow";
                     break;
+                }
+                // delta only bounds the camera step; points still take the back-substituted Newton step
+                // with mu_gn damping, so a bad low-parallax point keeps failing. Raise mu_gn and refactor.
+                if (opt.dl_rej_raise > 0 && ++reject_run >= opt.dl_rej_raise) {
+                    mu_gn = vmin(mu_gn_max, vmax(T(opt.dl_mu_floor), mu_gn * T(10.0)));
+                    need_factor = true;
+                    reject_run = 0;
+                    res.dl[9]++;
                 }
             }
         }

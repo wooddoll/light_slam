@@ -139,7 +139,7 @@
 | `img.eq` | `0` | `0` / `0` / `0` | `기각` | 검출·KLT 전 밝기 정규화 (`0`=없음, `1`=`equalizeHist`, `2`=지연 히스토그램 LUT) | `slam/system.cpp`: `System::normalize_brightness` | **M2 §6.4**: `1`/`2` 모두 clean ATE 0.079→0.124/0.128 m, 리셋 20→30, 섭동 `V1_03`/`V2_03` 다수 붕괴로 기각. |
 | `img.eq_ema` | `0.5` | `0.5` / `0.5` / `0.5` | `기본(인프라)` | `img.eq=2` 사용 시 이전 프레임 히스토그램 EMA 가중치 | `slam/system.cpp`: `System::normalize_brightness` | `img.eq=2` 종속 파라미터(`img.eq=0`으로 비활성). |
 | `klt.fallback` | `0` | `0` / `0` / `0` | `기각` | KF 추적 실패 시 KLT 포즈가 유지되면(`>= klt.min`) KF 없이 KLT 포즈 유지 (`1`=on) | `slam/system.cpp`: `System::track` | **M2 §6.2**: `MH_05` 리셋 1→3, `MH_01` ATE 0.024→0.088 m 악화로 기각. |
-| `klt.carry` | `1` | `1` / `1` / `1` | `기각` | ORB KF에서 재매칭 안 된 KLT 트랙 중 포즈에 부합하는 트랙 유지 (`1`=on; `gftt` 미사용) | `slam/system_track.cpp`: `System::klt_seed` | **M2 §5.1**: ORB+KLT 브리지(`front.klt=1`) 경로에서 혼재된 결과로 `front.klt`와 함께 사실상 비사용. |
+| `klt.carry` | `1` | `1` / `1` / `1` | `기본(인프라)` | ORB KF에서 재매칭 안 된 KLT 트랙 중 포즈에 부합하는 트랙 유지 (`1`=on; `gftt` 미사용) | `slam/system_track.cpp`: `System::klt_seed` | **M2 §5.1**: ORB+KLT 브리지(`front.klt=1`) 경로에서 혼재된 결과로 `front.klt`와 함께 사실상 비사용. |
 | `klt.predict` | `1` | `1` / `1` / `1` | `채택(M7)` | 모션 모델 포즈로부터 KLT 초기 픽셀 흐름 예측 (`1`=on) | `slam/system_track.cpp`: `System::klt_track` | M2부터 코드 기본 `1`로 채택되어 고속 회전 시 KLT 탐색 반경 부담 경감. |
 | `klt.pred_distort` | `0` | `0` / `0` / `0` | `기각` | `klt.predict` 시 KB4/어안 왜곡 재투영으로 초기 LK 흐름 계산 (`1`=on) | `slam/system_track.cpp`: `System::klt_track` | **M3 §16.2** (로봇 16): ATE4 0.177→0.201 m, RPE1 7.98→8.38% 악화로 기각. |
 
@@ -263,7 +263,7 @@
 | `ba.max_ops` | `0` | `0` / `0` / `0` | `opt-in` | 자체 BA 커널 패스당 연산량 예산 상한 (`0`=무제한) | `slam/kernel/ba_kernel.cpp`: `ba_solve`; `slam/optimizer.cpp`: `run_ba_kern` | **M7 §3.2**: 엄격한 프레임별 연산 상한이 필요한 임베디드 DSP 환경용 opt-in. |
 | `ba.cull_sigma` | `0` | `0` / `0` / `0` | `기각` | 자체 BA 커널에서 관측 ≤3개 점 중 Schur 불확실성 `sqrt(tr(Hpp^-1)) > sigma` (m) 제거 (`0`=off) | `slam/kernel/ba_kernel.cpp`: `T::backsub_apply`; `slam/optimizer.cpp`: `run_ba_kern` | **M7 §7.1**: `0.5 m` 시험 시 `V1_01` cov 0.96→0.90, `V1_03` 리셋 0→1 발생으로 기각(`0` 유지). |
 | `ba.max_pts_grid` | `0` | `0` / `0` / `0` | `opt-in` | 로컬 BA 포인트 8×6 공간 균형 격자 상한 (`0`=무제한) | `slam/optimizer.cpp`: `local_ba` | **M7 §7.3** (EuRoC 4): `800`에서 `ba_ms` 63→47.6 ms·`ba_idm_kb` 202→152 KB; `600+free=12`에서 `ba_arena` 205.4 KB(<256 KB 완전 상주)·35.5 ms. |
-| `ba.dogleg` | `0` | `0` / `0` / `0` | `기각` | 자체 BA 커널 Powell Dogleg 신뢰영역 솔버 (`0`=LM) | `slam/kernel/ba_kernel.cpp`: `ba_solve`; `slam/optimizer.cpp`: `run_ba_kern` | **M7 §8.7**: `ba_ms` −25~40% 단축되나 저시차 점 고정 `mu_gn=1e-6`에서 `Hpp` 특이로 `ba_reject` 폭증(0→78), 리셋 4→42·`V2_03` cov 0.85→0.21로 기각. |
+| `ba.dogleg` | `0` | `0` / `0` / `0` | `기각` | 자체 BA 커널 Powell Dogleg 신뢰영역 솔버 (`0`=LM) | `slam/kernel/ba_kernel.cpp`: `ba_solve`; `slam/optimizer.cpp`: `run_ba_kern` | **M7 §8.7**: `ba_ms` −25~40% 단축되나 저시차 점 고정 `mu_gn=1e-6`에서 `Hpp` 특이로 `ba_reject` 폭증(0→78), 리셋 4→42·`V2_03` cov 0.85→0.21로 기각. **M7 §8.20**: 버그 3개(분해 실패 반복, SD/혼합 모델 식, 점 스텝 비제한) 수정 후 리셋 robot 32→42·EuRoC 9→8, `rpe1` +3~5%. 같은 문제 shadow 비교에서 카메라 공간은 구조적으로 점 스텝이 반경 밖, 전체 공간(`2`, Ceres 방식)도 LM보다 꼬리 비용이 크고 분해 수 이득 3~5%뿐 → 기각 유지 (`0`=LM, `1`=카메라 공간, `2`=전체 공간). |
 
 ---
 

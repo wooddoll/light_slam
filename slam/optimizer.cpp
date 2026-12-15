@@ -553,8 +553,38 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
     ko.max_iters = iters1;
     ko.model_stop = p.model_stop;
     ko.max_ops = p.max_ops;
-    ko.dogleg = p.dogleg;
+    ko.dogleg = p.dogleg != 0;
+    ko.dl_full = p.dogleg == 2;
+    if (ko.dl_full) ko.dl_rej_raise = 0;
+    // LS_DL_SHADOW="init,grow,raise,floor,radius,full;...": also solve a copy of each LM pass with dogleg
+    // variants and log both results (trajectory unaffected). LS_DL_TRACE=1 adds per-iteration lines.
+    const char *shadow_env = p.dogleg ? nullptr : std::getenv("LS_DL_SHADOW");
+    auto shadow = [&](int pass, const kern::KProblem &Pin, const kern::KResult &lm) {
+        if (!shadow_env) return;
+        std::string spec(shadow_env);
+        size_t b = 0;
+        for (int v = 0; b <= spec.size(); v++) {
+            size_t e = spec.find(';', b);
+            if (e == std::string::npos) e = spec.size();
+            kern::KOptions so = ko;
+            so.dogleg = true;
+            so.dl_trace = std::getenv("LS_DL_TRACE") != nullptr;
+            int full = 0;
+            std::sscanf(spec.substr(b, e - b).c_str(), "%d,%lf,%d,%lf,%lf,%d", &so.dl_init, &so.dl_grow, &so.dl_rej_raise, &so.dl_mu_floor,
+                        &so.dl_init_radius, &full);
+            so.dl_full = full != 0;
+            kern::KProblem Pc = Pin;
+            const kern::KResult d = kern_ba(code, Pc, so);
+            std::fprintf(stderr, "dlsh %d %d lm %d %d %.6g %.6g dl %d %d %.6g %d", pass, v, lm.iterations, lm.successful, lm.cost0, lm.cost1,
+                         d.iterations, d.successful, d.cost1, d.usable ? 1 : 0);
+            for (int k = 0; k < 10; k++) std::fprintf(stderr, " %d", d.dl[k]);
+            std::fprintf(stderr, " %s\n", d.message);
+            b = e + 1;
+        }
+    };
+    const kern::KProblem P_pass1 = shadow_env ? P : kern::KProblem();
     kern::KResult r1 = kern_ba(code, P, ko), r = r1;
+    shadow(1, P_pass1, r1);
     st.cost0 = r1.cost0;
     KernelStats &ks = kernel_stats();
     ks.ba_iters += r1.iterations, ks.ba_dim = std::max(ks.ba_dim, r1.n_dim);
@@ -573,7 +603,9 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
                          !P.zupts.empty() || !P.wheels.empty() || !P.wrels.empty();
     if (any_res) {
         ko.max_iters = iters2;
+        const kern::KProblem P_pass2 = shadow_env ? P : kern::KProblem();
         r = kern_ba(code, P, ko);
+        shadow(2, P_pass2, r);
         ks.ba_iters += r.iterations, ks.ba_dim = std::max(ks.ba_dim, r.n_dim);
         ks.ba_arena = std::max(ks.ba_arena, r.arena_bytes);
         ks.ba_idm = std::max(ks.ba_idm, r.idm_bytes);

@@ -43,7 +43,7 @@ void SystemParams::declare(Config *c)
     c->declare("ba.max_ops", "0", "M7-4 own kernel op budget per BA pass (0 = off)");
     c->declare("ba.cull_sigma", "0", "M7-9 own kernel: cull <=3-obs points with Schur sigma = sqrt(tr(Hpp^-1)) > this (m, 0 = off)");
     c->declare("ba.max_pts_grid", "0", "M7-11b: spatially balanced 8x6 grid cap on local BA points (0 = off)");
-    c->declare("ba.dogleg", "0", "Powell Dogleg trust-region BA solver (reuses Schur/LDLT on rejected steps; 0 = LM)");
+    c->declare("ba.dogleg", "0", "Powell Dogleg trust-region BA solver (0 = LM, 1 = camera-space radius, 2 = full-space radius incl. points)");
     c->declare("track.pose_kernel", "ceres", "M7 pose-only solver: ceres | f64 | f32 | f32c (own kernel)");
     c->declare("track.pose_passes", "2", "pose-only outlier reclassification passes (default 2, ORB-SLAM3 = 4)");
     c->declare("klt.kernel", "opencv", "M7-6 KLT tracker: opencv | own (float32 IC-LK + Arena)");
@@ -291,7 +291,7 @@ SystemParams SystemParams::from(const Config &c)
     p.ba.max_ops = (long long)c.integer("ba.max_ops");
     p.ba.cull_sigma = c.num("ba.cull_sigma");
     p.ba.max_pts_grid = c.integer("ba.max_pts_grid");
-    p.ba.dogleg = c.integer("ba.dogleg") != 0;
+    p.ba.dogleg = c.integer("ba.dogleg");
     p.pose_kernel = c.str("track.pose_kernel");
     p.track_pose_passes = std::max(1, c.integer("track.pose_passes"));
     for (const std::string *k : {&p.ba.kernel, &p.pose_kernel})
