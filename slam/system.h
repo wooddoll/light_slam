@@ -245,6 +245,10 @@ struct SystemParams {
     double wheel_slip_v = 0.5;
     bool wheel_init = true;
     bool wheel_calib_scale = false;
+    bool wheel_rel = false;           // wheel-gyro relative position factor in the local BA (kernel BA)
+    double wheel_rel_sigma0 = 0.02;   // m
+    double wheel_rel_sigma_k = 0.03;  // x path length
+    bool track_wheel_pred = false;    // after vi.init: motion model = wheel-gyro dead reckoning
     // M6: tracking failure recovery (state/cov output, health gate, 4-DoF PnP reloc, submap split/merge)
     bool out_state = false;
     bool track_coast_output = false;
@@ -347,6 +351,7 @@ private:
     double vel_dt_ = 0;  // time span of vel_
     int n_suspect_ = 0;  // consecutive suspect frames
     SE3 predict() const;  // motion model pose of cur_ from last_
+    bool wheel_predict(SE3 *T_cw) const;  // track.wheel_pred: cur_ pose from last_ by wheel-gyro dead reckoning
     // gyro rotation R_{b(t0) <- b(t1)} (zero bias), false without IMU coverage
     bool gyro_delta(double t0, double t1, Mat3 *dR) const;
     Mat3 gyro_cam_delta(const Mat3 &dRb) const;  // camera rotation R_{c(t1) <- c(t0)}

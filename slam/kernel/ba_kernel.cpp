@@ -332,6 +332,71 @@ struct Ba {
         }
     }
 
+    // ---- wheel-gyro relative position residual (KWheelRel) -----------------------------------
+    // r[3]; Jpi, Jpj 3x6 camera tangent (dt, dtheta), may be null
+    void wrel(const St<T> &s, const KWheelRel &f, T *r, T *Jpi, T *Jpj) const
+    {
+        T Rcb[9], tcb[3], Rwb[2][9], p[2][3], Rc[2][9];
+        for (int k = 0; k < 9; k++) Rcb[k] = T(P.R_cb[k]);
+        for (int k = 0; k < 3; k++) tcb[k] = T(P.t_cb[k]);
+        const int cs[2] = {f.ci, f.cj};
+        for (int q = 0; q < 2; q++) {
+            const T *R = s.R + 9 * cs[q], *t = s.t + 3 * cs[q];
+            for (int k = 0; k < 9; k++) Rc[q][k] = R[k];
+            T w[3];
+            for (int k = 0; k < 3; k++) w[k] = tcb[k] - t[k];
+            mtm(R, Rcb, Rwb[q]);
+            mtv(R, w, p[q]);
+        }
+        T d[3], a[3];
+        for (int k = 0; k < 3; k++) d[k] = p[1][k] - p[0][k];
+        mtv(Rwb[0], d, a);
+        const T w = T(f.w);
+        for (int k = 0; k < 3; k++) r[k] = w * (a[k] - T(f.dp[k]));
+        if (!Jpi) return;
+        // body Jacobian (3 x 12): columns [phi_i, p_i, phi_j, p_j]
+        T Jb[36];
+        for (int k = 0; k < 36; k++) Jb[k] = T(0.0);
+        T Sa[9];
+        skew(a, Sa);
+        for (int i = 0; i < 3; i++)
+            for (int k = 0; k < 3; k++) {
+                const T rit = Rwb[0][3 * k + i];  // R_wbi^T
+                Jb[12 * i + k] = w * Sa[3 * i + k];
+                Jb[12 * i + 3 + k] = -w * rit;
+                Jb[12 * i + 9 + k] = w * rit;
+            }
+        T *Jp_[2] = {Jpi, Jpj};
+        for (int q = 0; q < 2; q++) {
+            const int c0 = 6 * q;
+            T X1[9], X2[9];  // -R_cw^T ; -R_cb^T R_cw
+            for (int i = 0; i < 3; i++)
+                for (int k = 0; k < 3; k++) X1[3 * i + k] = -Rc[q][3 * k + i];
+            mtm(Rcb, Rc[q], X2);
+            for (int k = 0; k < 9; k++) X2[k] = -X2[k];
+            T Sp[9];
+            skew(p[q], Sp);
+            for (int i = 0; i < 3; i++) {
+                const T *jphi = Jb + i * 12 + c0, *jp = jphi + 3;
+                for (int k = 0; k < 3; k++) {
+                    Jp_[q][6 * i + k] = jp[0] * X1[k] + jp[1] * X1[3 + k] + jp[2] * X1[6 + k];
+                    Jp_[q][6 * i + 3 + k] = jphi[0] * X2[k] + jphi[1] * X2[3 + k] + jphi[2] * X2[6 + k] + jp[0] * Sp[k] + jp[1] * Sp[3 + k] + jp[2] * Sp[6 + k];
+                }
+            }
+        }
+    }
+    void acc_wrel(const KWheelRel &f)
+    {
+        T r[3], Jpi[18], Jpj[18];
+        wrel(cur, f, r, Jpi, Jpj);
+        const T sw = huber_sqrt_w(r[0] * r[0] + r[1] * r[1] + r[2] * r[2], T(f.huber));
+        for (int k = 0; k < 3; k++) r[k] = r[k] * sw;
+        for (int k = 0; k < 18; k++) Jpi[k] = Jpi[k] * sw, Jpj[k] = Jpj[k] * sw;
+        const int cols[2] = {pose_col[f.ci], pose_col[f.cj]}, dims[2] = {6, 6};
+        const T *Js[2] = {Jpi, Jpj};
+        acc_res_packed(S, Dc, gc, 3, r, 2, cols, dims, Js, dims);
+    }
+
     // ---- cost ------------------------------------------------------------------------
     // false if a visual residual is not evaluable (point behind a camera)
     bool cost(const St<T> &s, T *out) const
@@ -365,6 +430,11 @@ struct Ba {
         for (const KWheel &f : P.wheels) {
             T r[3];
             wheel(s, f, r, nullptr, nullptr);
+            total += huber_rho(r[0] * r[0] + r[1] * r[1] + r[2] * r[2], T(f.huber));
+        }
+        for (const KWheelRel &f : P.wrels) {
+            T r[3];
+            wrel(s, f, r, nullptr, nullptr);
             total += huber_rho(r[0] * r[0] + r[1] * r[1] + r[2] * r[2], T(f.huber));
         }
         *out = T(0.5) * total;
@@ -513,6 +583,7 @@ struct Ba {
                 const T *Js[2] = {Jp, Jv};
                 acc_res_packed(S, Dc, gc, 3, r, 2, cols, dims, Js, dims);
             }
+            for (const KWheelRel &f : P.wrels) acc_wrel(f);
         }
         for (int i = 0; i < N; i++) {
             gmax = vmax(gmax, vabs(gc[i]));
@@ -739,6 +810,7 @@ struct Ba {
                 const T *Js[2] = {Jp, Jv};
                 acc_res_packed(S, Dc, gc, 3, r, 2, cols, dims, Js, dims);
             }
+            for (const KWheelRel &f : P.wrels) acc_wrel(f);
         }
         for (int i = 0; i < N; i++) {
             gmax = vmax(gmax, vabs(gc[i]));
@@ -1557,12 +1629,26 @@ void ba_eval_wheel(const KProblem &P, int f, double *r, double *J)
     }
 }
 
+template <class T>
+void ba_eval_wrel(const KProblem &P, int f, double *r, double *J)
+{
+    Hook<T> h(P);
+    T r_[3], Jpi[18], Jpj[18];
+    h.B.wrel(h.B.cur, P.wrels[f], r_, Jpi, Jpj);
+    for (int i = 0; i < 3; i++) {
+        r[i] = to_d(r_[i]);
+        for (int k = 0; k < 6; k++) J[12 * i + k] = to_d(Jpi[6 * i + k]), J[12 * i + 6 + k] = to_d(Jpj[6 * i + k]);
+    }
+}
+
 template bool ba_eval_vis<double>(const KProblem &, int, double *, double *, double *, double *);
 template bool ba_eval_vis<float>(const KProblem &, int, double *, double *, double *, double *);
 template void ba_eval_imu<double>(const KProblem &, int, double *, double *);
 template void ba_eval_imu<float>(const KProblem &, int, double *, double *);
 template void ba_eval_wheel<double>(const KProblem &, int, double *, double *);
 template void ba_eval_wheel<float>(const KProblem &, int, double *, double *);
+template void ba_eval_wrel<double>(const KProblem &, int, double *, double *);
+template void ba_eval_wrel<float>(const KProblem &, int, double *, double *);
 
 template KResult ba_solve<float>(KProblem &, const KOptions &);
 template KResult ba_solve<double>(KProblem &, const KOptions &);

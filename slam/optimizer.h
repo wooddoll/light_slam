@@ -74,6 +74,12 @@ struct ImuBa {
     double wheel_sigma_nh = 0.05;
     double wheel_huber = 2.0;
     double wheel_scale = 1.0;
+    // wheel.rel: wheel-gyro relative position factor on IMU-linked keyframe pairs (kernel BA only),
+    // sigma = rel_sigma0 + rel_sigma_k * path length
+    const std::vector<OdomSample> *odom = nullptr;
+    bool wheel_rel = false;
+    double wheel_rel_sigma0 = 0.02;
+    double wheel_rel_sigma_k = 0.03;
 };
 
 struct BaStats {

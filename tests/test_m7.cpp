@@ -398,6 +398,68 @@ void test_factor_hooks()
         EXPECT(max_w_f < 1e-3);
         std::printf("1d hook_wheel: max_err_f64_vs_ceres=%.2e, max_rel_f32_vs_f64=%.2e\n", max_w_d, max_w_f);
     }
+
+    // 1e. Wheel-gyro relative position: dead reckoning on an arc + factor Jacobian vs numeric
+    {
+        std::vector<ImuSample> im;
+        std::vector<OdomSample> od;
+        const double vx = 1.0, wz = 0.5;
+        for (int k = 0; k <= 400; k++) {
+            ImuSample s{};
+            s.t = 0.005 * k, s.gyr[2] = wz, s.acc[2] = 9.81;
+            im.push_back(s);
+        }
+        for (int k = 0; k <= 40; k++) od.push_back({0.05 * k, vx, wz});
+        Mat3 dR;
+        Vec3 dp;
+        double dist = 0;
+        EXPECT(wheel_gyro_delta(im, od, 0.0, 2.0, Vec3::Zero(), SE3(), 1.0, &dR, &dp, &dist));
+        const Vec3 dp_true(std::sin(wz * 2.0) / wz, (1 - std::cos(wz * 2.0)) / wz, 0.0);
+        const double e_dr = (dp - dp_true).norm() + (dR - so3_exp(Vec3(0, 0, wz * 2.0))).norm() + std::abs(dist - 2.0);
+        EXPECT(e_dr < 1e-6);
+
+        const SE3 T_bc(so3_exp(Vec3(-1.4, 0.1, -0.2)), Vec3(0.03, 0.02, -0.01));
+        const SE3 T_cb = T_bc.inv();
+        const SE3 Tcw_i(so3_exp(Vec3(0.2, -0.3, 0.5)), Vec3(1.2, -0.5, 0.3));
+        const SE3 Tcw_j(so3_exp(Vec3(0.25, -0.1, 0.9)), Vec3(0.4, 0.6, -0.2));
+        kern::KProblem P;
+        put_mat(T_cb.R, P.R_cb);
+        for (int k = 0; k < 3; k++) P.t_cb[k] = T_cb.t[k], P.G[k] = kG[k];
+        P.cams.push_back(make_kcam(Tcw_i, 1, -1));
+        P.cams.push_back(make_kcam(Tcw_j, 1, -1));
+        kern::KWheelRel wr;
+        wr.ci = 0, wr.cj = 1, wr.dp[0] = 0.3, wr.dp[1] = -0.2, wr.dp[2] = 0.05, wr.w = 20.0, wr.huber = 0.0;
+        P.wrels.push_back(wr);
+        double r0[3], J[36], r_f[3], J_f[36];
+        kern::ba_eval_wrel<double>(P, 0, r0, J);
+        kern::ba_eval_wrel<float>(P, 0, r_f, J_f);
+        // residual vs direct body-frame formula
+        const SE3 Twb_i = Tcw_i.inv() * T_cb, Twb_j = Tcw_j.inv() * T_cb;
+        const Vec3 r_ref = 20.0 * (Twb_i.R.transpose() * (Twb_j.t - Twb_i.t) - Vec3(0.3, -0.2, 0.05));
+        double e_r = 0;
+        for (int k = 0; k < 3; k++) e_r = std::max(e_r, std::abs(r0[k] - r_ref[k]));
+        // numeric Jacobian: R <- R Exp(dtheta), t <- t + dt, tangent (dt, dtheta)
+        const double h = 1e-6;
+        double e_j = 0;
+        for (int c = 0; c < 2; c++)
+            for (int d = 0; d < 6; d++) {
+                kern::KProblem Q = P;
+                SE3 T = c == 0 ? Tcw_i : Tcw_j;
+                Vec3 e = Vec3::Zero();
+                e[d % 3] = h;
+                if (d < 3) T.t += e;
+                else T.R = T.R * so3_exp(e);
+                Q.cams[c] = make_kcam(T, 1, -1);
+                double r1[3], Jx[36];
+                kern::ba_eval_wrel<double>(Q, 0, r1, Jx);
+                for (int i = 0; i < 3; i++) e_j = std::max(e_j, std::abs((r1[i] - r0[i]) / h - J[12 * i + 6 * c + d]));
+            }
+        const double max_wr_f = std::max(max_err_f32_f64(r_f, r0, 3), max_err_f32_f64(J_f, J, 36));
+        EXPECT(e_r < 1e-9);
+        EXPECT(e_j < 1e-4);
+        EXPECT(max_wr_f < 1e-3);
+        std::printf("1e hook_wrel: arc_err=%.2e res_err=%.2e jac_num_err=%.2e max_rel_f32_vs_f64=%.2e\n", e_dr, e_r, e_j, max_wr_f);
+    }
 }
 
 // ----------------------------------------------------------------------------

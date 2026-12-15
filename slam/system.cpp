@@ -206,6 +206,10 @@ void SystemParams::declare(Config *c)
     c->declare("wheel.slip_v", "0.5", "wheel.enable: max |v_est_x - v_wheel_x| (m/s) before rejecting as slip (0 = off)");
     c->declare("wheel.init", "1", "wheel.enable: use wheel-integrated distance for immediate metric scale in vi_init (1 = on)");
     c->declare("wheel.calib_scale", "0", "wheel.enable: low-frequency online wheel radius scale EMA (1 = on)");
+    c->declare("wheel.rel", "0", "wheel.enable + vi.ba: wheel-gyro dead-reckoned relative position between IMU-linked keyframes as a local BA factor (1 = on; ba.kernel f32/f64 only)");
+    c->declare("wheel.rel_sigma0", "0.02", "wheel.rel: position sigma constant part (m)");
+    c->declare("wheel.rel_sigma_k", "0.03", "wheel.rel: position sigma per travelled distance (fraction of the path length)");
+    c->declare("track.wheel_pred", "0", "wheel.enable, after vi.init: motion model = wheel-gyro dead reckoning from the last frame (1 = on; falls back to the constant-velocity model)");
     c->declare("reloc.prev", "0", "M4: freeze the last good map on reset and relocalize into it with MIH + PnP (0 = off, 1 = during NotInit, 2 = also on keyframe frames before vi.init)");
     c->declare("reloc.lost", "0", "M4: MIH + PnP relocalization against the current map during State::Lost before reset (1 = on)");
     c->declare("reloc.prev_min_kfs", "10", "reloc.prev: minimum keyframes to freeze a map on reset");
@@ -402,6 +406,13 @@ SystemParams SystemParams::from(const Config &c)
     p.wheel_slip_v = c.num("wheel.slip_v");
     p.wheel_init = c.integer("wheel.init") != 0;
     p.wheel_calib_scale = c.integer("wheel.calib_scale") != 0;
+    p.wheel_rel = c.integer("wheel.rel") != 0;
+    p.wheel_rel_sigma0 = c.num("wheel.rel_sigma0");
+    p.wheel_rel_sigma_k = c.num("wheel.rel_sigma_k");
+    p.track_wheel_pred = c.integer("track.wheel_pred") != 0;
+    if ((p.wheel_rel || p.track_wheel_pred) && !p.wheel_enable) throw std::runtime_error("wheel.rel / track.wheel_pred need wheel.enable");
+    if (p.wheel_rel && p.ba.kernel == "ceres") throw std::runtime_error("wheel.rel needs ba.kernel f32 | f64 | f32c");
+    if (p.wheel_rel && !(p.wheel_rel_sigma0 > 0)) throw std::runtime_error("wheel.rel_sigma0 must be > 0");
     p.out_state = c.integer("out.state") != 0;
     p.track_coast_output = c.integer("track.coast_output") != 0;
     p.health_max_vel = c.num("health.max_vel");
@@ -2066,6 +2077,8 @@ void System::initialize()
 SE3 System::predict() const
 {
     if (pred_ok_ && p_.track_vi_pred_mode == 1) return pred_prior_.T_cw;  // track.vi_pred 1: the IMU prediction is the motion model
+    SE3 Tw;
+    if (wheel_predict(&Tw)) return Tw;
     SE3 v = vel_;
     if (p_.vel_dt && vel_dt_ > 0) {
         const double k = (cur_.t - last_.t) / vel_dt_;
@@ -2077,10 +2090,23 @@ SE3 System::predict() const
     return v * last_.T_cw;
 }
 
+// track.wheel_pred: body motion from the gyro (frame bias) and the wheel speed, metric (after vi.init)
+bool System::wheel_predict(SE3 *T_cw) const
+{
+    if (!p_.track_wheel_pred || !has_wheel_ || !vi_done_fg()) return false;
+    Mat3 dR;
+    Vec3 dp;
+    double dist;
+    if (!wheel_gyro_delta(imu_buf_, odom_buf_, last_.t, cur_.t, gyro_bias_, T_bi_, wheel_scale_, &dR, &dp, &dist)) return false;
+    *T_cw = cam_.T_bc.inv() * SE3(dR, dp).inv() * cam_.T_bc * last_.T_cw;
+    return true;
+}
+
 int System::klt_track(const std::vector<cv::Mat> &pyr)
 {
     const auto t0 = std::chrono::steady_clock::now();
-    const SE3 Tp = have_vel_ || (pred_ok_ && p_.track_vi_pred_mode == 1) ? predict() : last_.T_cw;
+    SE3 Tw;
+    const SE3 Tp = have_vel_ || (pred_ok_ && p_.track_vi_pred_mode == 1) || wheel_predict(&Tw) ? predict() : last_.T_cw;
     std::vector<cv::Point2f> p1 = klt_pts_;
     int flags = 0;
     if (p_.klt_predict && have_vel_) {
@@ -2788,6 +2814,7 @@ void System::local_mapping(KeyFrame *kf)
         auto t0 = std::chrono::steady_clock::now();
         ImuBa ib;
         std::vector<ImuSample> ibuf;
+        std::vector<OdomSample> obuf;
         const bool use_imu = p_.vi_ba && vi_done_;
         if (use_imu) {
             ibuf = vi_imu_to(kf->t);
@@ -2811,6 +2838,16 @@ void System::local_mapping(KeyFrame *kf)
                 ib.wheel_sigma_nh = p_.wheel_sigma_nh;
                 ib.wheel_huber = p_.wheel_huber;
                 ib.wheel_scale = wheel_scale_;
+                if (p_.wheel_rel) {
+                    {
+                        std::lock_guard<std::mutex> olk(imu_mtx_);  // the foreground appends odom_buf_
+                        obuf.assign(odom_buf_.begin(), odom_buf_.end());
+                    }
+                    ib.odom = &obuf;
+                    ib.wheel_rel = true;
+                    ib.wheel_rel_sigma0 = p_.wheel_rel_sigma0;
+                    ib.wheel_rel_sigma_k = p_.wheel_rel_sigma_k;
+                }
             }
         }
         const BaStats st = local_ba(map_, kf, cam_, pyr_, p_.ba, use_imu ? &ib : nullptr);

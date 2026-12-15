@@ -6,8 +6,8 @@
 
 ## 1. 개요 및 범례
 
-- **총 선언 옵션 수:** **245개**
-  - `slam/system.cpp` (`SystemParams::declare`): **238개**
+- **총 선언 옵션 수:** **249개**
+  - `slam/system.cpp` (`SystemParams::declare`): **242개**
   - `apps/run_seq.cpp` (`declare_options`): **7개** (`run.mode`, `run.max_frames`, `run.load_images`, `run.cv_threads`, `gt.scale`, `gt.kf_every`, `imu.td`)
 - **M7 프리셋 상속 구조:** 상위 프리셋이 하위 마일스톤 프리셋을 `include` 체인으로 상속하며, 동일 키는 가장 마지막에 선언된 값이 최종 적용됩니다.
   - **`config/m7_euroc.cfg`** (드론/고동적 VIO + 100% 자체 커널):
@@ -74,7 +74,7 @@
 
 ---
 
-## 4. 서브시스템별 전체 옵션 레퍼런스 (244개 전수 수록)
+## 4. 서브시스템별 전체 옵션 레퍼런스 (249개 전수 수록)
 
 ### 4.1 실행·출력·진단·스레딩 (`run.*`, `gt.*`, `out.*`, `diag.*`, `sys.*` — 12 개)
 
@@ -145,7 +145,7 @@
 
 ---
 
-### 4.3 매칭·추적·건강 게이트 (`match.*`, `track.*`, `health.*` — 34개)
+### 4.3 매칭·추적·건강 게이트 (`match.*`, `track.*`, `health.*` — 36개)
 
 | 옵션 | 기본값 | M7 (EuRoC / Robot / Wheel) | 상태 | 목적 | 구현 위치 | 데이터셋별 A/B 결과 및 적용/비적용 이유 |
 |---|---|---|---|---|---|---|
@@ -174,6 +174,7 @@
 | `track.vi_prior_p` | `0.02` | `0.02` / `0.02` / `0.02` | `기본(인프라)` | `track.vi_pred` Pose-Only IMU 사전 인자 카메라 중심 위치 표준편차 (m) | `slam/system.cpp`: `System::vi_frame_predict` | **M3 §15, §17**: `m5g` 약한 프레임 prior 조합의 기본 위치 표준편차(`0.01 m` 강결합은 기각). |
 | `track.vi_coast_s` | `0` | **`0.6`** / **`0.6`** / **`0.6`** | `채택(M7)` | `vi.init` 후 추적 손실 시 로컬 맵 투영 복구용 IMU 포즈 전파 최대 시간 (s) | `slam/system.cpp`: `finish`, `track`, `vi_frame_predict`, `vi_frame_update` | **M3 §17 + M6 §3**: M3 `0.5 s` 채택 후 M6에서 20 Hz 0.5 s 암전 복귀(0.55 s) 커버를 위해 `0.6 s`로 확장. |
 | `track.vi_motion_map` | `0` | **`1`** / **`1`** / **`1`** | `채택(M7)` | `vi.init` 후 KLT 실패 시 `track_motion_map`이 IMU 예측 포즈 사용 (`1`=on) | `slam/system.cpp`: `track`, `track_motion_map`, `vi_frame_predict`, `vi_frame_update` | **M3 §17**: `m5g` 코스트/복구 패키지로 채택되어 `V2_03` 리셋 및 로봇 저질감 구간 복구율 개선. |
+| `track.wheel_pred` | `0` | `0` / `0` / `0` | `실험적` | `vi.init` 후 모션 모델을 휠-자이로 추측항법으로 (`1`=on; `wheel.enable` 필요, 실패 시 등속 모델) | `slam/system.cpp`: `predict`, `wheel_predict`, `klt_track` | **M7 §8.16**: Robot 16 리셋 50→43, `rpe1` 8.85→8.78%, 단 `home1-3` `ate6` 0.25→0.74 m. |
 | `track.vi_bg` | `0` | `0` / `0` / `0` | `기각` | 자이로 예측에 최신 KF의 IMU BA/정렬 자이로 바이어스 반영 (`1`=on) | `slam/system.cpp`: `System::run_kf_backend` | **M3 §11**: 섭동 100 리셋 263→267, clean `MH_02`/`05` 혼돈성 악화로 RPE gm +13%, 로봇 차이 없음으로 기각. |
 | `track.gyro_bias_ema` | `0` | `0` / `0` / `0` | `기각` | 추적 회전 기반 온라인 자이로 바이어스 EMA 가중치 (`0`=off) | `slam/system.cpp`: `run_kf_backend`, `track` | **M2 §6.4**: `0.1` 설정 시 clean ATE 0.079→0.094 m, clean `V1_03` 및 섭동 3건 붕괴 유발로 기각. |
 | `track.reloc_min_inliers` | `50` | `50` / `50` / `50` | `기본(인프라)` | `track.reloc_kfs` 모드에서 재위치 수락에 필요한 로컬 맵 인라이어 수 | `slam/system.cpp`: `relocalize`, `track` | `track.reloc_kfs=0` 비활성 경로의 기본 파라미터. |
@@ -266,7 +267,7 @@
 
 ---
 
-### 4.7 관성(IMU) 및 휠 오도메트리 (`imu.*`, `vi.*`, `wheel.*` — 54개)
+### 4.7 관성(IMU) 및 휠 오도메트리 (`imu.*`, `vi.*`, `wheel.*` — 57개)
 
 | 옵션 | 기본값 | M7 (EuRoC / Robot / Wheel) | 상태 | 목적 | 구현 위치 | 데이터셋별 A/B 결과 및 적용/비적용 이유 |
 |---|---|---|---|---|---|---|
@@ -323,6 +324,9 @@
 | `wheel.slip_v` | `0.5` | `0.5` / `0.5` / `0.5` | `채택(휠)` | 슬립 거부 임계값: `\|v_est_x - v_wheel_x\|` 상한 (m/s; `0`=off) | `slam/system.cpp`: `System::track` | **M5 §3.6**: 추정 속도 대비 휠 속도 이상치 차단(`0.5 m/s`). |
 | `wheel.init` | `1` | `1` / `1` / `1` | `채택(휠)` | `vi_init` 시 휠 적분 거리로 즉시 미터 스케일 보정 (`1`=on) | `slam/system.cpp`: `System::vi_step` | **M5 §3.6**: 저가속 평면 로봇의 초기 스케일 불관측성 해소(`wheel.enable=1` 시 활성). |
 | `wheel.calib_scale` | `0` | `0` / `0` / **`1`** | `채택(휠)` | 저주파 온라인 바퀴 반경 스케일 EMA 보정 (`1`=on) | `slam/system.cpp`: `System::local_mapping` | **M5 §3.6**: 휠 오도메트리 바퀴 반경 오차(0.90~1.01) 자동 수렴 검증되어 `m5_robot_wheel.cfg` 채택. |
+| `wheel.rel` | `0` | `0` / `0` / `0` | `실험적` | IMU 연결 KF 쌍의 휠-자이로 추측항법 상대 위치를 local BA 인자로 (`1`=on; `wheel.enable` 필요, 커널 BA 전용) | `slam/imu.h`: `wheel_gyro_delta`; `slam/optimizer.cpp`: `run_ba_kern`; `slam/kernel/ba_kernel.cpp`: `wrel` | **M7 §8.16**: Robot 16 `rpe1` 8.85→9.06%, 리셋 50→48. 단독으로는 개선 없음. |
+| `wheel.rel_sigma0` | `0.02` | `0.02` / `0.02` / `0.02` | `실험적` | `wheel.rel` 위치 표준편차 상수항 (m) | `slam/optimizer.cpp`: `run_ba_kern` | **M7 §8.16**: 스윕 미실시. |
+| `wheel.rel_sigma_k` | `0.03` | `0.03` / `0.03` / `0.03` | `실험적` | `wheel.rel` 위치 표준편차의 경로 길이 비례항 | `slam/optimizer.cpp`: `run_ba_kern` | **M7 §8.16**: 스윕 미실시. |
 | `imu.td` | `auto` | `auto` / `auto` / `auto` | `채택(M7)` | 카메라–IMU 시간 오프셋 (`t_imu = t_cam + td` s; `auto`=EuRoC `0`, OpenLORIS T265 `0.0071`) | `apps/run_seq.cpp`: `main`; `slam/dataset.cpp`: `Sequence::open_single` | **M3 §2**: OpenLORIS T265 10개에서 6.3~7.9 ms(중앙 7.1 ms) 검출. `home1-4` `sdrift90` 48%→15%, EuRoC는 0으로 바이트 동일. |
 
 ---

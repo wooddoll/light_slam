@@ -64,6 +64,12 @@ struct KWheel {
     int cam, vb;
     double Rbic[9], vpred[3], w[3], huber;
 };
+// wheel-gyro relative position (wheel.rel): r = w (R_wbi^T (p_j - p_i) - dp) (Huber), body
+// positions from the camera poses through T_cb
+struct KWheelRel {
+    int ci, cj;
+    double dp[3], w, huber;
+};
 
 struct KProblem {
     double fx = 0, fy = 0, cx = 0, cy = 0;
@@ -78,6 +84,7 @@ struct KProblem {
     std::vector<KImu> imus;
     std::vector<KZupt> zupts;
     std::vector<KWheel> wheels;
+    std::vector<KWheelRel> wrels;
 };
 
 struct KOptions {
@@ -135,6 +142,9 @@ template <class T>
 void ba_eval_imu(const KProblem &P, int f, double *r, double *J);
 template <class T>
 void ba_eval_wheel(const KProblem &P, int f, double *r, double *J);
+//   wrel:  r[3], J[3 * 12] row-major, columns [pose_i 6, pose_j 6]
+template <class T>
+void ba_eval_wrel(const KProblem &P, int f, double *r, double *J);
 
 // last-call statistics (for timing.csv / reports)
 struct KStats {

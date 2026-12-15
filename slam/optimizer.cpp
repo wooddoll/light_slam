@@ -493,6 +493,19 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             f.wg = 1.0 / (pre.noise.gyr_w * std::sqrt(pre.dt));
             P.imus.push_back(f);
             st.n_imu++;
+            if (imu->wheel_rel && imu->odom) {
+                Mat3 dRw;
+                Vec3 dpw;
+                double dist;
+                if (wheel_gyro_delta(*imu->imu, *imu->odom, ki->t, kj->t, ki->bg, imu->T_bi, imu->wheel_scale, &dRw, &dpw, &dist)) {
+                    kern::KWheelRel wr;
+                    wr.ci = f.ci, wr.cj = f.cj;
+                    for (int c = 0; c < 3; c++) wr.dp[c] = dpw[c];
+                    wr.w = 1.0 / (imu->wheel_rel_sigma0 + imu->wheel_rel_sigma_k * dist);
+                    wr.huber = imu->wheel_huber;
+                    P.wrels.push_back(wr);
+                }
+            }
         }
         if (imu->zupt_sigma > 0)
             for (KeyFrame *k : free_kfs)
@@ -557,7 +570,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             P.obs[j].active = 0;
         }
     const bool any_res = std::any_of(P.obs.begin(), P.obs.end(), [](const kern::KObs &o) { return o.active != 0; }) || !P.imus.empty() ||
-                         !P.zupts.empty() || !P.wheels.empty();
+                         !P.zupts.empty() || !P.wheels.empty() || !P.wrels.empty();
     if (any_res) {
         ko.max_iters = iters2;
         r = kern_ba(code, P, ko);

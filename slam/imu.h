@@ -27,6 +27,8 @@
 #ifndef LIGHT_SLAM_IMU_H
 #define LIGHT_SLAM_IMU_H
 
+#include <algorithm>
+#include <cmath>
 #include <vector>
 
 #include <Eigen/Core>
@@ -90,6 +92,67 @@ struct ImuState {
 // Whitened residual r and, if J != nullptr, its Jacobian (columns as above). pre must be
 // finalized.
 void imu_residual(const ImuPreint &pre, const ImuState &si, const ImuState &sj, const Vec3 &G, Vec15 *r, Mat15x30 *J);
+
+// Wheel-gyro dead reckoning of the IMU body between t0 and t1 (ground robot, wheel.rel /
+// track.wheel_pred): the rotation from the gyro (bias bg), the velocity of the IMU point from the
+// planar base twist (forward wscale * vx, yaw rate wz, lever arm T_bi.t; T_bi: base_link <- imu),
+// both midpoint-sampled on the IMU sample boundaries. dR = R_{b0 b1}, dp = body-0 frame
+// displacement, dist = path length. False if the IMU or odometry does not cover [t0, t1] or an
+// odometry gap exceeds 0.3 s. Containers: random access, time ordered (vector or deque).
+template <class ImuC, class OdomC>
+bool wheel_gyro_delta(const ImuC &imu, const OdomC &odom, double t0, double t1, const Vec3 &bg, const SE3 &T_bi, double wscale,
+                      Mat3 *dR, Vec3 *dp, double *dist)
+{
+    if (!(t1 > t0) || imu.size() < 2 || odom.size() < 2) return false;
+    if (imu.front().t > t0 || imu.back().t < t1 - 0.02) return false;
+    if (odom.front().t > t0 + 0.15 || odom.back().t < t1 - 0.15) return false;
+    auto gyr_at = [&](double t) -> Vec3 {
+        auto it = std::lower_bound(imu.begin(), imu.end(), t, [](const ImuSample &a, double x) { return a.t < x; });
+        if (it == imu.begin()) return Vec3(it->gyr[0], it->gyr[1], it->gyr[2]) - bg;
+        if (it == imu.end()) return Vec3(imu.back().gyr[0], imu.back().gyr[1], imu.back().gyr[2]) - bg;
+        const ImuSample &b = *it, &a = *(it - 1);
+        const double s = b.t > a.t ? (t - a.t) / (b.t - a.t) : 0.0;
+        return Vec3(a.gyr[0] + s * (b.gyr[0] - a.gyr[0]), a.gyr[1] + s * (b.gyr[1] - a.gyr[1]), a.gyr[2] + s * (b.gyr[2] - a.gyr[2])) - bg;
+    };
+    auto vel_at = [&](double t, Vec3 *v) -> bool {
+        auto it = std::lower_bound(odom.begin(), odom.end(), t, [](const OdomSample &a, double x) { return a.t < x; });
+        double vx, wz;
+        if (it == odom.begin() || it == odom.end()) {
+            const OdomSample &e = it == odom.begin() ? odom.front() : odom.back();
+            if (std::abs(e.t - t) > 0.15) return false;
+            vx = e.vx, wz = e.wz;
+        } else {
+            const OdomSample &b = *it, &a = *(it - 1);
+            if (b.t - a.t > 0.3) return false;
+            const double s = b.t > a.t ? (t - a.t) / (b.t - a.t) : 0.0;
+            vx = a.vx + s * (b.vx - a.vx), wz = a.wz + s * (b.wz - a.wz);
+        }
+        const Vec3 v_base(wscale * vx - wz * T_bi.t.y(), wz * T_bi.t.x(), 0.0);
+        *v = T_bi.R.transpose() * v_base;
+        return true;
+    };
+    std::vector<double> ts{t0};
+    for (auto it = std::upper_bound(imu.begin(), imu.end(), t0, [](double x, const ImuSample &a) { return x < a.t; });
+         it != imu.end() && it->t < t1; ++it)
+        ts.push_back(it->t);
+    ts.push_back(t1);
+    Mat3 R = Mat3::Identity();
+    Vec3 p = Vec3::Zero();
+    double d = 0.0;
+    for (size_t i = 1; i < ts.size(); i++) {
+        const double dt = ts[i] - ts[i - 1];
+        if (dt <= 0) continue;
+        const double tm = 0.5 * (ts[i] + ts[i - 1]);
+        Vec3 v;
+        if (!vel_at(tm, &v)) return false;
+        const Vec3 w = gyr_at(tm);
+        p += R * so3_exp(w * (0.5 * dt)) * v * dt;
+        d += v.norm() * dt;
+        R = R * so3_exp(w * dt);
+    }
+    *dR = R, *dp = p, *dist = d;
+    return true;
+}
 
 }  // namespace ls
 #endif
