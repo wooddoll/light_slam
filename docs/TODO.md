@@ -60,7 +60,7 @@
 | 높음 | `fuse.max_targets` | M2 / M5 concat | KF 경로 비용 상한(DSP). 판정은 GFTT 초기·IMU 없음 |
 | 중간 | `track.jump_ratio`, `track.gyro_gate_deg`, `track.vel_dt` | M1~M2 (IMU 없음) | 지금은 IMU 예측·VI 건강 게이트가 있다. 일부는 대체됐을 수 있음 |
 | 중간 | `tri.starve_points`, `init.min_tri`, `init.min_parallax_deg`, `init.gyro_gate_deg`, `init.reuse_s` | M2 (단안) | VI 초기화·`init.*` 변경 이후 미검증 |
-| 중간 | `vi.ba_fixed_max` | M5 (`calib_scale=1` 휠) | 휠 보정 끔(8.17절) 뒤 robot 조건이 바뀌었다 |
+| ~~중간~~ 완료 | `vi.ba_fixed_max` | M5 → **M7 §8.21** | 코드 버그 없음. M5 기각은 ZUPT·휠 없음 조건이었음. 휠 프리셋 `1`/`5` 재판정: robot 리셋 +12, 비용 이득 없음 → 기각 유지 |
 | 중간 | `track.pose_passes`, `map.replace_clean` | M7 §8.1~8.4, EuRoC 3개만 | 세트가 작고 robot 미검증 |
 | 낮음 | `front.grav_brief`, `track.cov_radius`, `init.multi_parallax`, `tri.rot_comp_px`, `ba.cull_sigma`, `vi.init_excite`(+`vi.init_min_acc`/`min_par_deg`/`init_agree`), `wheel.calib_scale` | M7 (최근) | 최근 판정, 근거가 분명 |
 | 낮음 | `front.klt`, `klt.carry`, `gftt.fast`, `track.reloc_kfs`, `reloc.lost`, `loop.fuse`, `img.eq`, `klt.keep_fallback`/`fallback`/`fallback_min`/`blur_dps`/`seed_local`/`seed_radius`/`gain_max`/`pred_distort`, `match.level_win`, `track.vi_bg`, `track.gyro_bias_ema`, `vi.realign_grav` | M1~M3 | 다른 기능이 대체했거나(`reloc.prev`·`submap`, 자체 커널) 경로 자체가 기본 구성에서 쓰이지 않음 |
