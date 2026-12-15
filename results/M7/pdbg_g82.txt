@@ -1,0 +1,16 @@
+MH_01_easy: frames=3680  level KB=[352.5, 88.1, 22.0, 5.5]
+  n_pts p10/p50/p90 211/284/352  grid8x6 occ p10/p50 27/33 of 48
+  KLT win gather/full p50/p90: L0 0.45/0.56 L1 0.71/0.86 L2 0.95/1.02 L3 1.36/1.36
+  SVO 6x6 gather/full p50/p90: L0 0.21/0.25 L1 0.46/0.57 L2 0.73/0.88 L3 1.19/1.34
+V2_03_difficult: frames=1704  level KB=[352.5, 88.1, 22.0, 5.5]
+  n_pts p10/p50/p90 55/143/227  grid8x6 occ p10/p50 15/24 of 48
+  KLT win gather/full p50/p90: L0 0.28/0.40 L1 0.55/0.71 L2 0.87/0.98 L3 1.36/1.36
+  SVO 6x6 gather/full p50/p90: L0 0.11/0.17 L1 0.28/0.41 L2 0.57/0.74 L3 1.02/1.23
+cid_office_3: frames=6981  level KB=[300.0, 75.0, 18.8, 4.7]
+  n_pts p10/p50/p90 98/159/222  grid8x6 occ p10/p50 17/26 of 48
+  KLT win gather/full p50/p90: L0 0.35/0.45 L1 0.61/0.74 L2 0.96/1.12 L3 1.51/1.60
+  SVO 6x6 gather/full p50/p90: L0 0.15/0.20 L1 0.36/0.46 L2 0.67/0.82 L3 1.09/1.36
+home1-1: frames=4572  level KB=[662.5, 165.6, 41.4, 10.4]
+  n_pts p10/p50/p90 101/157/214  grid8x6 occ p10/p50 13/18 of 48
+  KLT win gather/full p50/p90: L0 0.17/0.23 L1 0.34/0.43 L2 0.60/0.73 L3 1.07/1.18
+  SVO 6x6 gather/full p50/p90: L0 0.07/0.09 L1 0.17/0.23 L2 0.36/0.45 L3 0.74/0.89

@@ -2293,6 +2293,39 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
     out_->value("n_klt", (double)n_mp);
     out_->value("n_klt_all", (double)mps.size());
     out_->value("n_klt_inl", inl);
+    // DSP fetch planning (LS_PTS_DEBUG): bytes touched when gathering per-point windows in 64 B row
+    // segments vs reading each pyramid level whole; KLT window (klt.win + 2 px grad/bilinear) and SVO 6x6
+    static const bool pts_dbg = std::getenv("LS_PTS_DEBUG") != nullptr;
+    if (pts_dbg) {
+        std::fprintf(stderr, "pdbg %.6f %zu", cur_.t, f->kps.size());
+        std::vector<uint8_t> occ(8 * 6, 0);
+        for (const cv::KeyPoint &kp : f->kps) {
+            const int gx = std::min(7, std::max(0, (int)(kp.pt.x * 8 / cam_.width)));
+            const int gy = std::min(5, std::max(0, (int)(kp.pt.y * 6 / cam_.height)));
+            occ[gy * 8 + gx] = 1;
+        }
+        int n_occ = 0;
+        for (uint8_t o : occ) n_occ += o;
+        std::fprintf(stderr, " %d", n_occ);
+        for (int half : {p_.klt_win / 2 + 2, 3}) {
+            for (int l = 0; l <= 3; l++) {
+                const int w = cam_.width >> l, h = cam_.height >> l, nseg = (w + 63) / 64;
+                std::vector<uint8_t> seg((size_t)nseg * h, 0);
+                for (const cv::KeyPoint &kp : f->kps) {
+                    const int cx = (int)std::lround((kp.pt.x + 0.5f) / (1 << l) - 0.5f);
+                    const int cy = (int)std::lround((kp.pt.y + 0.5f) / (1 << l) - 0.5f);
+                    const int x0 = std::max(0, cx - half), x1 = std::min(w - 1, cx + half);
+                    const int y0 = std::max(0, cy - half), y1 = std::min(h - 1, cy + half);
+                    for (int y = y0; y <= y1; y++)
+                        for (int s = x0 / 64; s <= x1 / 64; s++) seg[(size_t)y * nseg + s] = 1;
+                }
+                long n = 0;
+                for (uint8_t v : seg) n += v;
+                std::fprintf(stderr, " %ld/%d", n * 64, w * h);
+            }
+        }
+        std::fprintf(stderr, "\n");
+    }
     if (inl < p_.min_inliers) return 0;
     // ZUPT: a still camera adds no keyframes by frame count (the tracks themselves still decide)
     const bool by_count = cur_.id - last_kf_frame_ >= p_.kf_max_frames && !(p_.vi_zupt && zupt_still_);
