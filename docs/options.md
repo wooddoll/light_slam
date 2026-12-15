@@ -251,7 +251,7 @@
 
 | 옵션 | 기본값 | M7 (EuRoC / Robot / Wheel) | 상태 | 목적 | 구현 위치 | 데이터셋별 A/B 결과 및 적용/비적용 이유 |
 |---|---|---|---|---|---|---|
-| `ba.point` | `xyz` | `xyz` / `xyz` / `xyz` | `채택(M7)` | 로컬 BA 맵 포인트 매개변수화 (`xyz` \| `invdepth` 자유 KF host 역깊이) | `slam/kernel/ba_kernel.cpp`: `ba_eval_vis`, `ba_solve`; `slam/optimizer.cpp`: `run_ba`, `run_ba_kern` | **M1 §6, M7 §3.1**: `invdepth`는 M1 섭동 붕괴 10 vs 6, M7 EuRoC+로봇에서 GFTT 노이즈로 BA 아웃라이어 2.5×·총 연산 +23%·`cid rev_t90` 5× 악화되어 `xyz` 채택. |
+| `ba.point` | `xyz` | `xyz` / `xyz` / `xyz` | `채택(M7)` | 로컬 BA 맵 포인트 매개변수화 (`xyz` \| `invdepth` 자유 KF host 역깊이) | `slam/kernel/ba_kernel.cpp`: `ba_eval_vis`, `ba_solve`; `slam/optimizer.cpp`: `run_ba`, `run_ba_kern` | **M1 §6, M7 §3.1**: `invdepth`는 M1 섭동 붕괴 10 vs 6, M7 EuRoC+로봇에서 GFTT 노이즈로 BA 아웃라이어 2.5×·총 연산 +23%·`cid rev_t90` 5× 악화되어 `xyz` 채택. **M7 §8.18 (g82 재판정)**: 스트리밍 Schur 이후 BA 1회 IDM은 거의 같고(`invdepth` −1~3%, 둘 다 80%+가 128 KB 초과), `invdepth`는 EuRoC 정확도가 낫지만 robot 리셋 32→56·KF +58%·DMA 트래픽 +36%라 `xyz` 유지. |
 | `ba.max_free` | `15` | `15` / `15` / `15` | `채택(M7)` | 로컬 BA에서 최적화할 자유 공시성 키프레임 수 (신규 KF 제외) | `slam/optimizer.cpp`: `local_ba`; `slam/system.cpp`: `cull_keyframes` | **M1 §5.2, M7 §3.2**: `40`은 `V1_02` 붕괴 6회 악화, `10`(`m7o_cap`)은 `V1_03` 리셋 0→1 발생으로 `15` 유지. |
 | `ba.max_fixed` | `20` | `20` / `20` / `20` | `채택(M7)` | 로컬 BA에서 게이지 고정용 공시성 키프레임 수 | `slam/optimizer.cpp`: `local_ba` | **M1 §8, M7 §8.2**: `40`, `10`, `15`, `8` 모두 `ate6`·리셋 악화(리셋 4→5, 루프 197→107~153) 및 IDM 실익 부재로 `20` 유지. |
 | `ba.max_pts` | `0` | `0` / `0` / `0` | `기각` | 로컬 BA 포함 최대 맵 포인트 수 상한 (`0`=무제한) | `slam/optimizer.cpp`: `local_ba` | **M5 §3.5, M7 §3.2**: `400`(`V2_01_03` concat)은 리셋 5→13, `500/600`은 `V1_03` 리셋 0→1. 공간 균형은 `ba.max_pts_grid`가 대체. |
