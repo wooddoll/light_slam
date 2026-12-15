@@ -19,7 +19,7 @@
 - [x] **VI 초기화 움직임 게이트 및 잠정 스케일** (`vi.init_excite`, `vi.scale_prov`, `run_seq_g77`~`g79`, `reports/M7.md` 8.14절): `vi.init_excite`는 로봇 리셋 51→61·섭동 붕괴 0→2 → **기각**. `vi.scale_prov`는 잘못된 초기 스케일은 고치나(`cid_office_3` 리셋 1→0) 주행 중 스케일 드리프트(`home1-3`)는 못 고침 → **실험적(기본 `0`)**. 휠 결합(`m7_robot_wheel`)은 Robot 16 `rpe1` 10.7→8.9%·평균 |log s| 0.097→0.056 → 지상 로봇은 휠(또는 깊이 센서) 기본
 - [x] **휠-자이로 상대 위치 제약 + 추적 예측** (`wheel.rel`, `track.wheel_pred`, `run_seq_g80w`, `reports/M7.md` 8.16절): 둘 다 켜면 Robot 16 리셋 50→45·`rpe5` 5.47→5.17%·|log s| 0.056→0.052, `rpe1` 8.85→8.98%·`home1-4` 악화 → **실험적(기본 `0`)**
 - [x] **휠 스케일 보정 진단** (`LS_WHEEL_DEBUG`, `tools/wheel_check.py`, `run_seq_g82`, `reports/M7.md` 8.17절): 미끄러짐은 드묾(각속도 불일치 > 0.2 rad/s 2% 이하). `wheel.calib_scale`이 시각 스케일 드리프트를 따라가 휠 스케일 1.00→0.91 → `m7_robot_wheel.cfg`에서 `0`으로 변경(Robot 16 `rpe5` 5.47→4.99%, 리셋 50→32)
-- [ ] **`wheel.rel` 결합 강도** (8.17절 후속): 보정 끔 상태에서 `wheel.rel`은 BA/GT를 거의 못 당김(0.86~0.90). 0.01 m + 1%는 `rpe1` ×0.94지만 `rpe5` ×1.01·`home1-3` 악화. 휠 기준 스케일을 지도 전체에 거는 방식(pose graph 휠 거리 제약) 검토
+- [ ] **`wheel.rel` 결합 강도** (8.17절 후속): 보정 끔 상태에서 `wheel.rel`은 BA/GT를 거의 못 당김(0.86~0.90). 0.01 m + 1%는 `rpe1` ×0.94지만 `rpe5` ×1.01·`home1-3` 악화. 휠 기준 스케일을 지도 전체에 거는 방식(pose graph 휠 거리 제약) 검토. 휠 속도 sigma 0.10/0.05·Huber 끔은 기각(8.17절: `rpe5` 4.99→5.19~5.64%, 리셋 32→40~46). 4-DoF pose graph는 루프 때만 돌고 스케일 변수가 없어 그대로는 부적합 → 스케일(또는 7-DoF) 상태를 가진 휠 거리 그래프 필요
 
 ### 2. 로봇 · 정확도 확장
 - [x] **중력 정렬 BRIEF 패치** (`front.grav_brief`, `reports/M7.md` 8.8절): EuRoC 루프 −68%(`197→63`)·2 FA, 로봇 `cid_office_3` 리셋 0→1 → **기각(기본 `0` upright 유지)**
