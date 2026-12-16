@@ -51,7 +51,8 @@ void System::run_kf_backend(KeyFrame *kf)
             vi_reset_ = why;
         }
     }
-    if (p_.submap_max_count > 0 && p_.submap_merge && vi_done_ && vi_reset_.empty() && !kf->bad && !submaps_.empty())
+    if (p_.submap_max_count > 0 && p_.submap_merge && vi_done_ && vi_reset_.empty() && !kf->bad && !submaps_.empty() &&
+        (!p_.submap_merge_scale_ok || vi_scale_ok_))
         try_merge_submaps(kf);
     if (p_.loop_enable && vi_done_ && vi_reset_.empty() && !kf->bad) loop_step(kf);
     if (bg_ctx_) return;  // the foreground takes the keyframe state at the hand-over

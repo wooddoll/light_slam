@@ -171,6 +171,13 @@ void System::vi_step()
         out_->event("vi check at %.6f: status %d, %zu keyframes over %.1f s, scale %.4f, gravity %.2f deg, g ratio %.3f, ba %.3f %.3f %.3f, scale sig %.4f%s\n",
                     t_now, r.status, kfs.size(), kfs.back()->t - kfs.front()->t, r.scale, dg, r.g_ratio, r.ba.x(), r.ba.y(), r.ba.z(),
                     r.scale > 0 ? r.scale_sig / r.scale : -1.0, vi_prov_ ? ", provisional" : "");
+        // submap.merge_scale_ok: the map scale is confirmed once a check sees it (vi.realign_min in
+        // log, gravity < vi.realign_grav); a re-alignment (vi_apply) clears it again; 2: the latest
+        // check decides (one agreeing check among wandering ones is not a confirmation)
+        {
+            const bool ok = r.status == 0 && dg < p_.vi_realign_grav && r.scale > 0 && std::abs(std::log(r.scale)) < p_.vi_realign_min;
+            if (ok || p_.submap_merge_scale_ok >= 2) vi_scale_ok_ = ok;
+        }
         if (vi_prov_) {
             // vi.scale_prov: the cumulative alignment refines the scale; a jump is convergence, not a
             // failure. One check alone is not trusted (its sigma is optimistic): consecutive checks
@@ -367,6 +374,7 @@ void System::vi_propagate(KeyFrame *prev, KeyFrame *kf)
 void System::vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs, const char *what)
 {
     if (!bg_ctx_) fr_ok_ = false;  // track.vi_pred: the frame state is set again from the next VI keyframe
+    vi_scale_ok_ = false;
     const double s = r.scale;
     const Mat3 Rg = r.R_gw;
     auto pose = [&](SE3 &T) { T = SE3(T.R * Rg.transpose(), s * T.t); };

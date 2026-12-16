@@ -831,6 +831,7 @@ void System::reset(const std::string &reason)
     n_suspect_ = 0;
     vi_done_ = false;
     vi_prov_ = false;
+    vi_scale_ok_ = false;
     vi_check_after_t_ = 0;
     zupt_since_ = -1, zupt_still_ = false;
     fr_ok_ = pred_ok_ = false;

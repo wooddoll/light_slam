@@ -64,7 +64,7 @@
 | 중간 | `track.pose_passes`, `map.replace_clean` | M7 §8.1~8.4, EuRoC 3개만 | 세트가 작고 robot 미검증 |
 | 낮음 | `front.grav_brief`, `track.cov_radius`, `init.multi_parallax`, `tri.rot_comp_px`, `ba.cull_sigma`, `wheel.calib_scale` | M7 (최근) | 최근 판정, 근거가 분명 |
 | ~~낮음~~ 완료 | `vi.init_excite`(+`vi.init_min_acc`/`min_par_deg`/`init_agree`) | M7 §8.14 → **§8.22** | 결함 2개(창 길이 하한 없음, 출구 없는 거부 루프) 수정 → 붕괴·스케일 발산 해소. EuRoC 이득, robot 악화 → `실험적`(기본 off) |
-| ~~낮음~~ 완료 | `reloc.lost` | M4 → **M7 §8.24** | 4-DoF PG 있는 프리셋에서 재판정: `reloc.lost=2`(VI 뒤에만) EuRoC 채택(섭동 리셋 −14%). robot은 `cid_apartment1_3` 재위치 후 스케일 0.248 원인 미확인 |
+| ~~낮음~~ 완료 | `reloc.lost` | M4 → **M7 §8.24** | 4-DoF PG 있는 프리셋에서 재판정: `reloc.lost=2`(VI 뒤에만) EuRoC 채택(섭동 리셋 −14%). robot은 `cid_apartment1_3` 재위치 후 스케일 0.248 → **§8.25**: 원인은 병합 후 `vi realign`이 병합된 옛 KF까지 스케일하는 것. `submap.merge_scale_ok`(병합 게이트) 기각, 남은 후보는 realign을 현재 맵 계보로 한정(a) |
 | 낮음 | `front.klt`, `klt.carry`, `gftt.fast`, `track.reloc_kfs`, `loop.fuse`, `img.eq`, `klt.keep_fallback`/`fallback`/`fallback_min`/`blur_dps`/`seed_local`/`seed_radius`/`gain_max`/`pred_distort`, `match.level_win`, `track.vi_bg`, `track.gyro_bias_ema`, `vi.realign_grav` | M1~M3 | 다른 기능이 대체했거나(`reloc.prev`·`submap`, 자체 커널) 경로 자체가 기본 구성에서 쓰이지 않음 |
 
 **1단계 바이트 동일 탐침** (`run_seq_g83`, `build_base_src/probe_rej.sh`, `results/runs/prb_g83/`; `V1_01`·`V2_03`(`m7_euroc`) + `office1-4`·`office1-1`(`m7_robot_wheel`), 기준 실행은 g82와 바이트 동일; 하위 옵션은 상위 옵션 실행과 비교):

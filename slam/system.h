@@ -268,6 +268,7 @@ struct SystemParams {
     int submap_max_count = 0;
     int submap_max_kfs = 400;
     bool submap_merge = true;
+    int submap_merge_scale_ok = 0;  // merge only after a VI check confirmed the active map's scale (2: the latest check)
 
     static void declare(Config *c);
     static SystemParams from(const Config &c);
@@ -385,6 +386,7 @@ private:
     double vi_next_check_ = 0;
     double vi_ex_log_t_ = -1e18;  // vi.init_excite: last "waiting" event
     bool vi_prov_ = false;        // vi.scale_prov: the map scale is provisional
+    bool vi_scale_ok_ = false;    // a VI check agreed with the map scale since the last (re-)alignment
     double vi_prov_t0_ = 0, vi_prov_since_ = 0;  // first keyframe of the cumulative window; when it began
     double vi_prov_acc_ = 1.0, vi_prov_prev_ = 0.0;  // scale applied since the init; previous check scale in init-frame units
     double vi_check_after_t_ = 0;  // vi check ignores keyframes before a relocalization discontinuity

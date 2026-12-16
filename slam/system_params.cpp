@@ -266,6 +266,7 @@ void SystemParams::declare(Config *c)
     c->declare("submap.max_count", "0", "M6 Atlas: max inactive submaps kept on reset (0 = off, legacy single prev_map)");
     c->declare("submap.max_kfs", "400", "M6 Atlas: max total KFs across inactive submaps (evicts oldest when exceeded)");
     c->declare("submap.merge", "1", "M6 Atlas: detect cross-submap revisits on VI KFs and merge into active map");
+    c->declare("submap.merge_scale_ok", "0", "submap.merge: only after a VI check confirmed the active map's scale (|log s| < vi.realign_min) since its last (re-)alignment; the 4-DoF merge carries no scale (1 = on; 2 = the latest check must agree)");
 }
 
 SystemParams SystemParams::from(const Config &c)
@@ -431,6 +432,7 @@ SystemParams SystemParams::from(const Config &c)
     p.submap_max_count = c.integer("submap.max_count");
     p.submap_max_kfs = c.integer("submap.max_kfs");
     p.submap_merge = c.integer("submap.merge") != 0;
+    p.submap_merge_scale_ok = c.integer("submap.merge_scale_ok");
     p.klt = c.integer("front.klt") != 0;
     p.klt_fb = c.num("klt.fb_px");
     p.klt_win = c.integer("klt.win");

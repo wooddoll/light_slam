@@ -6,8 +6,8 @@
 
 ## 1. 개요 및 범례
 
-- **총 선언 옵션 수:** **249개**
-  - `slam/system.cpp` (`SystemParams::declare`): **242개**
+- **총 선언 옵션 수:** **255개**
+  - `slam/system_params.cpp` (`SystemParams::declare`): **248개**
   - `apps/run_seq.cpp` (`declare_options`): **7개** (`run.mode`, `run.max_frames`, `run.load_images`, `run.cv_threads`, `gt.scale`, `gt.kf_every`, `imu.td`)
 - **M7 프리셋 상속 구조:** 상위 프리셋이 하위 마일스톤 프리셋을 `include` 체인으로 상속하며, 동일 키는 가장 마지막에 선언된 값이 최종 적용됩니다.
   - **`config/m7_euroc.cfg`** (드론/고동적 VIO + 100% 자체 커널):
@@ -336,7 +336,7 @@
 
 ---
 
-### 4.8 재위치·루프 클로저·Pose Graph·서브맵 (`reloc.*`, `loop.*`, `pg.*`, `submap.*` — 43개)
+### 4.8 재위치·루프 클로저·Pose Graph·서브맵 (`reloc.*`, `loop.*`, `pg.*`, `submap.*` — 44개)
 
 | 옵션 | 기본값 | M7 (EuRoC / Robot / Wheel) | 상태 | 목적 | 구현 위치 | 데이터셋별 A/B 결과 및 적용/비적용 이유 |
 |---|---|---|---|---|---|---|
@@ -383,3 +383,4 @@
 | `submap.max_count` | `0` | **`4`** / **`4`** / **`4`** | `채택(M7)` | Atlas 다중 서브맵: 리셋 시 보관할 비활성 서브맵 최대 수 (`0`=단일 `prev_map`) | `slam/system.cpp`: `System`, `finish`, `reset`, `track`; `slam/system_mapping.cpp`: `local_mapping`; `slam/system_loop.cpp`: `loop_init_from_map`; `slam/system_async.cpp`: `run_kf_backend`; `slam/system_vi.cpp`: `vi_step` | **M6 §3.1–3.2**: 납치(`kid08`/`kid15`) 붕괴 0/12 및 서브맵 병합 성공(`kid15 ate6` −13.2%), `cid_apartment1_3` 다중 동결/재위치 완주. |
 | `submap.max_kfs` | `400` | `400` / `400` / `400` | `채택(M7)` | Atlas 비활성 서브맵 전체의 최대 총 KF 수 (초과 시 최구 서브맵 퇴출) | `slam/system.cpp`: `System::reset` | **M6 §3.2**: `cid_apartment1_3`에서 5회 퇴출·4회 병합 메모리 상한 제어 동작 검증. |
 | `submap.merge` | `1` | `1` / `1` / `1` | `채택(M7)` | VI 정렬된 KF에서 타 서브맵 재방문 탐지 시 활성 맵으로 병합 (`1`=on) | `slam/system_async.cpp`: `System::run_kf_backend` | **M6 §3.1–3.2**: `kid08`/`kid15` 3건 및 `cid_apartment1_3` 4건 교차 서브맵 병합 성공(0 FA). |
+| `submap.merge_scale_ok` | `0` | `0` / `0` / `0` | `기각(M7)` | `submap.merge`를 VI 점검이 활성 맵 스케일을 확인한 뒤에만 수행 (\|log s\| < `vi.realign_min`, 중력 < `vi.realign_grav`; `1`=마지막 (재)정렬 뒤 한 번, `2`=가장 최근 점검) | `slam/system_vi.cpp`: `vi_step`, `vi_apply`; `slam/system_async.cpp`: `run_kf_backend` | **M7 §8.25** (`g93`/`g94`): `cid_apartment1_3` 병합 뒤 `vi realign`이 병합된 옛 KF까지 스케일하는 문제 대응. 점검 스케일이 1.05~1.31로 흔들려 게이트가 열린 순간 병합되고 realign은 그대로 따라옴. EuRoC 11·robot 15·섭동 91/100 동일, `cid_apartment1_3` `rpe5` 5.76→5.95(`1`)/7.74(`2`) → 기각. |
