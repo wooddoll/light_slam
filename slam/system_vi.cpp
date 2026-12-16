@@ -53,8 +53,12 @@ void System::vi_step()
     if ((int)kfs.size() < p_.vi_min_kfs) return;
     const double eff_span = kfs.back()->t - kfs.front()->t;
     if (!check && p_.vi_init_guard && eff_span < p_.vi_init_s) return;
+    // vi.init_excite only opens an early attempt; from vi.init_s of map age on the default path runs
+    // (no excitation gate, no rejection), so a never-excited or always-rejected window cannot stall
+    const bool early = !check && p_.vi_init_excite && t_now - all.front()->t < p_.vi_init_s;
+    if (early && eff_span < p_.vi_init_excite_min_s) return;
     double ex_acc = 0.0, ex_par = 0.0;
-    if (!check && p_.vi_init_excite) {
+    if (early) {
         // IMU: spread of the mean acceleration over keyframe intervals (VINS-Mono style); a still
         // or constant-velocity window has ~0 and leaves scale and gravity unobservable
         std::vector<Vec3> am;
@@ -225,14 +229,16 @@ void System::vi_step()
                 r.scale > 0 ? r.scale_sig / r.scale : -1.0,
                 p_.vi_static ? (std::string(used_static ? ", static used " : ", static not used ") + std::to_string(vi_static_end_ - vi_static_ref_).substr(0, 4) + " s from " + std::to_string(vi_static_ref_ - all.front()->t).substr(0, 5)).c_str() : "");
     if (r.status != 0) return;
-    if (p_.vi_init_excite && !used_static && !o.scale_known && r.rot_rms_deg > 1.0) {
-        out_->event("vi init rejected at %.6f: acc std %.3f m/s2, parallax %.2f deg, cond %.3g, rot_rms %.3f deg\n",
-                    t_now, ex_acc, ex_par, r.cond, r.rot_rms_deg);
+    const double rel_sig = r.scale > 0 ? r.scale_sig / r.scale : 1e9;
+    if (early && !used_static && !o.scale_known &&
+        (r.rot_rms_deg > 1.0 || (p_.vi_init_excite_sig > 0 && rel_sig > p_.vi_init_excite_sig))) {
+        out_->event("vi init rejected at %.6f: acc std %.3f m/s2, parallax %.2f deg, cond %.3g, rot_rms %.3f deg, scale sig %.4f\n",
+                    t_now, ex_acc, ex_par, r.cond, r.rot_rms_deg, rel_sig);
         return;
     }
     // self-consistency: the window without its newest keyframe must give the same scale; a weakly
     // excited window lets the scale move freely with one keyframe more or less
-    if (p_.vi_init_excite && p_.vi_init_agree > 0 && !o.scale_known) {
+    if (early && p_.vi_init_agree > 0 && !o.scale_known) {
         if (in.size() <= (size_t)p_.vi_min_kfs) return;  // the check needs vi.min_kfs keyframes without the newest
         const std::vector<ViInitKf> in2(in.begin(), in.end() - 1);
         const ViInitResult r2 = vi_init_align(in2, cam_.T_bc, imu, o);

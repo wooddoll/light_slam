@@ -163,6 +163,8 @@ struct SystemParams {
     double vi_init_min_acc = 0.08;    // std of per-keyframe-interval mean acceleration (m/s^2)
     double vi_init_min_par_deg = 3.0; // median ray parallax between the first keyframe and a later one (deg)
     double vi_init_agree = 0.0;       // |log| scale agreement with the window minus its newest keyframe
+    double vi_init_excite_min_s = 1.5;  // early attempt: minimum keyframe span (s)
+    double vi_init_excite_sig = 0.05;   // early attempt: max relative scale sigma (0 = off)
     bool vi_scale_prov = false;       // provisional scale: weakly observed init scale is refined on the cumulative window, no scale-jump reset until confirmed
     double vi_scale_prov_sig = 0.05;  // relative scale sigma at the initialization above which the scale is provisional
     double vi_scale_prov_agree = 0.03; // |log| agreement of consecutive cumulative checks (re-align / confirm)
