@@ -6,8 +6,8 @@
 
 ## 1. 개요 및 범례
 
-- **총 선언 옵션 수:** **255개**
-  - `slam/system_params.cpp` (`SystemParams::declare`): **248개**
+- **총 선언 옵션 수:** **264개**
+  - `slam/system_params.cpp` (`SystemParams::declare`): **257개**
   - `apps/run_seq.cpp` (`declare_options`): **7개** (`run.mode`, `run.max_frames`, `run.load_images`, `run.cv_threads`, `gt.scale`, `gt.kf_every`, `imu.td`)
 - **M7 프리셋 상속 구조:** 상위 프리셋이 하위 마일스톤 프리셋을 `include` 체인으로 상속하며, 동일 키는 가장 마지막에 선언된 값이 최종 적용됩니다.
   - **`config/m7_euroc.cfg`** (드론/고동적 VIO + 100% 자체 커널):
@@ -46,6 +46,7 @@
 | **연산/메모리 제약 지상 로봇** | `map.two_tier=1` (`tier_min_obs=3`, `tier_max_age=3`), `map.max_desc=1` | `two_tier=1`: 단기 점 75~86% 차단, `ba_ms` −53~−71%, `office1-4` cov 0.83→1.00(EuRoC 고속 환경엔 리셋 급증). `max_desc=1`: 로봇 `loop_ms` −28%·FA 0(EuRoC는 루프 수 반감) | M7 §8.2–8.4, §8.11 |
 | **고동적 VIO 초기화 강화** | `init.sfm=1`, `vi.init_guard=1` | KLT 다중 뷰 SfM 초기화 + 유효 이동 스팬/조건수(`vi.init_max_cond=80`) 가드. EuRoC 5종 `ate6` −23.2%·리셋 8→6·`0 FA`. 저가속 평면 로봇(`office1-4`)에서는 편향 발생으로 비권장 | M7 §8.6 |
 | **다중 세션 지도 저장·재사용** | `map.save=<path>` → `map.load=<path>` | `LSMAP001` 경량 바이너리. `MH_01→MH_02` `ate6` −58%, `V1_01→V1_02` `rev_t90` −30%(교차 오수락 0/41), 미겹침(`office1-1→1-2`) 안전 폴백 | M5 §3.1–3.2 |
+| **스테레오 카메라 (cam1 보유)** | `stereo.enable=1` | 1-KF metric 초기화 + 깊이 점 + 오른쪽 잔차 BA. EuRoC 리셋 9→2·`ate6` gm ×0.42, OpenLORIS 리셋 7→0·×0.45, 섭동 리셋 172→47. KF 비용 +36~46%, 섭동 `MH_03` drop 이상치 1건 | M7 §8.26 |
 | **부가 조건부 Opt-in** | `init.multi=3` (`keep=0, par=0`) / `tri.floor_z=0.4` / `tri.bearing_only=1` / `klt.own_win=11` / `ba.max_ops` | `init.multi=3`: EuRoC `ate6` −8.5%·리셋 8→4. `floor_z=0.4`·`bearing_only=1`: 광택 바닥/평면 로봇 전용(FA 트레이드오프). `own_win=11`: 1 GOPS DSP에서 KLT 연산 ~46% 추가 절감 | M7 §7.2, §8.1–8.5, §8.10 |
 | **통합 검증 조합 (EuRoC 11)** | `m7_euroc.cfg` + `init.sfm=1`, `vi.init_guard=1`, `loop.mih_bits=14`, `ba.max_pts_grid=800` | 리셋 **10→5 (−50%)**, `ate6` `0.123→0.118 m`, `ba_ms` **−40.7%**, `total_ms` **−20.7%**, `ba_idm_kb` max `152.3 KB` | M7 §8.12 |
 | **통합 검증 조합 (로봇 16 정확도/경량)** | `m7_robot_wheel.cfg` + `track.dyn_mask=1`, `cam.kb4_lut=1`, `kfcull.cell_m=0.5/60/2` *(+ 경량: `map.two_tier=1`, `map.max_desc=1`, `loop.mih_bits=14`, `ba.max_pts_grid=800`)* | 정확도형: 리셋 **51→45**, `cov 0.858→0.881`, `ate6` **−8.9%**, `total_ms` **−44.2%**. 경량형: **붕괴 0·FA 0/438**, `ba_ms` **−57.8%**, `total_ms` **−58.2%** (단 제자리 회전 극한 환경엔 `two_tier` 제외 권장) | M7 §8.12 |
@@ -74,7 +75,7 @@
 
 ---
 
-## 4. 서브시스템별 전체 옵션 레퍼런스 (249개 전수 수록)
+## 4. 서브시스템별 전체 옵션 레퍼런스 (249개 + `stereo.*` 9개 전수 수록)
 
 ### 4.1 실행·출력·진단·스레딩 (`run.*`, `gt.*`, `out.*`, `diag.*`, `sys.*` — 12 개)
 
@@ -384,3 +385,21 @@
 | `submap.max_kfs` | `400` | `400` / `400` / `400` | `채택(M7)` | Atlas 비활성 서브맵 전체의 최대 총 KF 수 (초과 시 최구 서브맵 퇴출) | `slam/system.cpp`: `System::reset` | **M6 §3.2**: `cid_apartment1_3`에서 5회 퇴출·4회 병합 메모리 상한 제어 동작 검증. |
 | `submap.merge` | `1` | `1` / `1` / `1` | `채택(M7)` | VI 정렬된 KF에서 타 서브맵 재방문 탐지 시 활성 맵으로 병합 (`1`=on) | `slam/system_async.cpp`: `System::run_kf_backend` | **M6 §3.1–3.2**: `kid08`/`kid15` 3건 및 `cid_apartment1_3` 4건 교차 서브맵 병합 성공(0 FA). |
 | `submap.merge_scale_ok` | `0` | `0` / `0` / `0` | `기각(M7)` | `submap.merge`를 VI 점검이 활성 맵 스케일을 확인한 뒤에만 수행 (\|log s\| < `vi.realign_min`, 중력 < `vi.realign_grav`; `1`=마지막 (재)정렬 뒤 한 번, `2`=가장 최근 점검) | `slam/system_vi.cpp`: `vi_step`, `vi_apply`; `slam/system_async.cpp`: `run_kf_backend` | **M7 §8.25** (`g93`/`g94`): `cid_apartment1_3` 병합 뒤 `vi realign`이 병합된 옛 KF까지 스케일하는 문제 대응. 점검 스케일이 1.05~1.31로 흔들려 게이트가 열린 순간 병합되고 realign은 그대로 따라옴. EuRoC 11·robot 15·섭동 91/100 동일, `cid_apartment1_3` `rpe5` 5.76→5.95(`1`)/7.74(`2`) → 기각. |
+
+---
+
+### 4.9 스테레오 (`stereo.*` — 9개)
+
+모두 cam1이 있는 시퀀스에서만 동작한다(`apps/run_seq.cpp`가 `set_stereo_camera`, `set_right` 호출). cam1이 없으면 mono로 동작한다.
+
+| 옵션 | 기본값 | M7 (EuRoC / Robot / Wheel) | 상태 | 목적 | 구현 위치 | 데이터셋별 A/B 결과 및 적용/비적용 이유 |
+|---|---|---|---|---|---|---|
+| `stereo.enable` | `0` | `0` / `0` / `0` | `opt-in` | sparse stereo: KF 추출 프레임 키포인트에 좌→우 KLT 깊이, 1-KF metric 초기화, 깊이 점 생성, VI 스케일 고정 (`1`=on) | `slam/system_stereo.cpp`: `set_stereo_camera`, `set_right`, `stereo_depth`, `create_stereo_points`, `initialize_stereo`; `slam/system.cpp`: `track`; `slam/system_mapping.cpp`: `local_mapping`, `cull_points`; `slam/system_vi.cpp` | **M7 §8.26** (`g98`): EuRoC 11 리셋 9→2, gm `rpe1`/`rpe5`/`ate6` ×0.62/0.56/0.42; OpenLORIS 14 리셋 7→0, `ate6` ×0.45; 섭동 100 리셋 172→47(전부 `V2_03`). `kf_ms90` ×1.36~1.46. 섭동 `MH_03 o3_s2` drop 뒤 11 m 이탈 1건. `0`은 바이트 동일. |
+| `stereo.min_depth` | `0.1` | `0.1` / `0.1` / `0.1` | `기본(인프라)` | 받는 최소 깊이 (m) | `slam/system_stereo.cpp`: `stereo_depth` | `stereo.enable` 하위 파라미터. |
+| `stereo.max_depth_b` | `40` | `40` / `40` / `40` | `기본(인프라)` | 받는 최대 깊이 (baseline 배수; EuRoC 0.11 m → 4.4 m) | `slam/system_stereo.cpp`: `stereo_depth` | `stereo.enable` 하위 파라미터. |
+| `stereo.fb_px` | `1.0` | `1.0` / `1.0` / `1.0` | `기본(인프라)` | 좌→우→좌 KLT 왕복 허용 오차 (px) | `slam/system_stereo.cpp`: `stereo_depth` | `stereo.enable` 하위 파라미터. |
+| `stereo.win` | `21` | `21` / `21` / `21` | `기본(인프라)` | 스테레오 KLT 윈도우 (px) | `slam/system_stereo.cpp`: `stereo_depth` | `stereo.enable` 하위 파라미터. |
+| `stereo.levels` | `4` | `4` / `4` / `4` | `기본(인프라)` | 스테레오 KLT 피라미드 레벨 수 | `slam/system_stereo.cpp`: `stereo_depth` | `stereo.enable` 하위 파라미터. |
+| `stereo.ba` | `1` | `1` / `1` / `1` | `기본(인프라)` | 자체 커널 local BA·pose-only에 오른쪽 카메라 잔차 추가 (`1`=on) | `slam/optimizer.cpp`: `set_stereo`, `run_ba_kern`, `optimize_pose_kern`; `slam/kernel/ba_kernel.cpp` | **M7 §8.26**: `MH_03 o3_s2` 재실행에서 `0`은 drop 뒤 이탈 1.5 m(`1`은 11 m). 전체 세트 A/B는 미실시. |
+| `stereo.init_min` | `80` | `80` / `80` / `80` | `기본(인프라)` | 1-KF 초기화에 필요한 깊이 있는 키포인트 수 | `slam/system_stereo.cpp`: `initialize_stereo` | `stereo.enable` 하위 파라미터. |
+| `stereo.new_max` | `0` | `0` / `0` / `0` | `기본(인프라)` | KF당 깊이로 만드는 점 수 상한, 가까운 순 (`0`=전부) | `slam/system_stereo.cpp`: `create_stereo_points` | BA 비용 절감 후보. 미판정. |

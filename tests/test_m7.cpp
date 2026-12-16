@@ -287,6 +287,86 @@ void test_factor_hooks()
     EXPECT(max_inv_f < 1e-3);
     std::printf("1b hook_vis_inv: max_err_f64_vs_ceres=%.2e, max_rel_f32_vs_f64=%.2e\n", max_inv_d, max_inv_f);
 
+    // 1d. stereo right observation (xyz; invdepth on its host): central differences
+    {
+        const SE3 T_rl(so3_exp(Vec3(0.01, -0.02, 0.005)), Vec3(-0.11, 0.002, 0.001));
+        auto set_rl = [&](kern::KProblem &P) {
+            put_mat(T_rl.R, P.R_rl);
+            for (int k = 0; k < 3; k++) P.t_rl[k] = T_rl.t[k];
+        };
+        auto pert_cam = [](kern::KCam &c, int k, double h) {
+            if (k < 3) {
+                c.t[k] += h;
+                return;
+            }
+            Mat3 R;
+            for (int a = 0; a < 3; a++)
+                for (int b = 0; b < 3; b++) R(a, b) = c.R[3 * a + b];
+            Vec3 w = Vec3::Zero();
+            w[k - 3] = h;
+            put_mat(Mat3(R * so3_exp(w)), c.R);
+        };
+        double max_st = 0.0;
+        const double h = 1e-6;
+        for (int trial = 0; trial < 20; trial++) {
+            const SE3 T_cw(so3_exp(Vec3(0.4 * U(rng), 0.4 * U(rng), 0.4 * U(rng))), Vec3(U(rng), U(rng), U(rng)));
+            const Vec3 Xc(1.5 * U(rng), 1.0 * U(rng), Uz(rng));
+            const Vec3 Xw = T_cw.inv() * Xc;
+            const Vec2 u = cam.project(T_rl * Xc) + Vec2(2.5 * U(rng), 2.5 * U(rng));
+            kern::KProblem P;
+            P.fx = cam.fx, P.fy = cam.fy, P.cx = cam.cx, P.cy = cam.cy, P.point_dim = 3;
+            set_rl(P);
+            P.cams.push_back(make_kcam(T_cw, 1));
+            kern::KPoint kp;
+            for (int k = 0; k < 3; k++) kp.X[k] = Xw[k];
+            P.pts.push_back(kp);
+            kern::KObs o{0, 0, u.x(), u.y(), inv_s, 1};
+            o.right = 1;
+            P.obs.push_back(o);
+            double r[2], Jt[12], Jp[6], rp[2], rm[2], J[12], Jq[6];
+            EXPECT(kern::ba_eval_vis<double>(P, 0, r, Jt, nullptr, Jp));
+            const Vec2 r_ref = (cam.project(T_rl * Xc) - u) * inv_s;
+            max_st = std::max(max_st, std::abs(r[0] - r_ref.x()) + std::abs(r[1] - r_ref.y()));
+            for (int k = 0; k < 6; k++) {
+                kern::KProblem Pp = P, Pm = P;
+                pert_cam(Pp.cams[0], k, h), pert_cam(Pm.cams[0], k, -h);
+                kern::ba_eval_vis<double>(Pp, 0, rp, J, nullptr, Jq);
+                kern::ba_eval_vis<double>(Pm, 0, rm, J, nullptr, Jq);
+                for (int i = 0; i < 2; i++) max_st = std::max(max_st, std::abs((rp[i] - rm[i]) / (2 * h) - Jt[6 * i + k]) / std::max(1.0, std::abs(Jt[6 * i + k])));
+            }
+            for (int k = 0; k < 3; k++) {
+                kern::KProblem Pp = P, Pm = P;
+                Pp.pts[0].X[k] += h, Pm.pts[0].X[k] -= h;
+                kern::ba_eval_vis<double>(Pp, 0, rp, J, nullptr, Jq);
+                kern::ba_eval_vis<double>(Pm, 0, rm, J, nullptr, Jq);
+                for (int i = 0; i < 2; i++) max_st = std::max(max_st, std::abs((rp[i] - rm[i]) / (2 * h) - Jp[3 * i + k]) / std::max(1.0, std::abs(Jp[3 * i + k])));
+            }
+            // invdepth: the host's own right observation depends on rho only
+            const double rho = 1.0 / Xc.z();
+            kern::KProblem Q;
+            Q.fx = cam.fx, Q.fy = cam.fy, Q.cx = cam.cx, Q.cy = cam.cy, Q.point_dim = 1;
+            set_rl(Q);
+            Q.cams.push_back(make_kcam(T_cw, 1));
+            kern::KPoint kq;
+            for (int k = 0; k < 3; k++) kq.b[k] = Xc[k] / Xc.z();
+            kq.rho = rho, kq.host = 0;
+            Q.pts.push_back(kq);
+            Q.obs.push_back(o);
+            double Jh[12], Jr[2];
+            EXPECT(kern::ba_eval_vis<double>(Q, 0, r, Jt, Jh, Jr));
+            max_st = std::max(max_st, std::abs(r[0] - r_ref.x()) + std::abs(r[1] - r_ref.y()));
+            for (int k = 0; k < 12; k++) max_st = std::max(max_st, std::abs(Jt[k]) + std::abs(Jh[k]));
+            const double hr = 1e-7;
+            kern::KProblem Qp = Q, Qm = Q;
+            Qp.pts[0].rho += hr, Qm.pts[0].rho -= hr;
+            kern::ba_eval_vis<double>(Qp, 0, rp, J, Jh, Jq);
+            kern::ba_eval_vis<double>(Qm, 0, rm, J, Jh, Jq);
+            for (int i = 0; i < 2; i++) max_st = std::max(max_st, std::abs((rp[i] - rm[i]) / (2 * hr) - Jr[i]) / std::max(1.0, std::abs(Jr[i])));
+        }
+        EXPECT(max_st < 1e-4);
+        std::printf("1s hook_vis_right: max_err=%.2e\n", max_st);
+    }
+
     // 1c. IMU hook vs ImuCost
     {
         const auto imu_samples = gen_imu(0.0, 0.7, 200.0, kTrajBa, kTrajBg);

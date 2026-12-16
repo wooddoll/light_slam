@@ -112,13 +112,19 @@ struct Ba {
     explicit Ba(const KProblem &p) : P(p) {}
 
     inline bool obs_active(int j) const { return (oact_oct[j] & 0x80u) != 0; }
-    inline T obs_scale(int j) const { return os_lut[oact_oct[j] & 0x7Fu]; }
+    inline bool obs_right(int j) const { return (oact_oct[j] & 0x40u) != 0; }
+    inline T obs_scale(int j) const { return os_lut[oact_oct[j] & 0x3Fu]; }
+    T Rrl[9] = {T(1.0), T(0.0), T(0.0), T(0.0), T(1.0), T(0.0), T(0.0), T(0.0), T(1.0)}, trl[3] = {T(0.0), T(0.0), T(0.0)};
 
     // ---- visual residual -------------------------------------------------------------
     // r[2]; Jt (2x6, target pose), Jh (2x6, host pose, invdepth), Jp (2 x pd). false: behind.
+    // A right observation (stereo) projects X_r = R_rl X_c + t_rl on the cam0 pinhole: the chain
+    // is the left one with d r / d X_c = P2(X_r) R_rl.
     bool vis(const St<T> &s, int p, int j, T *r, T *Jt, T *Jh, T *Jp) const
     {
         const int c = (int)ocam[j];
+        const bool rt = obs_right(j);
+        const bool self = pd == 1 && c == phost[p];  // invdepth: the host's own right observation
         const T *R = s.R + 9 * c, *t = s.t + 3 * c;
         T Xw[3], Xc[3], A[9] = {};  // A = R Rh^T (invdepth)
         T bq[3] = {};
@@ -132,19 +138,41 @@ struct Ba {
             T d[3];
             for (int k = 0; k < 3; k++) bq[k] = pb[3 * p + k], d[k] = bq[k] * irho - th[k];
             mtv(Rh, d, Xw);
-            if (Jh || Jp) mmt(R, Rh, A);
+            if (self) {
+                for (int k = 0; k < 9; k++) A[k] = T(k % 4 == 0 ? 1.0 : 0.0);
+            } else if (Jh || Jp) {
+                mmt(R, Rh, A);
+            }
+            if (self)
+                for (int k = 0; k < 3; k++) Xc[k] = bq[k] * irho;
         }
-        mv(R, Xw, Xc);
-        for (int k = 0; k < 3; k++) Xc[k] = Xc[k] + t[k];
+        if (!self) {
+            mv(R, Xw, Xc);
+            for (int k = 0; k < 3; k++) Xc[k] = Xc[k] + t[k];
+        }
         if (!(Xc[2] > T(1e-9))) return false;
-        const T iz = T(1.0) / Xc[2];
+        T Xp[3];  // projected point (left or right camera)
+        if (rt) {
+            mv(Rrl, Xc, Xp);
+            for (int k = 0; k < 3; k++) Xp[k] = Xp[k] + trl[k];
+            if (!(Xp[2] > T(1e-9))) return false;
+        } else {
+            for (int k = 0; k < 3; k++) Xp[k] = Xc[k];
+        }
+        const T iz = T(1.0) / Xp[2];
         const T sc_ = obs_scale(j);
-        r[0] = (fx * Xc[0] * iz + cx - ou[j]) * sc_;
-        r[1] = (fy * Xc[1] * iz + cy - ov[j]) * sc_;
+        r[0] = (fx * Xp[0] * iz + cx - ou[j]) * sc_;
+        r[1] = (fy * Xp[1] * iz + cy - ov[j]) * sc_;
         if (!Jt) return true;
         T P2[6];  // d r / d Xc
-        P2[0] = fx * iz * sc_, P2[1] = T(0.0), P2[2] = -fx * Xc[0] * iz * iz * sc_;
-        P2[3] = T(0.0), P2[4] = fy * iz * sc_, P2[5] = -fy * Xc[1] * iz * iz * sc_;
+        P2[0] = fx * iz * sc_, P2[1] = T(0.0), P2[2] = -fx * Xp[0] * iz * iz * sc_;
+        P2[3] = T(0.0), P2[4] = fy * iz * sc_, P2[5] = -fy * Xp[1] * iz * iz * sc_;
+        if (rt) {
+            T Q[6];
+            for (int i = 0; i < 2; i++)
+                for (int k = 0; k < 3; k++) Q[3 * i + k] = P2[3 * i] * Rrl[k] + P2[3 * i + 1] * Rrl[3 + k] + P2[3 * i + 2] * Rrl[6 + k];
+            for (int k = 0; k < 6; k++) P2[k] = Q[k];
+        }
         T PR[6];  // P2 R
         for (int i = 0; i < 2; i++)
             for (int k = 0; k < 3; k++) PR[3 * i + k] = P2[3 * i] * R[k] + P2[3 * i + 1] * R[3 + k] + P2[3 * i + 2] * R[6 + k];
@@ -167,6 +195,8 @@ struct Ba {
             const T rho = s.X[p];
             const T m = -T(1.0) / (rho * rho);
             for (int i = 0; i < 2; i++) Jp[i] = (PA[3 * i] * bq[0] + PA[3 * i + 1] * bq[1] + PA[3 * i + 2] * bq[2]) * m;
+            if (self)
+                for (int k = 0; k < 12; k++) Jt[k] = T(0.0), Jh[k] = T(0.0);
         }
         return true;
     }
@@ -1189,7 +1219,8 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
     for (const KObs &o : P.obs)
         if (P.cams[o.cam].pose_free) no_free++;
     B.no_free = no_free;
-    const int max_pobs = std::min(no, nc);
+    const bool any_right = std::any_of(P.obs.begin(), P.obs.end(), [](const KObs &o) { return o.right != 0; });
+    const int max_pobs = std::min(no, any_right ? 2 * nc : nc);  // stereo: left + right per camera
     const size_t n_pack = (size_t)N * (size_t)(N + 1) / 2;
     size_t obs_bytes = 0;
     // M7-11a compact streaming arena layout (no Hcc/Wt/Hpp/Hinv/gp/Dp/Wh/dp/opt/owt/os!)
@@ -1228,6 +1259,8 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
     A.peak = std::max(A.peak, peak0);
 
     B.fx = T(P.fx), B.fy = T(P.fy), B.cx = T(P.cx), B.cy = T(P.cy), B.delta = T(P.huber), B.rho_min = T(P.rho_min);
+    for (int k = 0; k < 9; k++) B.Rrl[k] = T(P.R_rl[k]);
+    for (int k = 0; k < 3; k++) B.trl[k] = T(P.t_rl[k]);
     {
         int col = 0;
         for (int v = 0; v < nv; v++) {
@@ -1291,7 +1324,7 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
             B.os_lut[oi] = T(o.inv_s);
         }
         if (oi < 0) oi = 0;
-        B.oact_oct[j] = (uint8_t)((o.active ? 0x80u : 0x00u) | (uint8_t)oi);
+        B.oact_oct[j] = (uint8_t)((o.active ? 0x80u : 0x00u) | (o.right ? 0x40u : 0x00u) | (uint8_t)oi);
     }
 
     T cost;
@@ -1573,8 +1606,9 @@ struct Po {
     int n;
     T fx, fy, cx, cy, delta;
     T *X, *u, *v, *s;
-    unsigned char *act, *bo;
+    unsigned char *act, *bo;  // bo: 1 bearing-only, 2 stereo right observation
     T R[9], t[3], Rc[9], tc[3];
+    T Rrl[9], trl[3];
     T H[36], g[6], D[6], d[6];
     KPosePrior pr;  // prior with the centre in the local frame
     bool has_prior = false;
@@ -1585,15 +1619,28 @@ struct Po {
         const T *Xw = X + 3 * i;
         T Xc[3];
         mv(R_, Xw, Xc);
-        const bool is_bo = bo && bo[i] != 0;
+        const bool is_bo = bo && bo[i] == 1;
+        const bool rt = bo && bo[i] == 2;
         if (!is_bo)
             for (int k = 0; k < 3; k++) Xc[k] = Xc[k] + t_[k];
         if (!(Xc[2] > T(1e-9))) return false;
+        if (rt) {
+            T Xr[3];
+            mv(Rrl, Xc, Xr);
+            for (int k = 0; k < 3; k++) Xc[k] = Xr[k] + trl[k];
+            if (!(Xc[2] > T(1e-9))) return false;
+        }
         const T iz = T(1.0) / Xc[2];
         r[0] = (fx * Xc[0] * iz + cx - u[i]) * s[i];
         r[1] = (fy * Xc[1] * iz + cy - v[i]) * s[i];
         if (!J) return true;
         T P2[6] = {fx * iz * s[i], T(0.0), -fx * Xc[0] * iz * iz * s[i], T(0.0), fy * iz * s[i], -fy * Xc[1] * iz * iz * s[i]};
+        if (rt) {
+            T Q[6];
+            for (int a = 0; a < 2; a++)
+                for (int k = 0; k < 3; k++) Q[3 * a + k] = P2[3 * a] * Rrl[k] + P2[3 * a + 1] * Rrl[3 + k] + P2[3 * a + 2] * Rrl[6 + k];
+            for (int k = 0; k < 6; k++) P2[k] = Q[k];
+        }
         T PR[6], Sx[9];
         for (int a = 0; a < 2; a++)
             for (int k = 0; k < 3; k++) PR[3 * a + k] = P2[3 * a] * R_[k] + P2[3 * a + 1] * R_[3 + k] + P2[3 * a + 2] * R_[6 + k];
@@ -1700,11 +1747,13 @@ KResult pose_solve(KPoseProblem &P, const KOptions &opt)
     if (A.peak > kstats().arena_peak) kstats().arena_peak = A.peak;
     res.n_dim = 6;
     B.fx = T(P.fx), B.fy = T(P.fy), B.cx = T(P.cx), B.cy = T(P.cy), B.delta = T(P.huber);
+    for (int k = 0; k < 9; k++) B.Rrl[k] = T(P.R_rl[k]);
+    for (int k = 0; k < 3; k++) B.trl[k] = T(P.t_rl[k]);
     // local origin at the camera centre: X' = X - c, t' = t + R c = 0 (bearing-only: X is unit dir, unshifted)
     double c[3];
     for (int i = 0; i < 3; i++) c[i] = -(P.R[i] * P.t[0] + P.R[3 + i] * P.t[1] + P.R[6 + i] * P.t[2]);
     for (int i = 0; i < n; i++) {
-        B.bo[i] = (unsigned char)(P.obs[i].bearing_only ? 1 : 0);
+        B.bo[i] = (unsigned char)(P.obs[i].bearing_only ? 1 : P.obs[i].right ? 2 : 0);
         for (int k = 0; k < 3; k++) B.X[3 * i + k] = T(P.obs[i].bearing_only ? P.obs[i].X[k] : (P.obs[i].X[k] - c[k]));
         B.u[i] = T(P.obs[i].u), B.v[i] = T(P.obs[i].v), B.s[i] = T(P.obs[i].inv_s), B.act[i] = (unsigned char)(P.obs[i].active != 0);
     }
@@ -1836,8 +1885,10 @@ struct Hook {
             for (int k = 0; k < B.n_os_lut; k++)
                 if (std::abs(lut_d[k] - P.obs[j].inv_s) <= 1e-12) { oi = k; break; }
             if (oi < 0 && B.n_os_lut < 64) { oi = B.n_os_lut++; lut_d[oi] = P.obs[j].inv_s; B.os_lut[oi] = T(P.obs[j].inv_s); }
-            oact_oct[j] = (uint8_t)(0x80u | (uint8_t)(oi >= 0 ? oi : 0));
+            oact_oct[j] = (uint8_t)(0x80u | (P.obs[j].right ? 0x40u : 0x00u) | (uint8_t)(oi >= 0 ? oi : 0));
         }
+        for (int k = 0; k < 9; k++) B.Rrl[k] = T(P.R_rl[k]);
+        for (int k = 0; k < 3; k++) B.trl[k] = T(P.t_rl[k]);
         B.cur.R = R.data(), B.cur.t = t.data(), B.cur.vb = vb.data(), B.cur.X = X.data();
         B.ou = ou.data(), B.ov = ov.data(), B.ocam = ocam.data(), B.oact_oct = oact_oct.data();
         B.phost = phost.data(), B.pb = pb.data();

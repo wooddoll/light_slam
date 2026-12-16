@@ -20,7 +20,7 @@ namespace ls {
 std::vector<std::string> System::timing_columns()
 {
     return {"orb_ms", "track_ms", "lm_ms", "tri_ms", "fuse_ms", "ba_ms", "kfcull_ms", "n_kp", "n_inliers", "n_local_kf", "n_local_mp", "n_new_mp", "ba_free", "ba_fixed",
-            "ba_pts", "ba_obs", "ba_outliers", "ba_reject", "ba_scale", "new_depth_ratio", "new_near_frac", "n_kfs", "track_path", "lkf_age_med", "lkf_age_max", "ref_age", "tri_starved", "suspect", "gyro_err_deg", "gyro_bias_dps", "klt_gain", "klt", "klt_ms", "n_klt", "n_klt_inl", "n_seed", "n_seed_m", "lk_ms", "pyr_ms", "n_carry", "n_klt_all", "vi_ms", "ba_imu", "flow_med", "flow_p90", "still", "loop_ms", "pg_ms", "ba_iters", "ba_dim", "ba_arena_kb", "ba_idm_kb", "pose_iters", "pose_calls", "ops_pose", "ops_ba_lin", "ops_ba_schur", "ops_ba_solve", "ops_ba_backsub", "ops_ba_eval", "ops_ba_imu", "ops_klt_pyr", "ops_klt_track", "ops_feat_det", "ops_feat_desc"};
+            "ba_pts", "ba_obs", "ba_outliers", "ba_reject", "ba_scale", "new_depth_ratio", "new_near_frac", "n_kfs", "track_path", "lkf_age_med", "lkf_age_max", "ref_age", "tri_starved", "suspect", "gyro_err_deg", "gyro_bias_dps", "klt_gain", "klt", "klt_ms", "n_klt", "n_klt_inl", "n_seed", "n_seed_m", "lk_ms", "pyr_ms", "n_carry", "n_klt_all", "vi_ms", "ba_imu", "flow_med", "flow_p90", "still", "loop_ms", "pg_ms", "ba_iters", "ba_dim", "ba_arena_kb", "ba_idm_kb", "pose_iters", "pose_calls", "ops_pose", "ops_ba_lin", "ops_ba_schur", "ops_ba_solve", "ops_ba_backsub", "ops_ba_eval", "ops_ba_imu", "ops_klt_pyr", "ops_klt_track", "ops_feat_det", "ops_feat_desc", "n_stereo", "stereo_ms"};
 }
 
 void System::kernel_report()
@@ -274,12 +274,16 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
             std::vector<int> ti;
             GfttParams gp = p_.gftt_p;
             if (p_.front_grav_brief) gp.brief_angle = grav_brief_angle();
-            cur_.f = extract_gftt(img, cam_, gp, tp, &ti);
+            std::shared_ptr<Features> nf = extract_gftt(img, cam_, gp, tp, &ti);
+            if (stereo_on_) stereo_depth(nf.get(), img);
+            cur_.f = nf;
             cur_.reset_matches();
             for (size_t i = 0; i < ti.size(); i++)
                 if (ti[i] >= 0 && tm[i]) cur_.mps[ti[i]] = tm[i];
         } else {
-            cur_.f = extract_orb(img, cam_, p_.orb);
+            std::shared_ptr<Features> nf = extract_orb(img, cam_, p_.orb);
+            if (stereo_on_) stereo_depth(nf.get(), img);
+            cur_.f = nf;
             cur_.reset_matches();
         }
         out_->value("orb_ms", ms_since(te));
@@ -372,7 +376,8 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
             }
             return true;
         }
-        if (p_.init_sfm) initialize_sfm(pyr, img);
+        if (stereo_on_) initialize_stereo();
+        else if (p_.init_sfm) initialize_sfm(pyr, img);
         else initialize();
         ok = state_ == State::Ok;
         out_->value("track_ms", ms_since(t1));

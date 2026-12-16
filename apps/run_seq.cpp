@@ -118,10 +118,13 @@ int main(int argc, char **argv)
     }
     std::vector<std::string> cols = {"io_ms", "total_ms", "n_imu"};
     std::unique_ptr<System> sys;
+    const bool stereo = mode == "slam" && cfg.flag("stereo.enable");
+    if (stereo && !seq.has_cam1()) out.event("stereo.enable: %s has no cam1, monocular run\n", seq.name().c_str());
     if (mode == "slam") {
         for (auto &c : System::timing_columns()) cols.push_back(c);
         sys.reset(new System(seq.cam0(), SystemParams::from(cfg), &out));
         if (seq.has_odom()) sys->set_wheel_extrinsics(seq.T_base_imu());
+        if (stereo && seq.has_cam1()) sys->set_stereo_camera(seq.cam1());
     }
     out.declare_columns(cols);
 
@@ -136,19 +139,25 @@ int main(int argc, char **argv)
         if (max_frames > 0 && n >= max_frames) break;
         const bool is_kf = (n % kf_every) == 0;
         out.begin_frame(f.t, is_kf);
-        cv::Mat img;
+        cv::Mat img, img1;
         if (load) {  // image I/O is timed apart: total_ms is the algorithm cost only
             PhaseTimer io(&out, "io_ms");
             if (f.blackout) {
                 img = cv::Mat::zeros(seq.cam0().height, seq.cam0().width, CV_8UC1);
+                if (stereo && seq.has_cam1()) img1 = cv::Mat::zeros(seq.cam1().height, seq.cam1().width, CV_8UC1);
             } else {
                 img = cv::imread(f.path, cv::IMREAD_GRAYSCALE);
                 if (img.empty()) out.event("cannot read %s\n", f.path.c_str());
+                if (stereo && seq.has_cam1() && !f.path1.empty()) {
+                    img1 = cv::imread(f.path1, cv::IMREAD_GRAYSCALE);
+                    if (img1.empty()) out.event("cannot read %s\n", f.path1.c_str());
+                }
             }
         }
         if (sys) {
             PhaseTimer total(&out, "total_ms");
             SE3 Twb;
+            if (stereo) sys->set_right(img1);
             if (!img.empty() && sys->track(f.t, img, f.imu, f.odom, &Twb)) {
                 const Eigen::Quaterniond q = Twb.q();
                 const double qa[4] = {q.w(), q.x(), q.y(), q.z()};

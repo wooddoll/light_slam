@@ -22,7 +22,7 @@ void System::local_mapping(KeyFrame *kf)
     cull_points(kf);
     if (p_.map_two_tier) promote_candidates(kf);
     auto ta = std::chrono::steady_clock::now();
-    const int n_new = create_points(kf);
+    const int n_new = create_stereo_points(kf) + create_points(kf);
     out_->value("tri_ms", ms_since(ta));
     out_->value("n_new_mp", n_new);
     ta = std::chrono::steady_clock::now();
@@ -176,7 +176,10 @@ void System::cull_points(KeyFrame *kf)
             continue;
         }
         const long age = kf->id - p->first_kf;
-        if (age >= 2 && (int)p->obs.size() < p_.cull_min_obs) {
+        int n_obs = (int)p->obs.size();
+        if (stereo_on_)  // a stereo observation counts twice (ORB-SLAM3)
+            for (const auto &o : p->obs) n_obs += o.first->f->has_depth(o.second);
+        if (age >= 2 && n_obs < p_.cull_min_obs) {
             map_.set_bad(p);
             continue;
         }

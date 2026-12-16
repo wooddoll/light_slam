@@ -29,6 +29,7 @@ add_library(light_slam
   system_loop.cpp
   system_async.cpp
   system_output.cpp
+  system_stereo.cpp
 )
 target_include_directories(light_slam PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(light_slam PUBLIC Eigen3::Eigen ${OpenCV_LIBS} Ceres::ceres)

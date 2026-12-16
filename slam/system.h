@@ -269,6 +269,13 @@ struct SystemParams {
     int submap_max_kfs = 400;
     bool submap_merge = true;
     int submap_merge_scale_ok = 0;  // merge only after a VI check confirmed the active map's scale (2: the latest check)
+    // M8 sparse stereo (default off): keypoint depth from cam1 on keyframe frames (Features::depth)
+    bool stereo = false;
+    double stereo_min_depth = 0.1, stereo_max_depth_b = 40.0, stereo_fb_px = 1.0;
+    int stereo_win = 21, stereo_levels = 4;
+    bool stereo_ba = true;
+    int stereo_init_min = 80;
+    int stereo_new_max = 0;
 
     static void declare(Config *c);
     static SystemParams from(const Config &c);
@@ -286,6 +293,9 @@ public:
     // same, with optional wheel odometry samples (M5, ground robot)
     bool track(double t, const cv::Mat &img, const std::vector<ImuSample> &imu, const std::vector<OdomSample> &odom, SE3 *T_wb);
     void set_wheel_extrinsics(const double T_base_imu[16]);
+    // stereo.enable: cam1 calibration (once), and the right image of the next track() call
+    void set_stereo_camera(const Camera &cam1);
+    void set_right(const cv::Mat &img1);
     void finish();  // final keyframe trajectory into kf_traj.txt
     void kernel_report();  // M7: own-kernel counters of the frame into timing.csv, then reset
 
@@ -306,6 +316,15 @@ private:
     };
 
     void initialize();
+    // M8 sparse stereo (system_stereo.cpp)
+    void stereo_depth(Features *f, const cv::Mat &left);
+    int create_stereo_points(KeyFrame *kf);
+    void initialize_stereo();
+    bool stereo_on_ = false;
+    PinholeCamera cam1_;
+    SE3 T_rl_;  // right <- left camera
+    double stereo_b_ = 0.0;
+    cv::Mat right_img_;
     bool track_motion();
     bool track_projection(const SE3 &T, std::vector<MapPoint *> pts, std::initializer_list<double> ths);  // pose T + projection search of pts
     bool track_motion_map();  // KLT lost after a KLT frame: motion-model pose + projection search of the last frame's map points

@@ -51,6 +51,7 @@ struct KObs {
     int pt, cam;
     double u, v, inv_s;  // undistorted pixel, 1 / octave scale
     int active = 1;      // 0: removed (outlier pass)
+    int right = 0;       // 1: stereo right-camera observation (u, v on the cam0 pinhole, camera = T_rl * cam)
 };
 struct KImu {
     int ci, cj, vi, vj;
@@ -77,6 +78,7 @@ struct KProblem {
     int point_dim = 3;  // 3 xyz, 1 invdepth
     double rho_min = 1e-6;
     double R_cb[9], t_cb[3], G[3];  // T_cb = T_bc^-1, gravity (IMU factors)
+    double R_rl[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, t_rl[3] = {0, 0, 0};  // stereo: right <- left camera
     std::vector<KCam> cams;
     std::vector<KVb> vbs;
     std::vector<KPoint> pts;
@@ -128,6 +130,7 @@ struct KPoseObs {
     double u, v, inv_s;
     int active = 1;
     bool bearing_only = false;
+    bool right = false;  // stereo right-camera observation (KObs.right)
 };
 struct KPosePrior {
     double R[9], c[3];  // prior rotation and camera centre
@@ -136,6 +139,7 @@ struct KPosePrior {
 struct KPoseProblem {
     double fx = 0, fy = 0, cx = 0, cy = 0, huber = 0;
     double R[9], t[3];
+    double R_rl[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, t_rl[3] = {0, 0, 0};
     std::vector<KPoseObs> obs;
     KPosePrior prior;
 };

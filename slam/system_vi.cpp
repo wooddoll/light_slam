@@ -118,6 +118,7 @@ void System::vi_step()
     o.max_g_ratio_err = p_.vi_max_g_ratio_err;
     o.ba_prior_sigma = p_.vi_init_ba_prior;
     o.estimate_ba = check && p_.vi_check_ba;
+    if (stereo_on_) o.scale_known = true, o.scale0 = 1.0;  // the stereo map is metric
     bool used_static = false;
     if (!check && p_.vi_static && vi_static_end_ - vi_static_ref_ >= p_.vi_static_min_s && std::abs(all.front()->t - vi_static_ref_) < 1e-6) {
         Vec3 am = Vec3::Zero(), gm = Vec3::Zero();
@@ -134,7 +135,7 @@ void System::vi_step()
             used_static = true;
         }
     }
-    if (!check && p_.wheel_enable && p_.wheel_init && has_wheel_) {
+    if (!check && !o.scale_known && p_.wheel_enable && p_.wheel_init && has_wheel_) {
         std::lock_guard<std::mutex> olk(imu_mtx_);  // the foreground appends odom_buf_
         const double t0_w = kfs.front()->t, t1_w = kfs.back()->t;
         const Vec3 p_bc = T_bi_.R * cam_.T_bc.t + T_bi_.t;  // camera position in base_link

@@ -267,6 +267,15 @@ void SystemParams::declare(Config *c)
     c->declare("submap.max_kfs", "400", "M6 Atlas: max total KFs across inactive submaps (evicts oldest when exceeded)");
     c->declare("submap.merge", "1", "M6 Atlas: detect cross-submap revisits on VI KFs and merge into active map");
     c->declare("submap.merge_scale_ok", "0", "submap.merge: only after a VI check confirmed the active map's scale (|log s| < vi.realign_min) since its last (re-)alignment; the 4-DoF merge carries no scale (1 = on; 2 = the latest check must agree)");
+    c->declare("stereo.enable", "0", "M8 sparse stereo (cam1): keyframe-frame keypoints get a depth from left->right KLT, one-keyframe metric init, stereo points, VI scale known (1 = on)");
+    c->declare("stereo.min_depth", "0.1", "stereo: nearest accepted depth (m)");
+    c->declare("stereo.max_depth_b", "40", "stereo: farthest accepted depth in baselines");
+    c->declare("stereo.fb_px", "1.0", "stereo: left->right->left KLT check (px)");
+    c->declare("stereo.win", "21", "stereo: KLT window (px)");
+    c->declare("stereo.levels", "4", "stereo: KLT pyramid levels");
+    c->declare("stereo.ba", "1", "stereo: right-camera residual in the own-kernel local BA and pose-only (1 = on)");
+    c->declare("stereo.init_min", "80", "stereo: keypoints with depth needed for the one-keyframe initialization");
+    c->declare("stereo.new_max", "0", "stereo: points created from depth per keyframe, nearest first (0 = all)");
 }
 
 SystemParams SystemParams::from(const Config &c)
@@ -433,6 +442,15 @@ SystemParams SystemParams::from(const Config &c)
     p.submap_max_kfs = c.integer("submap.max_kfs");
     p.submap_merge = c.integer("submap.merge") != 0;
     p.submap_merge_scale_ok = c.integer("submap.merge_scale_ok");
+    p.stereo = c.integer("stereo.enable") != 0;
+    p.stereo_min_depth = c.num("stereo.min_depth");
+    p.stereo_max_depth_b = c.num("stereo.max_depth_b");
+    p.stereo_fb_px = c.num("stereo.fb_px");
+    p.stereo_win = c.integer("stereo.win");
+    p.stereo_levels = c.integer("stereo.levels");
+    p.stereo_ba = c.integer("stereo.ba") != 0;
+    p.stereo_init_min = c.integer("stereo.init_min");
+    p.stereo_new_max = c.integer("stereo.new_max");
     p.klt = c.integer("front.klt") != 0;
     p.klt_fb = c.num("klt.fb_px");
     p.klt_win = c.integer("klt.win");

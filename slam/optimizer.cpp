@@ -26,6 +26,8 @@ namespace {
 using namespace ba;
 
 int g_pose_kernel = 0;  // 0 ceres, 1 f64, 2 f32, 3 f32 counted
+bool g_stereo = false;  // stereo.ba
+SE3 g_T_rl;
 
 int kernel_code(const std::string &k)
 {
@@ -374,6 +376,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
     const bool inv = p.point == "invdepth";
     P.point_dim = inv ? 1 : 3;
     P.rho_min = 1e-6;
+    if (g_stereo) put_mat(g_T_rl.R, P.R_rl), P.t_rl[0] = g_T_rl.t[0], P.t_rl[1] = g_T_rl.t[1], P.t_rl[2] = g_T_rl.t[2];
     IdMap<KeyFrame, int> ci;  // keyframe -> camera index
     IdMap<KeyFrame, bool> is_free;
     auto add_cam = [&](KeyFrame *k, bool fr) {
@@ -395,6 +398,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
         int idx;
     };
     std::vector<ORef> obs;
+    std::vector<char> obs_right;  // parallel to obs / P.obs: stereo right observation
     std::vector<std::pair<MapPoint *, KeyFrame *>> pre_out;
     for (size_t i = 0; i < pts.size(); i++) {
         MapPoint *mp = pts[i];
@@ -431,8 +435,9 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
         for (auto &o : so) {
             auto it = ci.find(o.first);
             if (it == ci.end()) continue;
-            if (inv && o.first == host[i]) continue;
-            if ((o.first->T_cw * X0).z() < 1e-6) {
+            const bool host_obs = inv && o.first == host[i];
+            if (host_obs && !(g_stereo && o.first->f->has_depth(o.second))) continue;
+            if (!host_obs && (o.first->T_cw * X0).z() < 1e-6) {
                 pre_out.push_back({mp, o.first});
                 continue;
             }
@@ -440,9 +445,20 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             const Vec2 &u = o.first->f->kpu[o.second];
             kern::KObs ko;
             ko.pt = pi, ko.cam = it->second, ko.u = u.x(), ko.v = u.y(), ko.inv_s = 1.0 / pyr.s[oc];
-            P.obs.push_back(ko);
-            obs.push_back({mp, o.first, o.second});
-            n_res++;
+            if (!host_obs) {
+                P.obs.push_back(ko);
+                obs.push_back({mp, o.first, o.second});
+                obs_right.push_back(0);
+                n_res++;
+            }
+            if (g_stereo && o.first->f->has_depth(o.second)) {
+                const Vec2 &ur = o.first->f->kpr[o.second];
+                ko.u = ur.x(), ko.v = ur.y(), ko.right = 1;
+                P.obs.push_back(ko);
+                obs.push_back({mp, o.first, o.second});
+                obs_right.push_back(1);
+                n_res++;
+            }
         }
         if (n_res == 0) {
             if (inv) host[i] = nullptr;
@@ -541,11 +557,17 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
         if (inv) return pose_of(host[i]).inv() * Vec3(Vec3(q.b[0], q.b[1], q.b[2]) / q.rho);
         return Vec3(q.X[0], q.X[1], q.X[2]);
     };
-    auto is_outlier = [&](const ORef &o) {
+    auto right_err2 = [&](const SE3 &T, const Vec3 &X, KeyFrame *k, int idx) {
+        const Vec3 Xr = g_T_rl * (T * X);
+        return Xr.z() <= 0 ? 1e18 : (cam.project(Xr) - k->f->kpr[idx]).squaredNorm();
+    };
+    auto is_outlier = [&](size_t j) {
+        const ORef &o = obs[j];
         const Vec3 Xc = pose_of(o.k) * point_of(pidx[o.p]);
         if (Xc.z() <= 0) return true;
         const int oc = o.k->f->kps[o.idx].octave;
         const double th = p.outlier_px * pyr.s[oc];
+        if (obs_right[j]) return right_err2(pose_of(o.k), point_of(pidx[o.p]), o.k, o.idx) > th * th;
         return (cam.project(Xc) - o.k->f->kpu[o.idx]).squaredNorm() > th * th;
     };
 
@@ -595,7 +617,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
                      r1.invalid, r1.cost0, r1.cost1, r1.n_dim, r1.arena_bytes);
     std::vector<char> out(obs.size(), 0);
     for (size_t j = 0; j < obs.size(); j++)
-        if (is_outlier(obs[j])) {
+        if (is_outlier(j)) {
             out[j] = 1;
             P.obs[j].active = 0;
         }
@@ -664,6 +686,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
         if (Xn.allFinite()) pts[i]->X = Xn;
     }
     for (size_t j = 0; j < obs.size(); j++) {
+        if (obs_right[j]) continue;  // a right outlier keeps the left observation
         if (!out[j]) {
             const Vec3 Xc = obs[j].k->T_cw * obs[j].p->X;
             const int oc = obs[j].k->f->kps[obs[j].idx].octave;
@@ -695,6 +718,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
 }  // namespace
 
 void set_pose_kernel(const std::string &k) { g_pose_kernel = kernel_code(k); }
+void set_stereo(bool on, const SE3 &T_rl) { g_stereo = on, g_T_rl = T_rl; }
 
 static int optimize_pose_kern(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double huber2, const PosePrior *prior, int passes)
 {
@@ -720,6 +744,21 @@ static int optimize_pose_kern(Frame &f, const PinholeCamera &cam, const Pyramid 
         o.bearing_only = f.mps[i]->bearing_only;
         P.obs.push_back(o);
     }
+    std::vector<int> ridx;  // stereo right observations after the left ones
+    if (g_stereo && !f.f->depth.empty()) {
+        put_mat(g_T_rl.R, P.R_rl);
+        for (int k = 0; k < 3; k++) P.t_rl[k] = g_T_rl.t[k];
+        for (int i : idx) {
+            if (f.mps[i]->bearing_only || !f.f->has_depth(i)) continue;
+            kern::KPoseObs o;
+            const Vec3 &X = f.mps[i]->X;
+            o.X[0] = X.x(), o.X[1] = X.y(), o.X[2] = X.z();
+            o.u = f.f->kpr[i].x(), o.v = f.f->kpr[i].y(), o.inv_s = 1.0 / pyr.s[f.f->kps[i].octave];
+            o.right = true;
+            P.obs.push_back(o);
+            ridx.push_back(i);
+        }
+    }
     if (prior) {
         put_mat(prior->T_cw.R, P.prior.R);
         const Vec3 c = prior->T_cw.center();
@@ -736,6 +775,7 @@ static int optimize_pose_kern(Frame &f, const PinholeCamera &cam, const Pyramid 
     for (int pass = 0; pass < np; pass++) {
         int n = 0;
         for (size_t j = 0; j < idx.size(); j++) P.obs[j].active = !outl[idx[j]], n += !outl[idx[j]];
+        for (size_t j = 0; j < ridx.size(); j++) P.obs[idx.size() + j].active = !outl[ridx[j]];
         if (n < 3) break;
         const kern::KResult r = kern_pose(g_pose_kernel, P, ko);
         ks.pose_iters += r.iterations;

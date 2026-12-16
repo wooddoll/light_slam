@@ -102,6 +102,9 @@ int optimize_pose(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double
 
 // M7: solver of optimize_pose (ceres | f64 | f32 | f32c), process-wide (single-threaded run)
 void set_pose_kernel(const std::string &k);
+// stereo.ba: keypoints with depth (Features::kpr) add a right-camera residual in the own-kernel
+// local BA and pose-only solves (T_rl: right <- left camera); the Ceres paths ignore it
+void set_stereo(bool on, const SE3 &T_rl);
 
 // M7 own-kernel counters, accumulated until the caller resets them (per frame in System)
 struct KernelStats {

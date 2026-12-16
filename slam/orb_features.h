@@ -56,8 +56,13 @@ struct Features {
     // single-level keypoints (unified detector): level filters of in_area are ignored and map
     // points take a scale range around their observed distance (no octave)
     bool single_level = false;
+    // per-keypoint depth (stereo.enable; empty without a depth sensor): left-camera z (m), <= 0 none;
+    // kpr: the stereo right observation on the cam0 pinhole (cam0 K x right normalized coordinates)
+    std::vector<float> depth;
+    std::vector<Vec2> kpr;
 
     size_t size() const { return kps.size(); }
+    bool has_depth(int i) const { return !depth.empty() && depth[i] > 0.0f; }
     const uint8_t *d(int i) const { return desc.ptr<uint8_t>(i); }
     std::vector<int> in_area(double x, double y, double r, int min_level = -1, int max_level = -1) const;
 };
