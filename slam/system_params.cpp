@@ -216,7 +216,7 @@ void SystemParams::declare(Config *c)
     c->declare("wheel.rel_sigma_k", "0.03", "wheel.rel: position sigma per travelled distance (fraction of the path length)");
     c->declare("track.wheel_pred", "0", "wheel.enable, after vi.init: motion model = wheel-gyro dead reckoning from the last frame (1 = on; falls back to the constant-velocity model)");
     c->declare("reloc.prev", "0", "M4: freeze the last good map on reset and relocalize into it with MIH + PnP (0 = off, 1 = during NotInit, 2 = also on keyframe frames before vi.init)");
-    c->declare("reloc.lost", "0", "M4: MIH + PnP relocalization against the current map during State::Lost before reset (1 = on)");
+    c->declare("reloc.lost", "0", "M4: MIH + PnP relocalization against the current map during State::Lost before reset (1 = on, 2 = only after vi.init)");
     c->declare("reloc.prev_min_kfs", "10", "reloc.prev: minimum keyframes to freeze a map on reset");
     c->declare("reloc.prev_min_inl", "20", "reloc.prev: minimum positive-depth PnP / pose-only inliers per hit");
     c->declare("reloc.prev_consist", "2", "reloc.prev: consecutive consistent hits required to accept");
@@ -363,7 +363,7 @@ SystemParams SystemParams::from(const Config &c)
     p.diag_points = c.integer("diag.points") != 0;
     p.diag_map_dump = c.integer("diag.map_dump") != 0;
     p.reloc_prev = c.integer("reloc.prev");
-    p.reloc_lost = c.integer("reloc.lost") != 0;
+    p.reloc_lost = c.integer("reloc.lost");
     p.reloc_prev_min_kfs = c.integer("reloc.prev_min_kfs");
     p.reloc_prev_min_inl = c.integer("reloc.prev_min_inl");
     p.reloc_prev_consist = c.integer("reloc.prev_consist");

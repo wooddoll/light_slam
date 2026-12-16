@@ -179,7 +179,7 @@ struct SystemParams {
     // M4: relocalize into a frozen previous map after a reset (reports/M4.md 3)
     // 0: off, 1: during NotInit, 2: also on keyframe frames of a young unaligned map (!vi_done_)
     int reloc_prev = 0;
-    bool reloc_lost = false;  // M4: MIH + PnP relocalization against the current map during State::Lost
+    int reloc_lost = 0;  // M4: MIH + PnP relocalization against the current map during State::Lost (2 = VI-aligned map only)
     int reloc_prev_min_kfs = 10;
     int reloc_prev_min_inl = 20;
     int reloc_prev_consist = 2;

@@ -475,7 +475,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         if (!tracked) {
             tracked = track_reference() && track_local_map() && n_inliers_ >= need;
             if (!tracked && p_.reloc_kfs > 0) tracked = relocalize();
-            if (!tracked && p_.reloc_lost && (int)map_.n_keyframes() >= p_.reloc_prev_min_kfs) tracked = try_reloc_lost();
+            if (!tracked && p_.reloc_lost && (p_.reloc_lost != 2 || vi_done_fg()) && (int)map_.n_keyframes() >= p_.reloc_prev_min_kfs) tracked = try_reloc_lost();
         }
         if (tracked && !lost_mih_.empty()) {
             lost_mih_.clear();
