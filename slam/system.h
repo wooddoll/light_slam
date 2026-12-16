@@ -165,6 +165,9 @@ struct SystemParams {
     double vi_init_agree = 0.0;       // |log| scale agreement with the window minus its newest keyframe
     double vi_init_excite_min_s = 1.5;  // early attempt: minimum keyframe span (s)
     double vi_init_excite_sig = 0.05;   // early attempt: max relative scale sigma (0 = off)
+    double vi_init_sig = 0.0;           // first alignment accepted when relative scale sigma <= this (0 = off, vi.init_s timing)
+    double vi_init_sig_min_s = 1.5;     // vi.init_sig: minimum keyframe span (s)
+    double vi_init_sig_max_s = 10.0;    // vi.init_sig: map age (s) after which any successful alignment is accepted
     bool vi_scale_prov = false;       // provisional scale: weakly observed init scale is refined on the cumulative window, no scale-jump reset until confirmed
     double vi_scale_prov_sig = 0.05;  // relative scale sigma at the initialization above which the scale is provisional
     double vi_scale_prov_agree = 0.03; // |log| agreement of consecutive cumulative checks (re-align / confirm)

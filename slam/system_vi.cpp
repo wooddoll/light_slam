@@ -33,7 +33,9 @@ void System::vi_step()
     const double t_now = bg_ctx_ ? bg_kf_t_ : cur_.t;
     const bool check = vi_done_;
     if (!check && (int)all.size() < p_.vi_min_kfs) return;
-    if (!check && !p_.vi_init_excite && t_now - all.front()->t < p_.vi_init_s) return;
+    const bool sig_mode = !check && p_.vi_init_sig > 0;
+    const double map_age = t_now - all.front()->t;
+    if (!check && !p_.vi_init_excite && !sig_mode && map_age < p_.vi_init_s) return;
     if (check && (p_.vi_check_s <= 0 || t_now < vi_next_check_)) return;
     std::vector<KeyFrame *> kfs;
     const double check_from = !check ? 0.0
@@ -53,9 +55,10 @@ void System::vi_step()
     if ((int)kfs.size() < p_.vi_min_kfs) return;
     const double eff_span = kfs.back()->t - kfs.front()->t;
     if (!check && p_.vi_init_guard && eff_span < p_.vi_init_s) return;
+    if (sig_mode && eff_span < p_.vi_init_sig_min_s) return;
     // vi.init_excite only opens an early attempt; from vi.init_s of map age on the default path runs
     // (no excitation gate, no rejection), so a never-excited or always-rejected window cannot stall
-    const bool early = !check && p_.vi_init_excite && t_now - all.front()->t < p_.vi_init_s;
+    const bool early = !check && !sig_mode && p_.vi_init_excite && map_age < p_.vi_init_s;
     if (early && eff_span < p_.vi_init_excite_min_s) return;
     double ex_acc = 0.0, ex_par = 0.0;
     if (early) {
@@ -155,6 +158,8 @@ void System::vi_step()
     if (!check && p_.vi_init_guard && !used_static && !o.scale_known && kfs.size() >= 2 &&
         (kfs[1]->t - kfs[0]->t > 1.0) && (kfs.back()->t - kfs[1]->t < std::min(p_.vi_init_s, 2.0)))
         return;
+    // vi.init_sig: the wheel gives the scale, so its window keeps the default timing
+    if (sig_mode && o.scale_known && map_age < p_.vi_init_s) return;
     const std::vector<ImuSample> imu = vi_imu_to(t_now);
     const auto t0 = std::chrono::steady_clock::now();
     const ViInitResult r = vi_init_align(in, cam_.T_bc, imu, o);
@@ -229,6 +234,14 @@ void System::vi_step()
                 r.scale > 0 ? r.scale_sig / r.scale : -1.0,
                 p_.vi_static ? (std::string(used_static ? ", static used " : ", static not used ") + std::to_string(vi_static_end_ - vi_static_ref_).substr(0, 4) + " s from " + std::to_string(vi_static_ref_ - all.front()->t).substr(0, 5)).c_str() : "");
     if (r.status != 0) return;
+    // vi.init_sig: accept once the scale is observed (relative sigma) instead of after a fixed map
+    // age; vi.init_sig_max_s of map age bounds the wait
+    if (sig_mode && !o.scale_known && map_age < p_.vi_init_sig_max_s &&
+        (r.scale_sig / r.scale > p_.vi_init_sig || r.rot_rms_deg > 1.0)) {
+        out_->event("vi init waiting at %.6f: scale sig %.4f > %.4f or rot_rms %.3f deg, map age %.1f s\n",
+                    t_now, r.scale_sig / r.scale, p_.vi_init_sig, r.rot_rms_deg, map_age);
+        return;
+    }
     const double rel_sig = r.scale > 0 ? r.scale_sig / r.scale : 1e9;
     if (early && !used_static && !o.scale_known &&
         (r.rot_rms_deg > 1.0 || (p_.vi_init_excite_sig > 0 && rel_sig > p_.vi_init_excite_sig))) {

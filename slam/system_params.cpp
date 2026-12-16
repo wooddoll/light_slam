@@ -145,6 +145,9 @@ void SystemParams::declare(Config *c)
     c->declare("vi.init_min_par_deg", "3.0", "vi.init_excite: median ray parallax between the window's first keyframe and some later keyframe (deg)");
     c->declare("vi.init_excite_min_s", "1.5", "vi.init_excite: minimum keyframe span (s) of an early attempt (before vi.init_s)");
     c->declare("vi.init_excite_sig", "0.05", "vi.init_excite: reject an early attempt whose relative scale sigma exceeds this (0 = off)");
+    c->declare("vi.init_sig", "0", "vi.init: instead of waiting vi.init_s of map age, align at every keyframe once the window spans vi.init_sig_min_s and accept when the relative scale sigma <= this and rot rms <= 1 deg; wheel-scaled windows keep vi.init_s (0 = off)");
+    c->declare("vi.init_sig_min_s", "1.5", "vi.init_sig: minimum keyframe span (s)");
+    c->declare("vi.init_sig_max_s", "10", "vi.init_sig: map age (s) after which any successful alignment is accepted");
     c->declare("vi.init_agree", "0", "vi.init_excite: |log scale ratio| allowed between the window and the window without its newest keyframe (0 = off)");
     c->declare("vi.scale_prov", "0", "provisional scale: an initial alignment with relative scale sigma > vi.scale_prov_sig keeps the scale provisional; vi.check_s then aligns all keyframes since the initialization, re-aligns the map when two consecutive checks agree within vi.scale_prov_agree, and does not reset on scale jumps until confirmed (agreement over a window >= vi.scale_prov_min_s, or vi.scale_prov_max_s) (1 = on)");
     c->declare("vi.scale_prov_sig", "0.05", "vi.scale_prov: relative scale sigma of the initial alignment (residual variance x (M^T M)^-1) above which the scale is provisional");
@@ -510,6 +513,9 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_init_agree = c.num("vi.init_agree");
     p.vi_init_excite_min_s = c.num("vi.init_excite_min_s");
     p.vi_init_excite_sig = c.num("vi.init_excite_sig");
+    p.vi_init_sig = c.num("vi.init_sig");
+    p.vi_init_sig_min_s = c.num("vi.init_sig_min_s");
+    p.vi_init_sig_max_s = c.num("vi.init_sig_max_s");
     p.vi_scale_prov = c.integer("vi.scale_prov") != 0;
     p.vi_scale_prov_sig = c.num("vi.scale_prov_sig");
     p.vi_scale_prov_agree = c.num("vi.scale_prov_agree");
