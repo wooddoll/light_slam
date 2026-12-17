@@ -168,6 +168,12 @@ DSP 위 FreeRTOS 환경에서 전경(High, 30 Hz, IDM)과 Local BA/Pose Graph(Mi
   3. **기준 KF 4-DoF 정렬:** 스냅샷에 포함된 마지막 살아있는 KF $k_0$의 현재 `odom` 포즈 $T_{k_0}^{\text{cur}}$에 GBA 결과 $T_{k_0}^{\text{gba}}$를 맞추는 **4-DoF `(x, y, z, yaw)` 변환 $\Delta T$**를 계산한다(6-DoF가 아닌 4-DoF로 제한해 중력 roll/pitch 일관성 보존).
   4. 스냅샷 내 살아있는 KF 포즈와 `MapPoint` 좌표에 $\Delta T$를 적용해 `Map`을 갱신한다. 스냅샷 이후 새로 생성된 KF($k_0+1 \dots k_1$)와 현재 KLT 추적 프레임은 이미 $T_{k_0}^{\text{cur}}$ 기준으로 이어져 있으므로 포즈 점프 없이 그대로 유지되며, 경계 미세 오차는 다음 Local BA가 자연스럽게 흡수한다.
   5. **외부 `map → odom` 동시 갱신:** 내부 지도를 $k_0$에 맞추면서 원점(`KF 0`, 도킹 스테이션)이 `odom` 안에서 이동한 분량만큼 `map → odom`을 $\Delta T^{-1}$로 갱신해 출력함으로써, 제어용 `odom` 무점프와 청소 지도(`map`) 원점 고정을 동시에 만족한다.
+- **구현 현황 (2026-12-17, `fb2e63c`):** `slam/kernel/gba_kernel.{h,cpp}`(자체 `float32` Matrix-Free Streaming Schur + 6×6 Schur-Jacobi PCG, 외부 라이브러리 0) 및 `loop.gba`/`loop.gba_sim_ms`/`gba_epoch_`로 구현·검증 완료(`V1_01`/`V1_02`/`V2_01` Ceres 대비 4.1–6.2× 고속, `kfcull.cell_m=0.5` 조합 시 0.4–1.1 s).
+
+### 2.9 하드웨어 구성 기반 선언적 옵션 관리 (`hw.*` · `Config::validate()`)
+단안/스테레오·IMU·휠·ToF·LiDAR 등 HW 조합과 280여 개 옵션 간 의존성·충돌을 중앙에서 검증한다(`8753d55`).
+- **HW 구성 키 (`hw.*`):** `hw.camera`(`auto|mono|stereo`), `hw.imu`(`auto|0|1`), `hw.wheel`(`auto|0|1`), `hw.depth`(`none|tof|rgbd`), `hw.lidar`(`none|2d|3d`). 기본값 `auto`/`none`으로 기존 프리셋 하위 호환 유지.
+- **선언적 규칙 (`slam/config.{h,cpp}`):** `requires(key, dep, cond)`로 HW/상위 기능 미충족 시 실행 시작 직후 에러 중단, `ignored_when(key, cond_key, cond_val, reason)`로 커널·모드 선택에 의해 무시되는 그림자 옵션을 경고 출력.
 
 ---
 

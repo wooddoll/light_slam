@@ -69,7 +69,7 @@
 
 | 파일 | 역할 |
 |---|---|
-| `config.{h,cpp}` | `key = value` 설정. `declare(키, 기본값, 설명)`로 등록, `--config FILE`(`include FILE` 지원, 포함 파일 기준 상대 경로), `--set k=v`. 실행마다 전체 값이 `run.txt`에 기록된다. `num`/`integer`/`flag`는 엄격 파싱(잘못된 값은 메시지와 `exit 2`), `integer()`는 `true/on/yes`·`false/off/no`도 1/0으로 받는다 |
+| `config.{h,cpp}` | `key = value` 설정. `declare(키, 기본값, 설명)`로 등록, `--config FILE`(`include FILE` 지원, 포함 파일 기준 상대 경로), `--set k=v`. `requires()`/`ignored_when()` 선언적 의존성·그림자 경고와 `validate()` 일괄 검증 및 `hw.*` HW 구성 게이트 지원. 실행마다 전체 값이 `run.txt`에 기록된다 |
 | `dataset.{h,cpp}` | ASL 레이아웃 로더(EuRoC, OpenLORIS, CID-SIMS 자동 구분). 왜곡 모델, `T_bc`, IMU, GT, `imu.td`, 섭동(시작 오프셋, 프레임 드롭) |
 | `camera.{h,cpp}` | 핀홀. 키포인트를 한 번 왜곡 제거한 뒤 정규화 좌표로 처리. `cam.kernel=own`(M7 프리셋): radtan·KB4 어안 모두 자체 Newton 역왜곡(선택 `cam.kb4_lut`), `opencv`: `cv::undistortPoints` / `cv::fisheye`. `project_distorted()`로 왜곡 영상 좌표 역투영 지원(`klt.pred_distort`) |
 | `orb_features.{h,cpp}` | ORB 추출, GFTT + upright BRIEF 추출(`front.detector=gftt`; `front.feat_kernel=own`이면 `kernel/feat_kernel`) |
@@ -82,7 +82,7 @@
 | `vi_init.{h,cpp}` | 시각-관성 정렬(VINS-Mono 구조): 자이로 bias → 속도·중력·스케일 선형 → |G| 고정 정밀화. 중력 기지(정지 시작, 5c) 경로 |
 | `system.{h,cpp}` | 전체 파이프라인(5.3절). 옵션(`SystemParams::declare`)이 여기 모여 있다 |
 | `mih.{h,cpp}`, `pnp4dof.{h,cpp}`, `pose_graph.{h,cpp}` | MIH 루프 후보 검색, 4-DoF PnP(재위치·루프 검증), 4-DoF 포즈 그래프(M4, M6) |
-| `kernel/` | M7 자체 커널: `ba_kernel`(BA·pose-only, Streaming Schur), `klt_kernel`(피라미드·KLT), `feat_kernel`(GFTT+BRIEF), `pnp_kernel`, `arena.h`(스레드별 Arena), `opcount.h`, `real.h`, `small.h`, `kernel_common.cpp` |
+| `kernel/` | M7 자체 커널: `ba_kernel`(BA·pose-only, Streaming Schur), `gba_kernel`(Matrix-Free Streaming Schur + Schur-Jacobi PCG Full Global BA), `klt_kernel`(피라미드·KLT), `feat_kernel`(GFTT+BRIEF), `pnp_kernel`, `arena.h`(스레드별 Arena), `opcount.h`, `real.h`, `small.h`, `kernel_common.cpp` |
 | `output.{h,cpp}` | 실행 디렉터리 출력(6.2절) |
 
 ### 5.2 앱, 도구, 스크립트, 테스트
@@ -250,3 +250,8 @@ docker/run.sh "cd /light_slam && build/apps/run_seq --seq /data/euroc/V1_01_easy
 - **진행 중:** `build_base_src/judge_h2.sh`(91 jobs, 로그 `/tmp/judge_h2.log`, 끝 표시 `JUDGE_H2_DONE`). VI BA 자체가 mono에서 도움이 되는지(`vb0_g101`, `vb0_g101.p`)와 간격 너머 적분이 문제인지(`gp2_g101.p`)를 가른다. 해석 표는 M7 §8.27 끝.
 - **보류 브랜치:** `wip/merge-rigid-loop-correct` — §8.25 이후 `merge_rigid`·`loop.correct` 작업(stash에서 옮김). stereo로 스케일이 고정된 뒤 다시 볼 것.
 - **남은 stereo 과제:** `V2_03` 섭동 리셋, `MH_05` coverage 0.93→0.77, KF 비용(`stereo_ms` ~65 ms), `stereo.new_max`·`stereo.ba` 전체 A/B.
+- **2026-12-17 추가 구현 (모두 기본 `0` opt-in, `ctest` 7/7·바이트 동일성 검증 완료):**
+  - **자체 `float32` Full Global BA (`loop.gba=1`, `loop.gba_kernel=f32`):** `slam/kernel/gba_kernel.{h,cpp}` (Matrix-Free Streaming Schur + 6×6 Schur-Jacobi PCG, 외부 라이브러리 0, 카메라 블록 ~90 KB @ 200 KFs). `test_m7` #13 `f64` vs Ceres `0.077 mm` / `f32` vs `f64` `1.16 µm`. 지연 2 s(`loop.gba_sim_ms=2000`) 4-DoF $k_0$ 정렬 무점프 commit + `gba_epoch_` 무효화(`vi_apply` 경합 차단). 대표 3종(`V1_01`, `V1_02`, `V2_01`): Ceres 대비 **4.1–6.2× 고속화**(`kfcull.cell_m=0.5` 조합 시 0.4–1.1 s), `kf_traj ate6` `V1_01` −47% / `V1_02` −39% / `V2_01` −26%, 붕괴 0.
+  - **KLT 탈락 랜드마크 부활 (`klt.revive=1`):** `last-KF` 피라미드·시드 풀을 보관해 탈락 점 중 예측 투영이 화면 안인 점만 `last-KF → cur` KLT로 부활. 부활률 24–80%, 5종 시퀀스 KF −5~−14%, `V1_03` p50 `115.7→31.3 ms`(3.7×↑), `office1-4` cov `0.83→0.99`·`ate6` −41%(단 `cid_office_3` mono 스케일 표류 트레이드오프).
+  - **`Config` 선언적 의존성·`hw.*` HW 구성 키 (`8753d55`):** `hw.camera`/`hw.imu`/`hw.wheel`/`hw.depth`/`hw.lidar` + `requires()`/`ignored_when()`/`validate()`로 센서 불일치 즉시 차단 및 그림자 옵션 경고.
+  - **스테레오 KLT 깊이 게이트 (`stereo.klt_gate=1`):** 예측 대비 의심 점(`> 4 px`)만 cam1 깊이 검증(소수 불일치 제거, 다수 불일치 시 3D–3D Kabsch RANSAC). `V2_03` 리셋 `2→1`·cov `0.95→0.99`(RANSAC 121회), 정적 EuRoC는 기존 2-pass Huber가 충분해 기본 `0` opt-in 유지.

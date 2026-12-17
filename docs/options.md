@@ -6,8 +6,8 @@
 
 ## 1. 개요 및 범례
 
-- **총 선언 옵션 수:** **266개**
-  - `slam/system_params.cpp` (`SystemParams::declare`): **259개**
+- **총 선언 옵션 수:** **283개**
+  - `slam/system_params.cpp` (`SystemParams::declare`): **276개** (HW 구성 키 `hw.*` 5개, `loop.gba*` 8개, `klt.revive` 1개, `stereo.klt_gate*` 3개 포함; `Config::requires()`/`ignored_when()` 선언적 검증 연동)
   - `apps/run_seq.cpp` (`declare_options`): **7개** (`run.mode`, `run.max_frames`, `run.load_images`, `run.cv_threads`, `gt.scale`, `gt.kf_every`, `imu.td`)
 - **M7 프리셋 상속 구조:** 상위 프리셋이 하위 마일스톤 프리셋을 `include` 체인으로 상속하며, 동일 키는 가장 마지막에 선언된 값이 최종 적용됩니다.
   - **`config/m7_euroc.cfg`** (드론/고동적 VIO + 100% 자체 커널):
@@ -46,7 +46,9 @@
 | **연산/메모리 제약 지상 로봇** | `map.two_tier=1` (`tier_min_obs=3`, `tier_max_age=3`), `map.max_desc=1` | `two_tier=1`: 단기 점 75~86% 차단, `ba_ms` −53~−71%, `office1-4` cov 0.83→1.00(EuRoC 고속 환경엔 리셋 급증). `max_desc=1`: 로봇 `loop_ms` −28%·FA 0(EuRoC는 루프 수 반감) | M7 §8.2–8.4, §8.11 |
 | **고동적 VIO 초기화 강화** | `init.sfm=1`, `vi.init_guard=1` | KLT 다중 뷰 SfM 초기화 + 유효 이동 스팬/조건수(`vi.init_max_cond=80`) 가드. EuRoC 5종 `ate6` −23.2%·리셋 8→6·`0 FA`. 저가속 평면 로봇(`office1-4`)에서는 편향 발생으로 비권장 | M7 §8.6 |
 | **다중 세션 지도 저장·재사용** | `map.save=<path>` → `map.load=<path>` | `LSMAP001` 경량 바이너리. `MH_01→MH_02` `ate6` −58%, `V1_01→V1_02` `rev_t90` −30%(교차 오수락 0/41), 미겹침(`office1-1→1-2`) 안전 폴백 | M5 §3.1–3.2 |
-| **스테레오 카메라 (cam1 보유)** | `stereo.enable=1` | 1-KF metric 초기화 + 깊이 점 + 오른쪽 잔차 BA, 좌우 매칭은 자체 KLT + `klt.photo`. EuRoC 리셋 9→2·`ate6` gm ×0.36, OpenLORIS 리셋 7→0·×0.43, 섭동 리셋 172→57. KF 비용 증가(`stereo_ms` ~65 ms@EuRoC) | M7 §8.26–8.27 |
+| **스테레오 카메라 (cam1 보유)** | `stereo.enable=1` (`hw.camera=stereo`) | 1-KF metric 초기화 + 깊이 점 + 오른쪽 잔차 BA, 좌우 매칭은 자체 KLT + `klt.photo`. EuRoC 리셋 9→2·`ate6` gm ×0.36, OpenLORIS 리셋 7→0·×0.43, 섭동 리셋 172→57. KF 비용 증가(`stereo_ms` ~65 ms@EuRoC) | M7 §8.26–8.27 |
+| **비동기 Full Global BA (FreeRTOS Low-priority)** | `loop.gba=1`, `loop.gba_kernel=f32`, `loop.gba_sim_ms=2000` *(+ `kfcull.cell_m=0.5`)* | 자체 `float32` Matrix-Free Schur-PCG(Ceres 대비 4.1–6.2× 고속, `cell_m=0.5` 시 0.4–1.1 s). KF 경계 $k_0$ 4-DoF 무점프 commit + `gba_epoch_` 무효화. `V1_01` `ate6` −47%, `V1_02` −39%, `V2_01` −26%, 붕괴 0 | `dev_plan` 2.8 |
+| **KLT 탈락 랜드마크 부활 (블러/가림 대응)** | `klt.revive=1` | `last-KF` 피라미드 기반 예측 투영 부활(부활률 24–80%). KF −5~−14%, `V1_03` p50 `115.7→31.3 ms`(3.7×↑), `office1-4` cov `0.83→0.99`·`ate6` −41% | `4b57c16` |
 | **부가 조건부 Opt-in** | `init.multi=3` (`keep=0, par=0`) / `tri.floor_z=0.4` / `tri.bearing_only=1` / `klt.own_win=11` / `ba.max_ops` | `init.multi=3`: EuRoC `ate6` −8.5%·리셋 8→4. `floor_z=0.4`·`bearing_only=1`: 광택 바닥/평면 로봇 전용(FA 트레이드오프). `own_win=11`: 1 GOPS DSP에서 KLT 연산 ~46% 추가 절감 | M7 §7.2, §8.1–8.5, §8.10 |
 | **통합 검증 조합 (EuRoC 11)** | `m7_euroc.cfg` + `init.sfm=1`, `vi.init_guard=1`, `loop.mih_bits=14`, `ba.max_pts_grid=800` | 리셋 **10→5 (−50%)**, `ate6` `0.123→0.118 m`, `ba_ms` **−40.7%**, `total_ms` **−20.7%**, `ba_idm_kb` max `152.3 KB` | M7 §8.12 |
 | **통합 검증 조합 (로봇 16 정확도/경량)** | `m7_robot_wheel.cfg` + `track.dyn_mask=1`, `cam.kb4_lut=1`, `kfcull.cell_m=0.5/60/2` *(+ 경량: `map.two_tier=1`, `map.max_desc=1`, `loop.mih_bits=14`, `ba.max_pts_grid=800`)* | 정확도형: 리셋 **51→45**, `cov 0.858→0.881`, `ate6` **−8.9%**, `total_ms` **−44.2%**. 경량형: **붕괴 0·FA 0/438**, `ba_ms` **−57.8%**, `total_ms` **−58.2%** (단 제자리 회전 극한 환경엔 `two_tier` 제외 권장) | M7 §8.12 |
@@ -381,6 +383,14 @@
 | `loop.pg_seq_sth_deg` | `0.1` | `0.1` / `0.1` / `0.1` | `기본(인프라)` | 4-DoF Pose Graph 순차 오도메트리 엣지 yaw 표준편차 (deg/m) | `slam/pose_graph.cpp`: `add_node`; `slam/system_loop.cpp`: `pg_params` | **M4 §4–5**: 4-DoF PG 순차 오도메트리 강성 기본값. |
 | `loop.pg_huber` | `3.0` | `3.0` / `3.0` / `3.0` | `기본(인프라)` | 4-DoF Pose Graph 루프 엣지 Huber 손실 임계값 (sigma) | `slam/pose_graph.cpp`: `optimize`; `slam/system_loop.cpp`: `pg_params` | **M4 §4–5**: 루프 엣지 강건 손실 기본값 `3.0`. |
 | `loop.fuse` | `0` | `0` / `0` / `0` | `기각` | 수락된 루프 접합부에서 양측 맵 포인트 직접 융합 (`1`=on) | `slam/system_loop.cpp`: `System::loop_step` | **M4 §5.3**: `map→odom` 분리 훼손으로 `cid_apartment1_3` 리셋 36→40·odom RPE +82%, `home1-2` RPE +87%, `V2_03 kf_ate6` +21% 악화로 기각. |
+| `loop.gba` | `0` | `0` / `0` / `0` | `opt-in` | 루프 클로저 후 스냅샷 Full Global BA + 지연 4-DoF $k_0$ 무점프 commit (`loop.enable` 필요; `1`=on) | `slam/system_loop.cpp`: `loop_launch_gba`, `loop_try_commit_gba`; `slam/kernel/gba_kernel.cpp` | `dev_plan` 2.8 (`fb2e63c`): 자체 `f32` Matrix-Free Schur-PCG. `V1_01` `kf_ate6` 0.017→0.009 m, `V1_02` 0.059→0.036 m, `V2_01` 0.019→0.014 m, 붕괴 0. |
+| `loop.gba_kernel` | `f32` | `f32` / `f32` / `f32` | `기본(인프라)` | `loop.gba` 솔버 커널 (`f32`=자체 Matrix-Free Schur-PCG float32 \| `f64` \| `ceres`) | `slam/optimizer.cpp`: `solve_snapshot_gba`; `slam/kernel/gba_kernel.cpp` | `f32`는 Ceres 대비 4.1–6.2× 고속(`0.4–1.1 s` @ `kfcull.cell_m=0.5`), `test_m7` #13 `1.16 µm` 일치. |
+| `loop.gba_sim_ms` | `0` | `0` / `0` / `0` | `기본(인프라)` | `loop.gba` FreeRTOS 저우선순위 지연 모의(ms; `0`=즉시 commit) | `slam/system_loop.cpp`: `loop_launch_gba`, `loop_try_commit_gba` | `2000 ms` 지연에서도 무점프 4-DoF commit 및 `gba_epoch_` 무효화 검증 완료. |
+| `loop.gba_min_obs` | `3` | `3` / `3` / `3` | `기본(인프라)` | GBA 포함 `MapPoint` 최소 KF 관측 수 | `slam/system_loop.cpp`: `loop_launch_gba` | 2-view 단기 점 제외용 성숙 점 필터. |
+| `loop.gba_iters` | `10` | `10` / `10` / `10` | `기본(인프라)` | GBA 최대 LM 반복 횟수 | `slam/optimizer.cpp`: `solve_snapshot_gba` | 4-DoF PG 초기값 기준 10회 내 수렴. |
+| `loop.gba_cooldown_s` | `10.0` | `10.0` / `10.0` / `10.0` | `기본(인프라)` | 연속 루프 시 GBA 재실행 최소 간격 (s) | `slam/system_loop.cpp`: `loop_launch_gba` | 루프 연속 프레임 과다 재실행 방지. |
+| `loop.gba_prior_r` | `2.0` | `2.0` / `2.0` / `2.0` | `기본(인프라)` | GBA 자유 KF의 PG 포즈 soft prior 회전 표준편차 (deg; `0`=off) | `slam/optimizer.cpp`: `solve_snapshot_gba` | 중력 roll/pitch 유지. |
+| `loop.gba_prior_p` | `0.5` | `0.5` / `0.5` / `0.5` | `기본(인프라)` | GBA 자유 KF의 PG 포즈 soft prior 위치 표준편차 (m; `0`=off) | `slam/optimizer.cpp`: `solve_snapshot_gba` | 미터 스케일 유지. |
 | `reloc.pnp4` | `0` | **`1`** / **`1`** / **`1`** | `채택(M7)` | 원시 IMU 중력 벡터(`up_c`) 기반 2-pt 4-DoF PnP + 경쟁 가설 재위치 (`1`=on) | `slam/system_reloc.cpp`: `try_reloc_lost`, `try_reloc_prev`, `try_reloc_submap` | **M6 §3.1**: 암전(`bo30`) 재위치 5/5(100%) 복구, `ate6` −5.8%, `kf_ate6` −10.4% 개선으로 `m6_*.cfg` 채택. |
 | `reloc.pnp4_tilt_deg` | `6.0` | `6.0` / `6.0` / `6.0` | `기본(인프라)` | 원시 IMU 기반 4-DoF PnP 재위치 최대 허용 기울기 오차 (deg) | `slam/system_reloc.cpp`: `try_reloc_lost`, `try_reloc_prev`, `try_reloc_submap` | `reloc.pnp4` 하위 파라미터(`6.0°`). |
 | `submap.max_count` | `0` | **`4`** / **`4`** / **`4`** | `채택(M7)` | Atlas 다중 서브맵: 리셋 시 보관할 비활성 서브맵 최대 수 (`0`=단일 `prev_map`) | `slam/system.cpp`: `System`, `finish`, `reset`, `track`; `slam/system_mapping.cpp`: `local_mapping`; `slam/system_loop.cpp`: `loop_init_from_map`; `slam/system_async.cpp`: `run_kf_backend`; `slam/system_vi.cpp`: `vi_step` | **M6 §3.1–3.2**: 납치(`kid08`/`kid15`) 붕괴 0/12 및 서브맵 병합 성공(`kid15 ate6` −13.2%), `cid_apartment1_3` 다중 동결/재위치 완주. |
@@ -405,3 +415,19 @@
 | `stereo.ba` | `1` | `1` / `1` / `1` | `기본(인프라)` | 자체 커널 local BA·pose-only에 오른쪽 카메라 잔차 추가 (`1`=on) | `slam/optimizer.cpp`: `set_stereo`, `run_ba_kern`, `optimize_pose_kern`; `slam/kernel/ba_kernel.cpp` | **M7 §8.26**: `MH_03 o3_s2` 재실행에서 `0`은 drop 뒤 이탈 1.5 m(`1`은 11 m). 전체 세트 A/B는 미실시. |
 | `stereo.init_min` | `80` | `80` / `80` / `80` | `기본(인프라)` | 1-KF 초기화에 필요한 깊이 있는 키포인트 수 | `slam/system_stereo.cpp`: `initialize_stereo` | `stereo.enable` 하위 파라미터. |
 | `stereo.new_max` | `0` | `0` / `0` / `0` | `기본(인프라)` | KF당 깊이로 만드는 점 수 상한, 가까운 순 (`0`=전부) | `slam/system_stereo.cpp`: `create_stereo_points` | BA 비용 절감 후보. 미판정. |
+| `stereo.klt_gate` | `0` | `0` / `0` / `0` | `실험적` | 예측 대비 의심 KLT 점(`> stereo.klt_gate_px`)만 cam1 깊이 검증(소수 불일치 제거, 다수 불일치 시 3D–3D Kabsch RANSAC; `stereo.enable` 필요) | `slam/system_stereo.cpp`: `stereo_klt_gate`; `slam/system_track.cpp`: `klt_track` | `8753d55`: `V2_03` 리셋 2→1·cov 0.95→0.99(RANSAC 121회), 단 정적 EuRoC에서는 기존 2-pass Huber가 충분하고 우측 피라미드 비용 추가 → 동적/심한 드롭용 기본 `0` 유지. |
+| `stereo.klt_gate_px` | `4.0` | `4.0` / `4.0` / `4.0` | `기본(인프라)` | `stereo.klt_gate`: cam1 깊이 검사를 트리거하는 예측 2D 잔차 임계 (px) | `slam/system_stereo.cpp`: `stereo_klt_gate` | `stereo.klt_gate` 하위 파라미터. |
+| `stereo.klt_gate_id` | `0.15` | `0.15` / `0.15` / `0.15` | `기본(인프라)` | `stereo.klt_gate`: 허용 최대 상대 역깊이 불일치 `\|1/Zs - 1/Zp\|/(1/Zp)` | `slam/system_stereo.cpp`: `stereo_klt_gate` | `stereo.klt_gate` 하위 파라미터. |
+
+---
+
+### 4.10 하드웨어 구성 키 및 추가 프론트엔드 (`hw.*`, `klt.revive` — 6개)
+
+| 옵션 | 기본값 | M7 (EuRoC / Robot / Wheel) | 상태 | 목적 | 구현 위치 | 데이터셋별 A/B 결과 및 적용/비적용 이유 |
+|---|---|---|---|---|---|---|
+| `hw.camera` | `auto` | `auto` / `auto` / `auto` | `기본(인프라)` | HW 카메라 구성 (`auto` \| `mono` \| `stereo`). `mono` 지정 시 `stereo.enable=1` 거부 | `slam/system_params.cpp`; `slam/config.cpp`: `validate` | `8753d55`: 선언적 HW 게이트. `auto`는 하위 호환 유지. |
+| `hw.imu` | `auto` | `auto` / `auto` / `auto` | `기본(인프라)` | HW IMU 유무 (`auto` \| `0` \| `1`). `0` 지정 시 `vi.init`, `track.gyro_pred` 등 거부 | `slam/system_params.cpp`; `slam/config.cpp`: `validate` | `8753d55`: 선언적 HW 게이트. |
+| `hw.wheel` | `auto` | `auto` / `auto` / `auto` | `기본(인프라)` | HW 휠 엔코더 유무 (`auto` \| `0` \| `1`). `0` 지정 시 `wheel.enable` 등 거부 | `slam/system_params.cpp`; `slam/config.cpp`: `validate` | `8753d55`: 선언적 HW 게이트. |
+| `hw.depth` | `none` | `none` / `none` / `none` | `기본(인프라)` | HW 능동 깊이 센서 (`none` \| `tof` \| `rgbd`, 향후 확장용) | `slam/system_params.cpp` | ToF/RGB-D 착탈식 결합 대비 예약 키. |
+| `hw.lidar` | `none` | `none` / `none` / `none` | `기본(인프라)` | HW LiDAR 센서 (`none` \| `2d` \| `3d`, 향후 확장용) | `slam/system_params.cpp` | `dev_plan` 2.7절 2D/3D LiDAR 결합 대비 예약 키. |
+| `klt.revive` | `0` | `0` / `0` / `0` | `opt-in` | KLT 추적 중 탈락한 `last-KF` 랜드마크 중 예측 투영이 화면 안인 점을 `last-KF → cur` KLT로 부활 (`1`=on) | `slam/system_track.cpp`: `klt_seed`, `klt_track` | `4b57c16`: 부활률 24–80%, KF −5~−14%, `V1_03` p50 115.7→31.3 ms(3.7×↑), `office1-4` cov 0.83→0.99·`ate6` −41%(단 `cid_office_3` mono 스케일 표류). 기본 `0` opt-in 유지. |
