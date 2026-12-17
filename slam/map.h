@@ -87,6 +87,7 @@ public:
     SE3 T_wb_lidar;
     Mat3 lidar_Lambda = Mat3::Zero();
     int lidar_n_inl = 0;
+    std::vector<Vec3> lidar_pts;  // compact subsampled body-frame 2D scan for LiDAR loop closure
     Vec3 v = Vec3::Zero(), ba = Vec3::Zero(), bg = Vec3::Zero();
 
     std::vector<KeyFrame *> best_covis(int n) const;

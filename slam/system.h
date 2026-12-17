@@ -308,6 +308,7 @@ struct SystemParams {
     bool lidar2d_ba = true;           // inject 2D LiDAR Hessian RelPoseCost into Local BA (own kernel)
     double lidar2d_ba_sigma = 0.05;   // min position sigma cap (m) for 2D LiDAR BA factor
     double lidar2d_ba_huber = 2.0;    // Huber threshold (sigma) for 2D LiDAR BA factor
+    bool lidar2d_loop = true;         // 2D LiDAR submap ICP geometric loop closure in 4-DoF Pose Graph
 
     static void declare(Config *c);
     static SystemParams from(const Config &c);
@@ -487,7 +488,11 @@ private:
     SE3 last_lidar_Twb_icp_, last_lidar_Twb_odom_;
     Mat3 last_lidar_Lambda_ = Mat3::Zero();
     int last_lidar_n_inl_ = 0;
-    long n_lidar_scans_ = 0, n_lidar_icp_ok_ = 0, n_lidar_prior_used_ = 0, n_lidar_lost_rec_ = 0;
+    std::vector<Vec3> last_lidar_pts_kf_;
+    std::deque<std::pair<double, double>> lidar_path_;  // rolling (t, cumulative metric ICP dist) for delayed scale realign
+    bool lidar_realigned_ = false;
+    double last_lidar_loop_t_ = -1e9;
+    long n_lidar_scans_ = 0, n_lidar_icp_ok_ = 0, n_lidar_prior_used_ = 0, n_lidar_lost_rec_ = 0, n_lidar_loops_ = 0;
     kern::KltPyr st_pyr_l_, st_pyr_r_;             // stereo: left / right pyramids of a keyframe frame
     cv::Mat klt_img_, klt_cur_img_;  // klt.gain: previous / current images
     cv::Mat normalize_brightness(const cv::Mat &in);

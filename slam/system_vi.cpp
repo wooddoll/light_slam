@@ -255,6 +255,43 @@ void System::vi_step()
             } else
                 vi_apply(r, kfs, "vi realign");
             vi_last_check_ = 0, vi_prev_check_ = 0;  // later checks are in the new frame
+        } else if (vi_reset_.empty() && p_.lidar2d_enable && p_.lidar2d_init_scale && has_lidar2d_ &&
+                   !lidar_realigned_ && lidar_path_.size() >= 10) {
+            // Delayed metric scale realignment from 2D LiDAR when initial vi_init had too little motion
+            const double t0_l = kfs.front()->t, t1_l = kfs.back()->t;
+            if (lidar_path_.front().first <= t0_l + 0.5 && lidar_path_.back().first >= t1_l - 0.5) {
+                auto dist_at = [&](double tq) {
+                    auto it = std::lower_bound(lidar_path_.begin(), lidar_path_.end(), tq,
+                                               [](const auto &a, double x) { return a.first < x; });
+                    if (it == lidar_path_.begin()) return it->second;
+                    if (it == lidar_path_.end()) return lidar_path_.back().second;
+                    const auto &p0 = *(it - 1), &p1 = *it;
+                    const double dt = p1.first - p0.first;
+                    const double alpha = dt > 1e-6 ? (tq - p0.first) / dt : 0.0;
+                    return p0.second + alpha * (p1.second - p0.second);
+                };
+                const double l_lidar = dist_at(t1_l) - dist_at(t0_l);
+                double l_vis = 0.0;
+                for (size_t i = 1; i < kfs.size(); i++)
+                    l_vis += (kfs[i]->T_cw.center() - kfs[i - 1]->T_cw.center()).norm();
+                if (l_lidar >= 0.5 && l_vis > 1e-4) {
+                    const double s_l = l_lidar / l_vis;
+                    if (s_l > 0.4 && s_l < 2.5 && std::abs(std::log(s_l)) > p_.vi_realign_min) {
+                        ViInitResult rl = r;
+                        rl.scale = s_l;
+                        rl.R_gw = Mat3::Identity();
+                        if (rl.v.size() != kfs.size()) {
+                            rl.v.assign(kfs.size(), Vec3::Zero());
+                            for (size_t i = 0; i < kfs.size(); i++) rl.v[i] = kfs[i]->has_imu ? kfs[i]->v : Vec3::Zero();
+                            rl.ba = kfs.back()->has_imu ? kfs.back()->ba : Vec3::Zero();
+                            rl.bg = kfs.back()->has_imu ? kfs.back()->bg : gyro_bias_;
+                        }
+                        lidar_realigned_ = true;
+                        vi_last_check_ = 0, vi_prev_check_ = 0;
+                        vi_apply(rl, kfs, "lidar2d realign");
+                    }
+                }
+            }
         }
         return;
     }
@@ -462,6 +499,7 @@ void System::vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs,
         lidar_init_icp_.reset();
         lidar_init_has_T_ = false;
         lidar_init_path_.clear();
+        lidar_path_.clear();
         last_lidar_ok_ = false;
         for (KeyFrame *k : map_.keyframes()) k->has_lidar2d = false;
     }

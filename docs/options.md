@@ -6,8 +6,8 @@
 
 ## 1. 개요 및 범례
 
-- **총 선언 옵션 수:** **283개**
-  - `slam/system_params.cpp` (`SystemParams::declare`): **276개** (HW 구성 키 `hw.*` 5개, `loop.gba*` 8개, `klt.revive` 1개, `stereo.klt_gate*` 3개 포함; `Config::requires()`/`ignored_when()` 선언적 검증 연동)
+- **총 선언 옵션 수:** **294개**
+  - `slam/system_params.cpp` (`SystemParams::declare`): **287개** (HW 구성 키 `hw.*` 5개, `loop.gba*` 8개, `klt.revive` 1개, `stereo.klt_gate*` 3개, `lidar2d.*` 11개 포함; `Config::requires()`/`ignored_when()` 선언적 검증 연동)
   - `apps/run_seq.cpp` (`declare_options`): **7개** (`run.mode`, `run.max_frames`, `run.load_images`, `run.cv_threads`, `gt.scale`, `gt.kf_every`, `imu.td`)
 - **M7 프리셋 상속 구조:** 상위 프리셋이 하위 마일스톤 프리셋을 `include` 체인으로 상속하며, 동일 키는 가장 마지막에 선언된 값이 최종 적용됩니다.
   - **`config/m7_euroc.cfg`** (드론/고동적 VIO + 100% 자체 커널):
@@ -49,6 +49,7 @@
 | **스테레오 카메라 (cam1 보유)** | `stereo.enable=1` (`hw.camera=stereo`) | 1-KF metric 초기화 + 깊이 점 + 오른쪽 잔차 BA, 좌우 매칭은 자체 KLT + `klt.photo`. EuRoC 리셋 9→2·`ate6` gm ×0.36, OpenLORIS 리셋 7→0·×0.43, 섭동 리셋 172→57. KF 비용 증가(`stereo_ms` ~65 ms@EuRoC) | M7 §8.26–8.27 |
 | **비동기 Full Global BA (FreeRTOS Low-priority)** | `loop.gba=1`, `loop.gba_kernel=f32`, `loop.gba_sim_ms=2000` *(+ `kfcull.cell_m=0.5`)* | 자체 `float32` Matrix-Free Schur-PCG(Ceres 대비 4.1–6.2× 고속, `cell_m=0.5` 시 0.4–1.1 s). KF 경계 $k_0$ 4-DoF 무점프 commit + `gba_epoch_` 무효화. `V1_01` `ate6` −47%, `V1_02` −39%, `V2_01` −26%, 붕괴 0 | `dev_plan` 2.8 |
 | **KLT 탈락 랜드마크 부활 (블러/가림 대응)** | `klt.revive=1` | `last-KF` 피라미드 기반 예측 투영 부활(부활률 24–80%). KF −5~−14%, `V1_03` p50 `115.7→31.3 ms`(3.7×↑), `office1-4` cov `0.83→0.99`·`ate6` −41% | `4b57c16` |
+| **30 Hz 카메라 + 10 Hz 2D LiDAR 결합** | `hw.lidar=2d`, `lidar2d.enable=1`, `lidar2d.rate_hz=10` | 2D Point-to-Line ICP + 이방성 Hessian $\Lambda_{xy}$ `RelPoseCost` + 지연 스케일 재정렬 + 4-DoF PG 2D 루프. OpenLORIS 14종(휠 없음) 붕괴 **1→0**(`cafe1-2` 34.4→17.1%), `home1-3` `kf_ate6` −66%(`0.338→0.114 m`), `kf_ate6` gm 0.983, `frame_ms` p50 7.8→9.6 ms | `dev_plan` 2.7 |
 | **부가 조건부 Opt-in** | `init.multi=3` (`keep=0, par=0`) / `tri.floor_z=0.4` / `tri.bearing_only=1` / `klt.own_win=11` / `ba.max_ops` | `init.multi=3`: EuRoC `ate6` −8.5%·리셋 8→4. `floor_z=0.4`·`bearing_only=1`: 광택 바닥/평면 로봇 전용(FA 트레이드오프). `own_win=11`: 1 GOPS DSP에서 KLT 연산 ~46% 추가 절감 | M7 §7.2, §8.1–8.5, §8.10 |
 | **통합 검증 조합 (EuRoC 11)** | `m7_euroc.cfg` + `init.sfm=1`, `vi.init_guard=1`, `loop.mih_bits=14`, `ba.max_pts_grid=800` | 리셋 **10→5 (−50%)**, `ate6` `0.123→0.118 m`, `ba_ms` **−40.7%**, `total_ms` **−20.7%**, `ba_idm_kb` max `152.3 KB` | M7 §8.12 |
 | **통합 검증 조합 (로봇 16 정확도/경량)** | `m7_robot_wheel.cfg` + `track.dyn_mask=1`, `cam.kb4_lut=1`, `kfcull.cell_m=0.5/60/2` *(+ 경량: `map.two_tier=1`, `map.max_desc=1`, `loop.mih_bits=14`, `ba.max_pts_grid=800`)* | 정확도형: 리셋 **51→45**, `cov 0.858→0.881`, `ate6` **−8.9%**, `total_ms` **−44.2%**. 경량형: **붕괴 0·FA 0/438**, `ba_ms` **−57.8%**, `total_ms` **−58.2%** (단 제자리 회전 극한 환경엔 `two_tier` 제외 권장) | M7 §8.12 |
@@ -431,3 +432,23 @@
 | `hw.depth` | `none` | `none` / `none` / `none` | `기본(인프라)` | HW 능동 깊이 센서 (`none` \| `tof` \| `rgbd`, 향후 확장용) | `slam/system_params.cpp` | ToF/RGB-D 착탈식 결합 대비 예약 키. |
 | `hw.lidar` | `none` | `none` / `none` / `none` | `기본(인프라)` | HW LiDAR 센서 (`none` \| `2d` \| `3d`, 향후 확장용) | `slam/system_params.cpp` | `dev_plan` 2.7절 2D/3D LiDAR 결합 대비 예약 키. |
 | `klt.revive` | `0` | `0` / `0` / `0` | `opt-in` | KLT 추적 중 탈락한 `last-KF` 랜드마크 중 예측 투영이 화면 안인 점을 `last-KF → cur` KLT로 부활 (`1`=on) | `slam/system_track.cpp`: `klt_seed`, `klt_track` | `4b57c16`: 부활률 24–80%, KF −5~−14%, `V1_03` p50 115.7→31.3 ms(3.7×↑), `office1-4` cov 0.83→0.99·`ate6` −41%(단 `cid_office_3` mono 스케일 표류). 기본 `0` opt-in 유지. |
+
+---
+
+### 4.11 2D LiDAR 이종 결합 (`lidar2d.*` — 11개)
+
+`hw.lidar=2d`가 설정되어 있어야 활성화할 수 있다(`Config::requires`). OpenLORIS 원본 rosbag에서 `tools/extract_openloris_lidar.py`로 추출한 `.l2d` 바이너리를 입력받는다.
+
+| 옵션 | 기본값 | M7 (EuRoC / Robot / Wheel) | 상태 | 목적 | 구현 위치 | 데이터셋별 A/B 결과 및 적용/비적용 이유 |
+|---|---|---|---|---|---|---|
+| `lidar2d.enable` | `0` | `0` / `0` / `0` | `opt-in` | 10 Hz 2D LiDAR 결합 활성화 (`hw.lidar=2d` 필요; `1`=on) | `slam/lidar2d.{h,cpp}`; `slam/system.cpp`; `slam/system_vi.cpp`; `slam/system_loop.cpp`; `apps/run_seq.cpp` | `dev_plan` 2.7 (OpenLORIS 14종, `m7_robot.cfg` 대비): 붕괴 **1→0**(`cafe1-2` `sdrift90` 34.4→17.1%), `home1-3` `kf_ate6` 0.338→0.114 m(−66%)·`scale` 1.397→1.063, `kf_ate6` gm 0.983, `frame_ms` p50 7.8→9.6 ms. 단 `office1-2/3/4` `odom_ate6` 소폭 상승(초기 정지 노이즈) → 기본 `0` opt-in 유지. |
+| `lidar2d.file` | `""` | `""` / `""` / `""` | `기본(인프라)` | `.l2d` 바이너리 경로 (비어 있으면 `data/openloris_lidar/<seq>.l2d` 자동 탐색) | `apps/run_seq.cpp`: `main` | `lidar2d.enable` 하위 파라미터. |
+| `lidar2d.rate_hz` | `10.0` | `10.0` / `10.0` / `10.0` | `기본(인프라)` | 다운샘플링 목표 스캔 주기 (Hz; 40 Hz 원본 → 10 Hz 모의) | `apps/run_seq.cpp`: `main` | `lidar2d.enable` 하위 파라미터. |
+| `lidar2d.prior_weak` | `80` | `80` / `80` / `80` | `기본(인프라)` | 시각 inlier가 이 값 미만인 약한 프레임에 2D ICP `PosePrior` 주입 (`0`=매 스캔 적용) | `slam/system_vi.cpp`: `opt_pose` | `lidar2d.enable` 하위 파라미터. |
+| `lidar2d.prior_p` | `0.05` | `0.05` / `0.05` / `0.05` | `기본(인프라)` | 2D ICP `PosePrior` 위치 표준편차 (m) | `slam/system.cpp`: `track` | `lidar2d.enable` 하위 파라미터. |
+| `lidar2d.prior_r` | `1.0` | `1.0` / `1.0` / `1.0` | `기본(인프라)` | 2D ICP `PosePrior` 회전 표준편차 (deg) | `slam/system.cpp`: `track` | `lidar2d.enable` 하위 파라미터. |
+| `lidar2d.init_scale` | `1` | `1` / `1` / `1` | `기본(인프라)` | 2D LiDAR ICP 누적 이동 거리로 `vi_init` 초기 스케일 및 지연 재정렬(`lidar2d realign`) 수행 (`1`=on) | `slam/system_vi.cpp`: `vi_step` | `home1-3` 스케일 `1.397→1.063` 교정 핵심 경로. |
+| `lidar2d.ba` | `1` | `1` / `1` / `1` | `기본(인프라)` | 자체 `ba_kernel` Local BA에 이방성 2D ICP Hessian $\Lambda_{xy}$ `RelPoseCost` 주입 (`1`=on) | `slam/kernel/ba_kernel.{h,cpp}`; `slam/optimizer.cpp`; `slam/system_mapping.cpp` | z축 개방, 복도 퇴화 방향 고유값 자동 감쇠. |
+| `lidar2d.ba_sigma` | `0.05` | `0.05` / `0.05` / `0.05` | `기본(인프라)` | `lidar2d.ba` 고유방향별 최소 위치 표준편차 상한 (m) | `slam/optimizer.cpp`: `run_ba_kern` | `lidar2d.ba` 하위 파라미터. |
+| `lidar2d.ba_huber` | `2.0` | `2.0` / `2.0` / `2.0` | `기본(인프라)` | `lidar2d.ba` Huber 손실 임계값 (sigma) | `slam/optimizer.cpp`: `run_ba_kern` | `lidar2d.ba` 하위 파라미터. |
+| `lidar2d.loop` | `1` | `1` / `1` / `1` | `기본(인프라)` | 시각 MIH 미검출 시 과거 KF ±3 2D 서브맵 ICP로 4-DoF PG 기하 루프 클로저 수행 (`1`=on) | `slam/system_loop.cpp`: `loop_step` | `home1-1`(15건)·`home1-2`(11건) 등 반대 방향(160–178°) 재방문 루프 검출. |

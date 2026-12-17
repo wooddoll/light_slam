@@ -150,6 +150,7 @@ void System::loop_step(KeyFrame *kf)
         pnp_opt.min_spread_px = p_.loop_min_spread_px;
 
         const Vec3 up_c = kf->T_cw.R.col(2);  // world +z in camera frame (metric z-up world)
+        bool vis_loop_accepted = false;
 
         for (KeyFrame *kb : cands) {
             if (!kb || kb->bad) continue;
@@ -259,6 +260,7 @@ void System::loop_step(KeyFrame *kf)
                                 anchor->t, kf->t, dp.x(), dp.y(), dp.z(), dth,
                                 res.inliers.size(), res.rival_inliers);
                     n_loop_accepted_++;
+                    vis_loop_accepted = true;
                     if (p_.loop_fuse) loop_fuse_junction(kf, anchor, res.inliers);
                     if (p_.loop_gba > 0) {
                         loop_launch_gba(kf, res.inliers);
@@ -272,6 +274,65 @@ void System::loop_step(KeyFrame *kf)
             break;  // one valid PnP candidate processed per keyframe
         }
         out_->value("loop_ms", ms_since(t_loop));
+
+        // 2D LiDAR geometric loop closure fallback (dev_plan 2.7): complements visual MIH in dark / low-texture revisits
+        if (!vis_loop_accepted && p_.lidar2d_enable && p_.lidar2d_loop && !kf->lidar_pts.empty() &&
+            (kf->t - last_lidar_loop_t_) >= 3.0) {
+            const Vec3 p_cur_pg = pg_.node(cur_idx).p;
+            int best_old_idx = -1;
+            double best_d2 = 2.0 * 2.0;  // 2.0 m planar search radius in PG frame
+            for (int i = 0; i <= cur_idx - p_.loop_min_kf_gap; i++) {
+                if (kf->t - pg_.node(i).t < p_.loop_min_time_gap) break;
+                const Vec2 diff = (pg_.node(i).p - p_cur_pg).head<2>();
+                const double d2 = diff.squaredNorm();
+                if (d2 < best_d2) {
+                    best_d2 = d2;
+                    best_old_idx = i;
+                }
+            }
+            if (best_old_idx >= 0) {
+                std::unordered_map<long, KeyFrame *> kf_by_id;
+                for (KeyFrame *k : map_.keyframes()) kf_by_id[k->id] = k;
+                Lidar2DIcp sub_icp;
+                const int lo = std::max(0, best_old_idx - 3);
+                const int hi = std::min(cur_idx - p_.loop_min_kf_gap, best_old_idx + 3);
+                KeyFrame *old_kf = nullptr;
+                for (int i = lo; i <= hi; i++) {
+                    auto it = kf_by_id.find(pg_.node(i).kf_id);
+                    if (it == kf_by_id.end() || !it->second || it->second->bad || it->second->lidar_pts.empty()) continue;
+                    KeyFrame *ok = it->second;
+                    if (i == best_old_idx) old_kf = ok;
+                    sub_icp.add_scan(ok->lidar_pts, ok->T_cw.inv() * cam_.T_bc.inv(), 10);
+                }
+                if (old_kf && !sub_icp.empty()) {
+                    const SE3 T_wb_old = old_kf->T_cw.inv() * cam_.T_bc.inv();
+                    const SE3 T_pg_rel = pg_.pose_wb(best_old_idx).inv() * pg_.pose_wb(cur_idx);
+                    const SE3 T_wb_init = T_wb_old * T_pg_rel;
+                    const Lidar2DIcpResult lr = sub_icp.align(kf->lidar_pts, T_wb_init, 0.45, 0.05, 12);
+                    if (lr.ok && lr.inlier_ratio >= 0.60 && lr.rmse < 0.08 && lr.min_eig_xy > 30.0) {
+                        const double th_old = PoseGraph::yaw_of_R(T_wb_old.R);
+                        const double th_cur = PoseGraph::yaw_of_R(lr.T_wb.R);
+                        const Vec3 dp = PoseGraph::Rz(-th_old) * (lr.T_wb.t - T_wb_old.t);
+                        const double dth = PoseGraph::wrap_angle(th_cur - th_old);
+                        const double dth_pg = PoseGraph::wrap_angle(pg_.node(cur_idx).th - pg_.node(best_old_idx).th);
+                        const double yaw_innov_deg = std::abs(PoseGraph::wrap_angle(dth - dth_pg)) * 180.0 / M_PI;
+                        if (dp.norm() <= 2.5 && yaw_innov_deg <= 10.0) {
+                            pg_.add_loop_edge(best_old_idx, cur_idx, dp, dth, pg_p);
+                            if (pg_.optimize(pg_p)) {
+                                Vec3 mo_t;
+                                double mo_yaw = 0.0;
+                                pg_.map_to_odom(cur_idx, &mo_t, &mo_yaw);
+                                out_->map_odom(kf->t, mo_t.data(), mo_yaw);
+                                out_->event("lidar2d pgloop %.6f %.6f dp=%.3f dth=%.2f deg inl=%d rmse=%.3f\n",
+                                            old_kf->t, kf->t, dp.norm(), dth * 180.0 / M_PI, lr.n_inliers, lr.rmse);
+                                n_lidar_loops_++;
+                                last_lidar_loop_t_ = kf->t;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Queue this keyframe for age-gated MIH indexing once it passes min_kf_gap & min_time_gap.

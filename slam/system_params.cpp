@@ -307,6 +307,7 @@ void SystemParams::declare(Config *c)
     c->declare("lidar2d.ba", "1", "lidar2d: inject 2D LiDAR ICP Hessian RelPoseCost into Local BA (own kernel; 1 = on)");
     c->declare("lidar2d.ba_sigma", "0.05", "lidar2d.ba: minimum position sigma cap (m) per eigen-direction");
     c->declare("lidar2d.ba_huber", "2.0", "lidar2d.ba: Huber threshold (sigma)");
+    c->declare("lidar2d.loop", "1", "lidar2d: 2D LiDAR submap ICP loop closure in 4-DoF Pose Graph (1 = on)");
 
     // --- Declarative hardware & feature dependency rules ---
     c->requires("stereo.enable", "hw.camera", "auto|stereo");
@@ -549,6 +550,7 @@ SystemParams SystemParams::from(const Config &c)
     p.lidar2d_ba = c.integer("lidar2d.ba") != 0;
     p.lidar2d_ba_sigma = c.num("lidar2d.ba_sigma");
     p.lidar2d_ba_huber = c.num("lidar2d.ba_huber");
+    p.lidar2d_loop = c.integer("lidar2d.loop") != 0;
     p.klt = c.integer("front.klt") != 0;
     p.klt_fb = c.num("klt.fb_px");
     p.klt_win = c.integer("klt.win");

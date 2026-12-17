@@ -310,10 +310,18 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                 lidar_prior_.sigma_r = p_.lidar2d_prior_r * M_PI / 180.0;
                 lidar_prior_ok_ = true;
                 last_lidar_ok_ = true;
+                const double prev_d = lidar_path_.empty() ? 0.0 : lidar_path_.back().second;
+                const double step = (t > last_lidar_t_ && t - last_lidar_t_ < 0.5)
+                                        ? (r.T_wb.t - last_lidar_Twb_icp_.t).head<2>().norm()
+                                        : 0.0;
+                lidar_path_.push_back({t, prev_d + (step < 1.0 ? step : 0.0)});
+                while (lidar_path_.size() > 250) lidar_path_.pop_front();
                 last_lidar_t_ = t;
                 last_lidar_Twb_icp_ = r.T_wb;
                 last_lidar_Lambda_ = r.Lambda;
                 last_lidar_n_inl_ = r.n_inliers;
+                last_lidar_pts_kf_.clear();
+                for (size_t k = 0; k < cur_lidar_pts.size(); k += 2) last_lidar_pts_kf_.push_back(cur_lidar_pts[k]);
             }
         }
     }
@@ -641,6 +649,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                 kf->T_wb_lidar = last_lidar_Twb_icp_ * rel_odom;
                 kf->lidar_Lambda = last_lidar_Lambda_;
                 kf->lidar_n_inl = last_lidar_n_inl_;
+                if (p_.lidar2d_loop) kf->lidar_pts = last_lidar_pts_kf_;
             }
             if (lost_reloc_hit_) {
                 kf->imu_break = true;
@@ -954,6 +963,7 @@ void System::reset(const std::string &reason)
     klt_pts_.clear(), klt_mps_.clear(), klt_kpu_.clear(), klt_pyr_.clear(), klt_own_pyr_.clear(), klt_cur_own_pyr_.clear(), klt_img_.release();
     klt_kf_own_pyr_.clear(), klt_kf_pyr_.clear(), klt_kf_pts_.clear(), klt_kf_mps_.clear(), klt_kf_X_.clear(), klt_kf_bo_.clear();
     lidar_icp_.reset(), lidar_init_icp_.reset(), lidar_init_has_T_ = false, lidar_init_path_.clear(), lidar_prior_ok_ = false, last_lidar_ok_ = false;
+    lidar_path_.clear(), last_lidar_pts_kf_.clear(), lidar_realigned_ = false, last_lidar_loop_t_ = -1e9;
 }
 
 void System::finish()
@@ -1028,8 +1038,8 @@ void System::finish()
         out_->event("stereo klt gate: %ld checked, %ld dropped, %ld ransac_recoveries\n",
                     n_st_gate_checked_, n_st_gate_dropped_, n_st_gate_ransac_);
     if (p_.lidar2d_enable && has_lidar2d_)
-        out_->event("lidar2d: %ld scans, %ld icp_ok, %ld prior_used, %ld lost_rec\n",
-                    n_lidar_scans_, n_lidar_icp_ok_, n_lidar_prior_used_, n_lidar_lost_rec_);
+        out_->event("lidar2d: %ld scans, %ld icp_ok, %ld prior_used, %ld lost_rec, %ld pg_loops\n",
+                    n_lidar_scans_, n_lidar_icp_ok_, n_lidar_prior_used_, n_lidar_lost_rec_, n_lidar_loops_);
     out_->event("finish: %zu keyframes, %zu points\n", map_.n_keyframes(), map_.points().size());
 }
 
