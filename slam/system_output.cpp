@@ -21,7 +21,8 @@ void System::dump_keyframes() { dump_keyframes(map_); }
 
 void System::dump_keyframes(const Map &m)
 {
-    const bool use_pg = (&m == &map_) && p_.loop_enable && pg_.n_loops() > 0;
+    const bool use_gba = (&m == &map_) && p_.loop_gba > 0 && gba_commit_pg_loops_ > 0 && pg_.n_loops() == gba_commit_pg_loops_;
+    const bool use_pg = !use_gba && (&m == &map_) && p_.loop_enable && pg_.n_loops() > 0;
     for (KeyFrame *k : m.keyframes()) {
         SE3 Twb = k->T_cw.inv() * cam_.T_bc.inv();
         if (use_pg) {

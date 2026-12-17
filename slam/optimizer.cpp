@@ -1044,4 +1044,121 @@ BaStats global_ba(Map &map, const std::vector<KeyFrame *> &kfs, const PinholeCam
     return run_ba(map, free_kfs, fixed_kfs, pts, cam, pyr, q, iters, iters);
 }
 
+BaStats solve_snapshot_gba(GbaSnapshot *snap, const PinholeCamera &cam, double huber2, int max_iters,
+                           double prior_r_deg, double prior_p_m)
+{
+    BaStats st;
+    if (!snap || snap->kfs.size() < 3 || snap->pts.empty() || snap->obs.empty()) {
+        st.rejected = true;
+        st.reject_reason = "empty snapshot";
+        return st;
+    }
+
+    const size_t nk = snap->kfs.size();
+    const size_t np = snap->pts.size();
+    std::vector<ba::PoseBlock> poses(nk);
+    std::vector<Vec3> Xs(np);
+    for (size_t i = 0; i < nk; i++) poses[i].set(snap->kfs[i].T_cw);
+    for (size_t i = 0; i < np; i++) Xs[i] = snap->pts[i].X;
+
+    ceres::Problem prob;
+    auto *manifold = new ba::PoseManifold();
+    int n_free = 0, n_fixed = 0;
+    for (size_t i = 0; i < nk; i++) {
+        prob.AddParameterBlock(poses[i].x, 7, manifold);
+        if (snap->kfs[i].fixed) {
+            prob.SetParameterBlockConstant(poses[i].x);
+            n_fixed++;
+        } else {
+            n_free++;
+        }
+    }
+    if (n_free == 0) {
+        st.rejected = true;
+        st.reject_reason = "no free kfs";
+        return st;
+    }
+
+    const double huber = std::sqrt(huber2);
+    int n_obs = 0;
+    for (const auto &o : snap->obs) {
+        if (o.kf_idx < 0 || o.kf_idx >= (int)nk || o.pt_idx < 0 || o.pt_idx >= (int)np) continue;
+        const Vec3 Xc = snap->kfs[o.kf_idx].T_cw * Xs[o.pt_idx];
+        if (Xc.z() < 1e-4) continue;
+        prob.AddResidualBlock(new ba::ReprojXYZ(ba::Proj(o.uv, o.inv_s, cam)),
+                              new ceres::HuberLoss(huber), poses[o.kf_idx].x, Xs[o.pt_idx].data());
+        n_obs++;
+    }
+    if (n_obs < 30) {
+        st.rejected = true;
+        st.reject_reason = "too few valid obs";
+        return st;
+    }
+
+    // Soft pose prior anchored to the 4-DoF Pose Graph initialization: preserves metric scale
+    // and gravity roll/pitch without fighting visual reprojection residuals.
+    if (prior_r_deg > 0.0 && prior_p_m > 0.0) {
+        const double sr = prior_r_deg * M_PI / 180.0;
+        for (size_t i = 0; i < nk; i++) {
+            if (snap->kfs[i].fixed) continue;
+            prob.AddResidualBlock(new ba::PosePriorCost(snap->kfs[i].T_cw, sr, prior_p_m), nullptr, poses[i].x);
+        }
+    }
+
+    ceres::Solver::Options opt;
+    opt.linear_solver_type = ceres::SPARSE_SCHUR;
+    opt.trust_region_strategy_type = ceres::LEVENBERG_MARQUARDT;
+    opt.max_num_iterations = std::max(1, max_iters);
+    opt.num_threads = 1;
+    opt.minimizer_progress_to_stdout = false;
+
+    ceres::Solver::Summary sum;
+    ceres::Solve(opt, &prob, &sum);
+
+    st.n_free = n_free;
+    st.n_fixed = n_fixed;
+    st.n_points = (int)np;
+    st.n_obs = n_obs;
+    st.cost0 = sum.initial_cost;
+    st.cost1 = sum.final_cost;
+
+    if (!std::isfinite(st.cost0) || !std::isfinite(st.cost1) || !sum.IsSolutionUsable() || st.cost1 > st.cost0 * 1.05) {
+        char b[160];
+        std::snprintf(b, sizeof b, "cost unusable (%.3g -> %.3g)", st.cost0, st.cost1);
+        st.rejected = true;
+        st.reject_reason = b;
+        return st;
+    }
+
+    // Validate poses & chain scale ratio before accepting
+    double l0 = 0.0, l1 = 0.0;
+    std::vector<SE3> new_poses(nk);
+    for (size_t i = 0; i < nk; i++) {
+        new_poses[i] = poses[i].get();
+        if (!new_poses[i].t.allFinite() || !new_poses[i].R.allFinite()) {
+            st.rejected = true;
+            st.reject_reason = "non-finite pose";
+            return st;
+        }
+        if (i > 0) {
+            l0 += (snap->kfs[i].T_cw.center() - snap->kfs[i - 1].T_cw.center()).norm();
+            l1 += (new_poses[i].center() - new_poses[i - 1].center()).norm();
+        }
+    }
+    st.scale_ratio = l0 > 1e-6 ? l1 / l0 : 1.0;
+    if (st.scale_ratio < 0.85 || st.scale_ratio > 1.15) {
+        char b[120];
+        std::snprintf(b, sizeof b, "scale ratio %.3f out of [0.85, 1.15]", st.scale_ratio);
+        st.rejected = true;
+        st.reject_reason = b;
+        return st;
+    }
+
+    for (size_t i = 0; i < nk; i++) snap->kfs[i].T_cw = new_poses[i];
+    for (size_t i = 0; i < np; i++) {
+        if (Xs[i].allFinite()) snap->pts[i].X = Xs[i];
+    }
+    return st;
+}
+
 }  // namespace ls

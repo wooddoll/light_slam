@@ -218,6 +218,13 @@ struct SystemParams {
     double loop_pg_seq_sth_deg = 0.1;
     double loop_pg_huber = 3.0;
     bool loop_fuse = false;
+    int loop_gba = 0;                 // 0: off, 1: snapshot Full Global BA after loop closure (dev_plan 2.8)
+    double loop_gba_sim_ms = 0.0;     // simulated FreeRTOS low-priority GBA latency (ms; 0 = commit immediately)
+    int loop_gba_min_obs = 3;         // minimum KF observations for a MapPoint to enter GBA
+    int loop_gba_iters = 10;          // max Ceres SPARSE_SCHUR iterations
+    double loop_gba_cooldown_s = 10.0; // min time (s) between GBA launches
+    double loop_gba_prior_r = 2.0;    // soft PG pose prior rotation sigma (deg; 0 = off)
+    double loop_gba_prior_p = 0.5;    // soft PG pose prior position sigma (m; 0 = off)
     std::string map_save;
     std::string map_load;
     std::string pose_kernel = "ceres";  // M7 track.pose_kernel
@@ -361,6 +368,8 @@ private:
     void loop_init_from_map();
     void loop_step(KeyFrame *kf);
     void loop_fuse_junction(KeyFrame *kf, KeyFrame *kb, const std::vector<std::pair<int, MapPoint *>> &inliers);
+    void loop_launch_gba(KeyFrame *kf, const std::vector<std::pair<int, MapPoint *>> &inliers);
+    void loop_try_commit_gba(KeyFrame *kf);
     PoseGraphParams pg_params() const;
     bool map_dump_head_ = false;
 
@@ -517,6 +526,17 @@ private:
     int n_loop_reject_rival_ = 0;
     int n_loop_reject_yaw_ = 0;
     int n_loop_reject_spread_ = 0;
+    // Delayed snapshot Full Global BA (loop.gba, dev_plan 2.8)
+    bool gba_pending_ = false;
+    int gba_epoch_ = 0;
+    GbaSnapshot gba_snap_;
+    double gba_last_launch_t_ = -1e9;
+    int n_gba_launched_ = 0;
+    int n_gba_committed_ = 0;
+    int n_gba_rejected_ = 0;
+    int n_gba_discarded_ = 0;
+    double gba_total_ms_ = 0.0;
+    size_t gba_commit_pg_loops_ = 0;
     // M5: wheel odometry state (ground robot)
     bool has_wheel_ = false;
     SE3 T_bi_;  // base_link <- imu

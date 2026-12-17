@@ -823,6 +823,12 @@ void System::reset(const std::string &reason)
         }
     }
     map_no_++;
+    if (gba_pending_) {
+        gba_pending_ = false;
+        n_gba_discarded_++;
+    }
+    gba_last_launch_t_ = -1e9;
+    gba_commit_pg_loops_ = 0;
     state_ = State::NotInit;
     have_last_ = have_vel_ = have_init_ref_ = false;
     ref_kf_ = nullptr;
@@ -916,6 +922,10 @@ void System::finish()
         out_->event("loop: %d accepted (%d pnp_ok / %d tries, reject rival=%d yaw=%d spread=%d)\n",
                     n_loop_accepted_, n_loop_pnp_ok_, n_loop_tries_, n_loop_reject_rival_,
                     n_loop_reject_yaw_, n_loop_reject_spread_);
+    if (p_.loop_gba > 0)
+        out_->event("loop gba: %d launched, %d committed, %d rejected, %d discarded (total %.1f ms, sim %.0f ms)\n",
+                    n_gba_launched_, n_gba_committed_, n_gba_rejected_, n_gba_discarded_,
+                    gba_total_ms_, p_.loop_gba_sim_ms);
     if (p_.track_vi_coast_s > 0) out_->event("vi coast recovered %d lost frames\n", n_coast_rec_);
     if (p_.sys_async)
         out_->event("async: %d launched, %d handed over, %d waits (%.1f ms), %d deferred frames (sim %.1f ms)\n", n_bg_launch_,

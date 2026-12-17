@@ -19,6 +19,7 @@ namespace ls {
 
 void System::run_kf_backend(KeyFrame *kf)
 {
+    if (p_.loop_gba > 0 && gba_pending_) loop_try_commit_gba(kf);
     local_mapping(kf);
     if (!p_.sys_async && p_.init_multi > 0 && p_.init_reuse_s > 0) {
         Frame f;

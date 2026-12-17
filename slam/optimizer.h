@@ -128,5 +128,43 @@ BaStats local_ba(Map &map, KeyFrame *kf, const PinholeCamera &cam, const Pyramid
 BaStats global_ba(Map &map, const std::vector<KeyFrame *> &kfs, const PinholeCamera &cam, const Pyramid &pyr, const BaParams &p,
                   int iters);
 
+// Lock-free value-copied snapshot for async / delayed Full Global BA (dev_plan 2.8, loop.gba).
+struct GbaKf {
+    long id = -1;
+    double t = 0.0;
+    SE3 T_cw;         // initial pose (PG-aligned) -> updated in-place by solver
+    SE3 T_cw_orig;    // original map pose at snapshot time
+    double median_depth = 1.0;
+    bool fixed = false;
+};
+
+struct GbaPt {
+    long id = -1;
+    Vec3 X = Vec3::Zero();  // initial 3D point (PG-aligned) -> updated in-place by solver
+};
+
+struct GbaObs {
+    int kf_idx = -1;
+    int pt_idx = -1;
+    Vec2 uv = Vec2::Zero();
+    double inv_s = 1.0;
+};
+
+struct GbaSnapshot {
+    int map_no = -1;
+    int epoch = 0;
+    double launch_t = 0.0;
+    double ready_t = 0.0;
+    SE3 T_wb_kf0_pg;  // PG pose of oldest KF (reference for map -> odom)
+    std::vector<GbaKf> kfs;
+    std::vector<GbaPt> pts;
+    std::vector<GbaObs> obs;
+};
+
+// Solve a value-copied Full Global BA snapshot with Ceres SPARSE_SCHUR (deterministic, 1 thread).
+// Soft pose prior keeps metric scale & gravity anchored to the 4-DoF Pose Graph initialization.
+BaStats solve_snapshot_gba(GbaSnapshot *snap, const PinholeCamera &cam, double huber2, int max_iters,
+                           double prior_r_deg = 2.0, double prior_p_m = 0.5);
+
 }  // namespace ls
 #endif

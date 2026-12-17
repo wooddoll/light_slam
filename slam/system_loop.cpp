@@ -35,6 +35,12 @@ void System::loop_init_from_map()
     loop_mih_.set_max_desc_per_pt(p_.loop_mih_rep_desc > 0 ? 1 : 0);
     loop_pending_kfs_.clear();
     pg_.clear();
+    gba_epoch_++;
+    if (gba_pending_) {
+        gba_pending_ = false;
+        n_gba_discarded_++;
+    }
+    gba_commit_pg_loops_ = 0;
     loop_cand_valid_ = false;
     loop_cand_streak_ = 0;
     std::vector<KeyFrame *> kfs = map_.keyframes();
@@ -254,6 +260,10 @@ void System::loop_step(KeyFrame *kf)
                                 res.inliers.size(), res.rival_inliers);
                     n_loop_accepted_++;
                     if (p_.loop_fuse) loop_fuse_junction(kf, anchor, res.inliers);
+                    if (p_.loop_gba > 0) {
+                        loop_launch_gba(kf, res.inliers);
+                        if (p_.loop_gba_sim_ms <= 0.0) loop_try_commit_gba(kf);
+                    }
                 }
                 loop_cand_streak_ = 0;
                 loop_cand_valid_ = false;
@@ -267,6 +277,209 @@ void System::loop_step(KeyFrame *kf)
     // Queue this keyframe for age-gated MIH indexing once it passes min_kf_gap & min_time_gap.
     if (loop_pending_kfs_.empty() || loop_pending_kfs_.back().second != kf)
         loop_pending_kfs_.push_back({cur_idx, kf});
+}
+
+void System::loop_launch_gba(KeyFrame *kf, const std::vector<std::pair<int, MapPoint *>> &inliers)
+{
+    if (!kf || kf->bad || gba_pending_) return;
+    if (kf->t - gba_last_launch_t_ < p_.loop_gba_cooldown_s) return;
+
+    const std::vector<KeyFrame *> kfs = map_.keyframes();
+    if (kfs.size() < 5) return;
+
+    GbaSnapshot snap;
+    snap.map_no = map_no_;
+    snap.epoch = gba_epoch_;
+    snap.launch_t = kf->t;
+    snap.ready_t = kf->t + std::max(0.0, p_.loop_gba_sim_ms) * 1e-3;
+    snap.kfs.reserve(kfs.size());
+
+    std::unordered_map<long, int> kf_idx;
+    kf_idx.reserve(kfs.size() * 2);
+    for (size_t i = 0; i < kfs.size(); i++) {
+        KeyFrame *k = kfs[i];
+        const int pidx = pg_.find_node(k->id);
+        const SE3 T_cw_init = (pidx >= 0) ? (pg_.pose_wb(pidx) * cam_.T_bc).inv() : k->T_cw;
+        GbaKf gk;
+        gk.id = k->id;
+        gk.t = k->t;
+        gk.T_cw = T_cw_init;
+        gk.T_cw_orig = k->T_cw;
+        gk.median_depth = k->median_depth();
+        gk.fixed = (i == 0);
+        if (i == 0) snap.T_wb_kf0_pg = T_cw_init.inv() * cam_.T_bc.inv();
+        kf_idx[k->id] = (int)snap.kfs.size();
+        snap.kfs.push_back(gk);
+    }
+
+    const std::vector<MapPoint *> pts = map_.points();
+    snap.pts.reserve(pts.size());
+    std::unordered_map<long, int> pt_idx;
+    pt_idx.reserve(pts.size() * 2);
+    for (MapPoint *mp : pts) {
+        if (!mp || mp->bad || mp->bearing_only) continue;
+        if ((int)mp->obs.size() < p_.loop_gba_min_obs) continue;
+        int ref_i = -1;
+        if (mp->ref && !mp->ref->bad) {
+            auto it = kf_idx.find(mp->ref->id);
+            if (it != kf_idx.end()) ref_i = it->second;
+        }
+        if (ref_i < 0) {
+            for (const auto &o : mp->obs) {
+                if (!o.first || o.first->bad) continue;
+                auto it = kf_idx.find(o.first->id);
+                if (it != kf_idx.end()) {
+                    ref_i = it->second;
+                    break;
+                }
+            }
+        }
+        if (ref_i < 0) continue;
+        // Initialize 3D point in the 4-DoF Pose Graph frame using its reference KF correction
+        const Vec3 X_init = snap.kfs[ref_i].T_cw.inv() * (snap.kfs[ref_i].T_cw_orig * mp->X);
+        if (!X_init.allFinite()) continue;
+
+        const int pi = (int)snap.pts.size();
+        int n_valid_obs = 0;
+        for (const auto &o : mp->obs) {
+            KeyFrame *ok = o.first;
+            if (!ok || ok->bad || !ok->f || o.second < 0 || o.second >= (int)ok->f->size()) continue;
+            auto it = kf_idx.find(ok->id);
+            if (it == kf_idx.end()) continue;
+            GbaObs go;
+            go.kf_idx = it->second;
+            go.pt_idx = pi;
+            go.uv = ok->f->kpu[o.second];
+            go.inv_s = 1.0 / pyr_.s[ok->f->kps[o.second].octave];
+            snap.obs.push_back(go);
+            n_valid_obs++;
+        }
+        if (n_valid_obs < 2) {
+            snap.obs.resize(snap.obs.size() - n_valid_obs);
+            continue;
+        }
+        GbaPt gp;
+        gp.id = mp->id;
+        gp.X = X_init;
+        pt_idx[mp->id] = pi;
+        snap.pts.push_back(gp);
+    }
+
+    // Add accepted loop junction inlier observations to tie the loop geometrically in GBA
+    auto cur_it = kf_idx.find(kf->id);
+    if (cur_it != kf_idx.end() && kf->f) {
+        const int ci = cur_it->second;
+        for (const auto &m : inliers) {
+            const int kp_i = m.first;
+            MapPoint *old_mp = m.second;
+            if (!old_mp || old_mp->bad || kp_i < 0 || kp_i >= (int)kf->f->size()) continue;
+            if (old_mp->obs.count(kf)) continue;
+            auto pit = pt_idx.find(old_mp->id);
+            if (pit == pt_idx.end()) continue;
+            GbaObs go;
+            go.kf_idx = ci;
+            go.pt_idx = pit->second;
+            go.uv = kf->f->kpu[kp_i];
+            go.inv_s = 1.0 / pyr_.s[kf->f->kps[kp_i].octave];
+            snap.obs.push_back(go);
+        }
+    }
+
+    const auto t0 = std::chrono::steady_clock::now();
+    const BaStats st = solve_snapshot_gba(&snap, cam_, p_.ba.huber2, p_.loop_gba_iters,
+                                          p_.loop_gba_prior_r, p_.loop_gba_prior_p);
+    const double ms = ms_since(t0);
+    n_gba_launched_++;
+    gba_last_launch_t_ = kf->t;
+    gba_total_ms_ += ms;
+
+    if (st.rejected) {
+        n_gba_rejected_++;
+        out_->event("gba rejected at %.6f (%.1f ms): %s\n", kf->t, ms, st.reject_reason.c_str());
+        return;
+    }
+    gba_snap_ = std::move(snap);
+    gba_pending_ = true;
+    out_->event("gba solved at %.6f: %zu kfs, %zu pts, %d obs, cost %.1f->%.1f, scale %.4f (%.1f ms, ready %.6f)\n",
+                kf->t, gba_snap_.kfs.size(), gba_snap_.pts.size(), st.n_obs, st.cost0, st.cost1, st.scale_ratio,
+                ms, gba_snap_.ready_t);
+}
+
+void System::loop_try_commit_gba(KeyFrame *kf)
+{
+    if (!gba_pending_ || !kf || kf->bad) return;
+    if (gba_snap_.map_no != map_no_ || gba_snap_.epoch != gba_epoch_) {
+        gba_pending_ = false;
+        n_gba_discarded_++;
+        return;
+    }
+    if (kf->t < gba_snap_.ready_t) return;
+
+    std::unordered_map<long, KeyFrame *> kf_map;
+    for (KeyFrame *k : map_.keyframes()) kf_map[k->id] = k;
+    std::unordered_map<long, MapPoint *> mp_map;
+    for (MapPoint *mp : map_.points()) mp_map[mp->id] = mp;
+
+    // Anchor: latest still-alive KF from the snapshot (k_0), aligned in 4-DoF to its current odom pose
+    KeyFrame *k0 = nullptr;
+    SE3 k0_gba_Tcw;
+    for (int i = (int)gba_snap_.kfs.size() - 1; i >= 0; i--) {
+        auto it = kf_map.find(gba_snap_.kfs[i].id);
+        if (it != kf_map.end() && it->second && !it->second->bad) {
+            k0 = it->second;
+            k0_gba_Tcw = gba_snap_.kfs[i].T_cw;
+            break;
+        }
+    }
+    if (!k0) {
+        gba_pending_ = false;
+        n_gba_discarded_++;
+        return;
+    }
+
+    const SE3 T_wb_cur = k0->T_cw.inv() * cam_.T_bc.inv();
+    const SE3 T_wb_gba = k0_gba_Tcw.inv() * cam_.T_bc.inv();
+    const double dyaw = PoseGraph::yaw_of_R(T_wb_cur.R * T_wb_gba.R.transpose());
+    const Mat3 Rz = PoseGraph::Rz(dyaw);
+    const Vec3 dt = T_wb_cur.t - Rz * T_wb_gba.t;
+    const SE3 T_align(Rz, dt);
+    const SE3 T_align_inv = T_align.inv();
+
+    int n_kf_upd = 0;
+    for (const auto &gk : gba_snap_.kfs) {
+        auto it = kf_map.find(gk.id);
+        if (it == kf_map.end() || !it->second || it->second->bad) continue;
+        KeyFrame *k = it->second;
+        const SE3 T_wb_old = k->T_cw.inv() * cam_.T_bc.inv();
+        k->T_cw = gk.T_cw * T_align_inv;
+        const SE3 T_wb_new = k->T_cw.inv() * cam_.T_bc.inv();
+        if (k->has_imu) k->v = (T_wb_new.R * T_wb_old.R.transpose()) * k->v;
+        n_kf_upd++;
+    }
+
+    int n_mp_upd = 0;
+    for (const auto &gp : gba_snap_.pts) {
+        auto it = mp_map.find(gp.id);
+        if (it == mp_map.end() || !it->second || it->second->bad) continue;
+        MapPoint *mp = it->second;
+        mp->X = T_align * gp.X;
+        map_.update_normal_depth(mp, pyr_);
+        n_mp_upd++;
+    }
+
+    // Update map -> odom so the origin (KF 0) stays anchored in the map frame while odom stays jump-free
+    const SE3 T_wb_kf0_gba = gba_snap_.kfs[0].T_cw.inv() * cam_.T_bc.inv();
+    const SE3 T_wb_kf0_new = T_align * T_wb_kf0_gba;
+    const double mo_yaw = PoseGraph::yaw_of_R(gba_snap_.T_wb_kf0_pg.R * T_wb_kf0_new.R.transpose());
+    const Vec3 mo_t = gba_snap_.T_wb_kf0_pg.t - PoseGraph::Rz(mo_yaw) * T_wb_kf0_new.t;
+    out_->map_odom(kf->t, mo_t.data(), mo_yaw);
+
+    gba_pending_ = false;
+    n_gba_committed_++;
+    gba_commit_pg_loops_ = pg_.n_loops();
+    out_->event("gba commit at %.6f (anchor kf %ld, lag %.2f s): %d/%zu kfs, %d/%zu pts, dyaw %.2f deg, dt %.3f m\n",
+                kf->t, k0->id, kf->t - gba_snap_.launch_t, n_kf_upd, gba_snap_.kfs.size(),
+                n_mp_upd, gba_snap_.pts.size(), dyaw * 180.0 / M_PI, dt.norm());
 }
 
 }  // namespace ls

@@ -254,6 +254,13 @@ void SystemParams::declare(Config *c)
     c->declare("loop.pg_seq_sth_deg", "0.1", "loop: 4-DoF pose graph sequential edge yaw sigma (deg/m)");
     c->declare("loop.pg_huber", "3.0", "loop: 4-DoF pose graph Huber threshold on loop edges (sigma)");
     c->declare("loop.fuse", "0", "loop: fuse matched map points across accepted loop junction (1 = on)");
+    c->declare("loop.gba", "0", "loop: snapshot Full Global BA after accepted loop closure with 4-DoF last-kf commit (dev_plan 2.8; 1 = on)");
+    c->declare("loop.gba_sim_ms", "0", "loop.gba: simulated low-priority background latency before KF-boundary commit (ms; 0 = immediate)");
+    c->declare("loop.gba_min_obs", "3", "loop.gba: minimum KF observations for a MapPoint to enter GBA");
+    c->declare("loop.gba_iters", "10", "loop.gba: max Ceres SPARSE_SCHUR iterations");
+    c->declare("loop.gba_cooldown_s", "10.0", "loop.gba: minimum seconds between GBA launches");
+    c->declare("loop.gba_prior_r", "2.0", "loop.gba: soft PG pose prior rotation sigma (deg; 0 = off)");
+    c->declare("loop.gba_prior_p", "0.5", "loop.gba: soft PG pose prior position sigma (m; 0 = off)");
     // M6: tracking failure recovery (state/cov output, health gate, 4-DoF PnP reloc, submap split/merge)
     c->declare("out.state", "0", "M6: write per-frame state.csv with status flag, submap_id, coast_s, pose, 6-DoF std");
     c->declare("track.coast_output", "0", "M6: output IMU-propagated pose during State::Lost within track.vi_coast_s");
@@ -413,6 +420,13 @@ SystemParams SystemParams::from(const Config &c)
     p.loop_pg_seq_sth_deg = c.num("loop.pg_seq_sth_deg");
     p.loop_pg_huber = c.num("loop.pg_huber");
     p.loop_fuse = c.integer("loop.fuse") != 0;
+    p.loop_gba = c.integer("loop.gba");
+    p.loop_gba_sim_ms = c.num("loop.gba_sim_ms");
+    p.loop_gba_min_obs = std::max(2, c.integer("loop.gba_min_obs"));
+    p.loop_gba_iters = std::max(1, c.integer("loop.gba_iters"));
+    p.loop_gba_cooldown_s = std::max(0.0, c.num("loop.gba_cooldown_s"));
+    p.loop_gba_prior_r = c.num("loop.gba_prior_r");
+    p.loop_gba_prior_p = c.num("loop.gba_prior_p");
     p.map_save = c.str("map.save");
     p.map_load = c.str("map.load");
     p.wheel_enable = c.integer("wheel.enable") != 0;
@@ -518,6 +532,7 @@ SystemParams SystemParams::from(const Config &c)
     if ((p.track_vi_pred || p.track_vi_bg || p.track_vi_coast_s > 0 || p.track_vi_motion_map) && !p.vi_init)
         throw std::runtime_error("track.vi_* options need vi.init");
     if (p.loop_enable && !p.vi_init) throw std::runtime_error("loop.enable needs vi.init");
+    if (p.loop_gba > 0 && !p.loop_enable) throw std::runtime_error("loop.gba needs loop.enable");
     p.vi_static = c.integer("vi.static") != 0;
     p.vi_static_px = c.num("vi.static_px");
     p.vi_static_min_s = c.num("vi.static_min_s");
