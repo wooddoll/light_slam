@@ -219,9 +219,12 @@ bool Sequence::open_single(const std::string &dir, const Perturb &pt, std::strin
     double calib_td = NAN;
     if (exists(d + "/calib.yaml")) {
         // calib.yaml: OpenLORIS (vio_test openloris_to_asl.py) or CID-SIMS (tools/cidsims_to_asl.py,
-        // marked "dataset: cidsims", camera-IMU offset "imu_td:" from the Kalibr timeshift)
+        // marked "dataset: cidsims", camera-IMU offset "imu_td:" from the Kalibr timeshift) or UZH-FPV
+        // (tools/uzhfpv_to_asl.py, "dataset: uzhfpv")
         const std::string all = read_all(d + "/calib.yaml");
-        kind_ = all.find("\ndataset: cidsims") != std::string::npos ? "cidsims" : "openloris";
+        kind_ = all.find("\ndataset: cidsims") != std::string::npos  ? "cidsims"
+                : all.find("\ndataset: uzhfpv") != std::string::npos ? "uzhfpv"
+                                                                       : "openloris";
         const auto td = nums_after(all, "\nimu_td:", 1, 0, all.size());
         if (!td.empty()) calib_td = td[0];
         if (!read_openloris_cam(d + "/calib.yaml", 0, &cam_[0])) {

@@ -76,7 +76,8 @@ CONCAT_SEQS = {
 def gt_path(seq):
     for p, gap in ((os.path.join(DATA, "euroc", seq, "gt_openvins.csv"), 0.06),
                    (os.path.join(DATA, "openloris", "t265", seq, "gt_imu.csv"), 0.3),
-                   (os.path.join(DATA, "cid_sims", seq, "gt_imu.csv"), 0.1)):
+                   (os.path.join(DATA, "cid_sims", seq, "gt_imu.csv"), 0.1),
+                   (os.path.join(DATA, "uzhfpv", seq, "gt_imu.csv"), 0.06)):
         if os.path.exists(p):
             return p, gap
     return None, None
@@ -115,7 +116,8 @@ def read_gt(seq):
 def image_span(seq):
     for p in (os.path.join(DATA, "euroc", seq, "mav0", "cam0", "data.csv"),
               os.path.join(DATA, "openloris", "t265", seq, "mav0", "cam0", "data.csv"),
-              os.path.join(DATA, "cid_sims", seq, "mav0", "cam0", "data.csv")):
+              os.path.join(DATA, "cid_sims", seq, "mav0", "cam0", "data.csv"),
+              os.path.join(DATA, "uzhfpv", seq, "mav0", "cam0", "data.csv")):
         if os.path.exists(p):
             ts = [float(l.split(",")[0]) * 1e-9 for l in open(p) if l.strip() and not l.startswith("#")]
             return ts[0], ts[-1]

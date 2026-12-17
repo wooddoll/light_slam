@@ -15,7 +15,7 @@ light_slam이 개발·판정에 쓰는 데이터셋의 특징, 바꾼 것, 주�
 - **캘리브레이션·GT 원본:** `~/Workspace/open_vins/config/<데이터셋>`, `ov_data`. **읽기 전용**으로 쓰고 고치지 않는다.
 - **시퀀스 목록:** `scripts/lib.sh`의 `EUROC_SEQS`, `OPENLORIS_SEQS`, `CID_SEQS`(`--seqs cid`).
 - **로더:** `slam/dataset.{h,cpp}`. ASL 레이아웃을 자동으로 구분한다.
-- 같은 폴더에 UZH-FPV, KAIST Urban도 있지만 지금은 쓰지 않는다(드론 고속 비행, 차량 도심 주행으로 제품 조건과 멀다).
+- UZH-FPV(드론 고속 비행)는 참고용 스트레스 세트로 변환해 두었다(4b절). KAIST Urban은 쓰지 않는다(차량 도심 주행으로 제품 조건과 멀다).
 
 ## 2. EuRoC MAV
 
@@ -156,6 +156,60 @@ light_slam이 개발·판정에 쓰는 데이터셋의 특징, 바꾼 것, 주�
   - M2만으로는 두 시퀀스 모두 붕괴 기준(30%)을 넘는다. IMU를 넣으면 office_3는 리셋 없이 끝난다.
   - office_3에서 재정렬이 9번 일어났고 모두 1.08~1.44배로 같은 방향이다. IMU BA가 지도 스케일 감소를 막지 못한다.
   - apartment1_3는 추적 실패 리셋이 45번이다. 정렬 후 리셋이 나면 VI를 처음부터 다시 맞춘다(정렬 16번).
+
+## 4b. UZH-FPV (드론 레이싱, 참고용)
+
+- **기체·센서:** FPV 레이싱 드론의 Qualcomm Snapdragon Flight. 어안 스테레오 640×480(`equidistant`=KB4, 기선 8 cm), 약 30 Hz(간격 최대 0.1 s)이고, IMU는 500 Hz다. 원본은 ROS1 bag(`/home1/moonhyun/Workspace/dataset/UZH-FPV`)이다.
+- **시퀀스 (`UZH_SEQS`, `--seqs uzh`):** 실내 정면 카메라 5개. GT는 bag 시작 약 30 s 뒤 비행 구간에만 있다.
+
+| 시퀀스 | bag | GT 구간 | 경로 | 속도 p50 / p90 / 최대 m/s |
+|---|---|---|---|---|
+| `uzh_indoor_forward_5` | 150 s | 19 s | 53 m | 3.0 / 4.1 / 4.7 |
+| `uzh_indoor_forward_6` | 70 s | 30 s | 209 m | 7.1 / 10.6 / 11.8 |
+| `uzh_indoor_forward_7` | 118 s | 67 s | 315 m | 4.3 / 7.6 / 12.1 |
+| `uzh_indoor_forward_9` | 77 s | 29 s | 124 m | 4.4 / 6.4 / 7.9 |
+| `uzh_indoor_forward_10` | 76 s | 30 s | 130 m | 4.3 / 6.5 / 8.5 |
+
+- **변환:** `tools/uzhfpv_to_asl.py` → `~/Workspace/vio_data/uzhfpv/<시퀀스>/`의 `calib.yaml`(`dataset: uzhfpv`, 로더 종류 `uzhfpv`), `gt_imu.csv`, `mav0/{cam0,cam1,imu0}`.
+  - 캘리브레이션은 OpenVINS `config/uzhfpv_indoor/kalibr_imucam_chain.yaml`이다. `T_imu_cam = inv(T_cam_imu)`이고, `imu_td`는 Kalibr `timeshift_cam_imu` −16.7 ms다(IMU 시각 = 카메라 시각 + shift).
+  - GT는 bag의 `/groundtruth/pose`(Leica 프리즘)가 아니라 OpenVINS `ov_data/uzhfpv_indoor`(IMU 자세, 500 Hz)를 쓴다. EuRoC `gt_openvins.csv`와 같은 출처다.
+  - `td_check`(`indoor_forward_6`): GT −17.1 ms, 상관 0.989. 축이 IMU와 맞고, 시각은 카메라 시계(−16.7 ms)와 0.4 ms 안에서 맞는다. 평가에서 따로 옮기지 않는다.
+- **주의:** 제품 조건(지상 로봇)과 멀다. 고속·모션 블러·어안 시야 스트레스 테스트로만 쓰고 판정 세트에는 넣지 않는다. bag 앞 약 30 s는 이륙 전이다.
+- **첫 결과 (2026-12-17, `m7_euroc.cfg` 그대로, `uzh_mo` / `uzh_st` = `stereo.enable=1`, CSV `build_base_src/j_uzh.csv`):**
+
+| 시퀀스 | mono 리셋 / cov / `rpe1` % / `ate6` m / scale | stereo 리셋 / cov / `rpe1` % / `ate6` m / scale |
+|---|---|---|
+| `forward_5` | 0 / 1.00 / 8.45 / 0.430 / 1.090 | 0 / 1.00 / 13.64 / 0.852 / 1.156 |
+| `forward_6` | 6 / 0.30 / 1.75 / 0.042 / 1.015 | 26 / 0.47 / 6.45 / 1.255 / 1.056 |
+| `forward_7` | 5 / 0.74 / 1.61 / 0.037 / 0.993 | 6 / 0.64 / 8.91 / 1.224 / 1.113 |
+| `forward_9` | 1 / 1.00 / 1.87 / 0.096 / 1.005 | 5 / 0.54 / 11.24 / 0.732 / 1.153 |
+| `forward_10` | 3 / 0.86 / 3.31 / 1.681 / 1.022 | 0 / 1.00 / 18.51 / 1.910 / 1.096 |
+
+  - mono+IMU는 `forward_6/7/9`에서 `rpe1` 1.6~1.9%, 스케일 0.99~1.02로 쓸 만하다. 리셋 대부분은 `health.max_vel` 10 m/s(EuRoC 값)가 드론 속도(최대 12 m/s)보다 낮아서 난다.
+  - stereo는 5개 모두 mono보다 나쁘고, 정렬 스케일이 1.06~1.16으로 **한쪽으로 치우친다**(추정 궤적이 짧음 = stereo 깊이가 짧음).
+- **stereo 깊이 편향 원인 = 좌우 외부 파라미터 yaw 오차 (2026-12-17, `build_base_src/uzh_depth_check.py`):**
+  - 방법: 왼쪽 코너마다 좌→우 LK + `cv2.fisheye.undistortPoints` + `calib.yaml` 외부 파라미터로 삼각측량한 깊이(`z_st`)를, 같은 점의 0.1 s 시간 쌍을 GT 운동으로 삼각측량한 깊이(`z_gt`)와 비교했다. light_slam 코드와 독립이다. GT 운동은 영상 본질행렬과 회전 0.1~0.3° 안에서 맞는다(GT 시각 = 카메라 시계).
+  - 결과: `z_st / z_gt` p50 0.52~0.66. 거리 구간과 무관하게 **시차가 +1.4~2.1 px 일정하게 크다**. cam1이 y축(yaw)으로 0.3~0.42° 돌아간 것과 같다. 좌우 영상의 본질행렬도 calib 대비 y축 −0.3~−0.6°를 낸다.
+  - cam1 yaw를 보정하면 편향이 사라진다: `forward_9` −0.42° → 시차 오프셋 +2.06 → −0.2 px, `forward_10` −0.38° → 0.0 px. 필요한 값이 시퀀스마다 다르다(`forward_5`/`7` 약 −0.3°, `forward_9`/`10` 약 −0.4°). 비행 사이에 기구가 변하는 것으로 본다.
+  - 기선 8 cm, f 278 px에서는 0.1°가 0.5 px 시차라 깊이 2 m에서 약 5% 오차다. 이 데이터의 제공 캘리브레이션으로는 stereo 깊이를 쓸 수 없다. OpenVINS도 UZH에서 카메라 내부 파라미터를 온라인 보정한다(`calib_cam_intrinsics: true`).
+  - 진단 실행 `uzh_stfix`: `build_base_src/uzh_fix/<시퀀스>/calib.yaml`(cam1 yaw만 손으로 맞춘 값)로 stereo 4개. 아래 재보정으로 대체됐다.
+- **캘리브레이션 재보정 (데이터셋 준비 단계, 모든 실행에 공통):** 제공 캘리브레이션이 틀렸으므로, EuRoC GT를 `gt_openvins.csv`로 바꾼 것과 같이 데이터셋 쪽에서 고친 값을 모두에게 준다.
+  - `tools/uzhfpv_fit_stereo.py <시퀀스 폴더>`: GT 운동으로 시간 방향 삼각측량한 점을 기준으로 cam1 회전 3자유도를 강건 최소제곱으로 다시 맞추고 `calib.yaml`의 `T_imu_cam1`을 바꾼다. 기선 벡터와 cam0·내부 파라미터는 Kalibr 값 그대로다. 원본은 `calib_kalibr.yaml`로 남고, 다시 돌리면 항상 원본에서 시작한다.
+  - 짝수 초 프레임으로 맞추고 홀수 초로 검증한다. `forward_9`: 회전 변화 [0.011, −0.404, 0.046]°(cam1 x y z), 검증 cam1 재투영 x 오차 p50 +2.27 → −0.10 px, |e| p50 2.46 → 0.63 px.
+  - 재보정 뒤 stereo 실행 `uzh_st2`(5개). mono는 cam1을 쓰지 않아 결과가 같다(`forward_9` 바이트 동일 확인).
+  - 시퀀스별 회전 변화(cam1 y): `forward_5` −0.26°, `6` −0.31°, `7` −0.29°, `9` −0.40°, `10` −0.40°. 검증 dx p50 +1.4~2.3 → −0.07~−0.28 px.
+
+| 시퀀스 | mono `uzh_mo` 리셋 / cov / `rpe1` / `ate6` / scale | stereo Kalibr `uzh_st` | stereo 재보정 `uzh_st2` |
+|---|---|---|---|
+| `forward_5` | 0 / 1.00 / 8.45 / 0.430 / 1.090 | 0 / 1.00 / 13.64 / 0.852 / 1.156 | 0 / 1.00 / **3.05 / 0.112 / 1.031** |
+| `forward_6` | 6 / 0.30 / 1.75 / 0.042 / 1.015 | 26 / 0.47 / 6.45 / 1.255 / 1.056 | 21 / 0.20 / 0.89 / 0.024 / 0.991 |
+| `forward_7` | 5 / 0.74 / 1.61 / 0.037 / 0.993 | 6 / 0.64 / 8.91 / 1.224 / 1.113 | 12 / 0.70 / 2.65 / 0.026 / 1.030 |
+| `forward_9` | 1 / 1.00 / 1.87 / 0.096 / 1.005 | 5 / 0.54 / 11.24 / 0.732 / 1.153 | 3 / 1.00 / **1.62 / 0.057 / 1.006** |
+| `forward_10` | 3 / 0.86 / 3.31 / 1.681 / 1.022 | 0 / 1.00 / 18.51 / 1.910 / 1.096 | 0 / 1.00 / **2.37 / 0.065 / 1.022** |
+
+  - 재보정으로 stereo 스케일 편향(1.06~1.16 → 0.99~1.03)이 사라지고, `forward_5/9/10`은 mono보다 좋다(`forward_10` `ate6` 1.68 → 0.065 m).
+  - 남은 문제는 `forward_6/7`의 리셋(st2 21/12)이다. 사유는 `health.max_vel` 10 m/s(5/3회)와 그 뒤 연쇄 "tracking lost"(16/9회)다. 드론 속도(최대 12 m/s)에 EuRoC 건강 검사 값이 맞지 않는 것이 출발점이다. `kf_ms90`도 1.1~1.8 s로 크다(5개 동시 실행 부하 포함).
+  - 교훈: 제품 stereo는 좌우 회전 0.1° 단위 정밀도가 필요하고, 기구 변화를 따라가는 온라인 보정도 필요하다.
 
 ## 5. 판정과 평가 방법
 

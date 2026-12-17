@@ -83,7 +83,7 @@ public:
     bool open_concat(const std::vector<std::string> &dirs, const Perturb &pt, std::string *err);
 
     const std::string &name() const { return name_; }
-    const std::string &kind() const { return kind_; }  // "euroc" | "openloris" | "cidsims"
+    const std::string &kind() const { return kind_; }  // "euroc" | "openloris" | "cidsims" | "uzhfpv"
     const Camera &cam0() const { return cam_[0]; }
     const Camera &cam1() const { return cam_[1]; }
     bool has_cam1() const { return has_cam1_; }
