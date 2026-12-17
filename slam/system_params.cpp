@@ -297,10 +297,21 @@ void SystemParams::declare(Config *c)
     c->declare("stereo.klt_gate", "0", "stereo: check cam1 depth on suspect KLT points (filter outliers; 3D-3D Kabsch RANSAC if majority disagree; 1 = on)");
     c->declare("stereo.klt_gate_px", "4.0", "stereo.klt_gate: 2D residual vs predicted pose Tp (px) above which a point is depth-checked");
     c->declare("stereo.klt_gate_id", "0.15", "stereo.klt_gate: max relative inverse-depth mismatch |1/Zs - 1/Zp|/(1/Zp) before rejecting");
+    c->declare("lidar2d.enable", "0", "2D LiDAR fusion (dev_plan 2.7): 10 Hz point-to-line ICP + weak-frame prior + metric init scale (1 = on)");
+    c->declare("lidar2d.file", "", "lidar2d: path to .l2d binary file (empty = auto-lookup data/openloris_lidar/<seq>.l2d)");
+    c->declare("lidar2d.rate_hz", "10.0", "lidar2d: target scan rate after downsampling (Hz)");
+    c->declare("lidar2d.prior_weak", "80", "lidar2d: inject ICP PosePrior when visual inliers < this (0 = always on LiDAR frames)");
+    c->declare("lidar2d.prior_p", "0.05", "lidar2d: ICP PosePrior position sigma (m)");
+    c->declare("lidar2d.prior_r", "1.0", "lidar2d: ICP PosePrior rotation sigma (deg)");
+    c->declare("lidar2d.init_scale", "1", "lidar2d: use 2D LiDAR ICP metric path length to fix vi_init scale (1 = on)");
+    c->declare("lidar2d.ba", "1", "lidar2d: inject 2D LiDAR ICP Hessian RelPoseCost into Local BA (own kernel; 1 = on)");
+    c->declare("lidar2d.ba_sigma", "0.05", "lidar2d.ba: minimum position sigma cap (m) per eigen-direction");
+    c->declare("lidar2d.ba_huber", "2.0", "lidar2d.ba: Huber threshold (sigma)");
 
     // --- Declarative hardware & feature dependency rules ---
     c->requires("stereo.enable", "hw.camera", "auto|stereo");
     c->requires("stereo.klt_gate", "stereo.enable");
+    c->requires("lidar2d.enable", "hw.lidar", "2d");
     c->requires("vi.init", "hw.imu", "auto|1");
     c->requires("vi.ba", "vi.init");
     c->requires("vi.zupt", "vi.ba");
@@ -528,6 +539,16 @@ SystemParams SystemParams::from(const Config &c)
     p.stereo_klt_gate = c.integer("stereo.klt_gate");
     p.stereo_klt_gate_px = c.num("stereo.klt_gate_px");
     p.stereo_klt_gate_id = c.num("stereo.klt_gate_id");
+    p.lidar2d_enable = c.integer("lidar2d.enable") != 0;
+    p.lidar2d_file = c.str("lidar2d.file");
+    p.lidar2d_rate_hz = std::max(0.5, c.num("lidar2d.rate_hz"));
+    p.lidar2d_prior_weak = c.integer("lidar2d.prior_weak");
+    p.lidar2d_prior_p = c.num("lidar2d.prior_p");
+    p.lidar2d_prior_r = c.num("lidar2d.prior_r");
+    p.lidar2d_init_scale = c.integer("lidar2d.init_scale") != 0;
+    p.lidar2d_ba = c.integer("lidar2d.ba") != 0;
+    p.lidar2d_ba_sigma = c.num("lidar2d.ba_sigma");
+    p.lidar2d_ba_huber = c.num("lidar2d.ba_huber");
     p.klt = c.integer("front.klt") != 0;
     p.klt_fb = c.num("klt.fb_px");
     p.klt_win = c.integer("klt.win");

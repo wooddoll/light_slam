@@ -10,6 +10,7 @@ add_library(light_slam
   mih.cpp
   pnp4dof.cpp
   pose_graph.cpp
+  lidar2d.cpp
   optimizer.cpp
   kernel/ba_kernel.cpp
   kernel/gba_kernel.cpp

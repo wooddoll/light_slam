@@ -26,6 +26,7 @@
 #include "frame.h"
 #include "kernel/klt_kernel.h"
 #include "kernel/svo_align.h"
+#include "lidar2d.h"
 #include "map.h"
 #include "matcher.h"
 #include "mih.h"
@@ -296,6 +297,17 @@ struct SystemParams {
     int stereo_klt_gate = 0;          // 1: stereo depth check on suspect KLT points + 3D-3D Kabsch RANSAC fallback
     double stereo_klt_gate_px = 4.0;  // 2D residual vs predicted pose Tp above which a point is checked in cam1 (px)
     double stereo_klt_gate_id = 0.15; // max relative inverse-depth discrepancy |1/Zs - 1/Zp| / (1/Zp) before rejecting
+    // 2D LiDAR heterogeneous fusion (dev_plan 2.7: 30 Hz camera + 10 Hz 2D LiDAR)
+    bool lidar2d_enable = false;
+    std::string lidar2d_file;
+    double lidar2d_rate_hz = 10.0;
+    int lidar2d_prior_weak = 80;      // inject ICP PosePrior when visual inliers < this (0 = always on LiDAR frames)
+    double lidar2d_prior_p = 0.05;    // ICP prior position sigma (m)
+    double lidar2d_prior_r = 1.0;     // ICP prior rotation sigma (deg)
+    bool lidar2d_init_scale = true;   // use 2D LiDAR metric path length for vi_init scale
+    bool lidar2d_ba = true;           // inject 2D LiDAR Hessian RelPoseCost into Local BA (own kernel)
+    double lidar2d_ba_sigma = 0.05;   // min position sigma cap (m) for 2D LiDAR BA factor
+    double lidar2d_ba_huber = 2.0;    // Huber threshold (sigma) for 2D LiDAR BA factor
 
     static void declare(Config *c);
     static SystemParams from(const Config &c);
@@ -316,6 +328,9 @@ public:
     // stereo.enable: cam1 calibration (once), and the right image of the next track() call
     void set_stereo_camera(const Camera &cam1);
     void set_right(const cv::Mat &img1);
+    // lidar2d.enable: T_imu_laser extrinsics (once), and the latest 2D LiDAR scan for the next track() call
+    void set_lidar2d_extrinsics(const SE3 &T_il);
+    void set_lidar2d_scan(const Lidar2DScan *scan);
     void finish();  // final keyframe trajectory into kf_traj.txt
     void kernel_report();  // M7: own-kernel counters of the frame into timing.csv, then reset
 
@@ -455,6 +470,24 @@ private:
     std::vector<uint8_t> klt_kf_bo_;
     long n_klt_revive_tries_ = 0, n_klt_revived_ = 0;
     long n_st_gate_checked_ = 0, n_st_gate_dropped_ = 0, n_st_gate_ransac_ = 0;
+    // 2D LiDAR state (dev_plan 2.7)
+    bool has_lidar2d_ = false;
+    SE3 T_il_;  // body/IMU <- laser
+    const Lidar2DScan *cur_lidar_scan_ = nullptr;
+    Lidar2DIcp lidar_icp_;
+    Lidar2DIcp lidar_init_icp_;
+    SE3 lidar_init_T_;
+    bool lidar_init_has_T_ = false;
+    std::vector<std::pair<double, double>> lidar_init_path_;  // (t, cumulative metric dist m)
+    bool lidar_prior_ok_ = false;
+    PosePrior lidar_prior_;
+    // Latest valid 10 Hz ICP result for async KF attachment (handles 30 Hz cam / 10 Hz LiDAR mismatch)
+    bool last_lidar_ok_ = false;
+    double last_lidar_t_ = -1e9;
+    SE3 last_lidar_Twb_icp_, last_lidar_Twb_odom_;
+    Mat3 last_lidar_Lambda_ = Mat3::Zero();
+    int last_lidar_n_inl_ = 0;
+    long n_lidar_scans_ = 0, n_lidar_icp_ok_ = 0, n_lidar_prior_used_ = 0, n_lidar_lost_rec_ = 0;
     kern::KltPyr st_pyr_l_, st_pyr_r_;             // stereo: left / right pyramids of a keyframe frame
     cv::Mat klt_img_, klt_cur_img_;  // klt.gain: previous / current images
     cv::Mat normalize_brightness(const cv::Mat &in);

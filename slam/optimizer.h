@@ -80,6 +80,10 @@ struct ImuBa {
     bool wheel_rel = false;
     double wheel_rel_sigma0 = 0.02;
     double wheel_rel_sigma_k = 0.03;
+    // 2D LiDAR anisotropic Hessian RelPoseCost between consecutive KFs (kernel BA only, dev_plan 2.7)
+    bool use_lidar2d_ba = false;
+    double lidar2d_ba_sigma = 0.05;
+    double lidar2d_ba_huber = 2.0;
 };
 
 struct BaStats {

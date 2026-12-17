@@ -108,6 +108,11 @@ void System::local_mapping(KeyFrame *kf)
                     ib.wheel_rel_sigma_k = p_.wheel_rel_sigma_k;
                 }
             }
+            if (p_.lidar2d_enable && p_.lidar2d_ba && has_lidar2d_) {
+                ib.use_lidar2d_ba = true;
+                ib.lidar2d_ba_sigma = p_.lidar2d_ba_sigma;
+                ib.lidar2d_ba_huber = p_.lidar2d_ba_huber;
+            }
         }
         const BaStats st = local_ba(map_, kf, cam_, pyr_, p_.ba, use_imu ? &ib : nullptr);
         static const bool wheel_dbg = std::getenv("LS_WHEEL_DEBUG") != nullptr;

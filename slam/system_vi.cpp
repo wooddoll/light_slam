@@ -156,6 +156,27 @@ void System::vi_step()
             o.scale0 = l_wheel / l_vis;
         }
     }
+    if (!check && !o.scale_known && p_.lidar2d_enable && p_.lidar2d_init_scale && has_lidar2d_ && lidar_init_path_.size() >= 2) {
+        const double t0_l = kfs.front()->t, t1_l = kfs.back()->t;
+        auto dist_at = [&](double tq) {
+            auto it = std::lower_bound(lidar_init_path_.begin(), lidar_init_path_.end(), tq,
+                                       [](const auto &a, double x) { return a.first < x; });
+            if (it == lidar_init_path_.begin()) return it->second;
+            if (it == lidar_init_path_.end()) return lidar_init_path_.back().second;
+            const auto &p0 = *(it - 1), &p1 = *it;
+            const double dt = p1.first - p0.first;
+            const double alpha = dt > 1e-6 ? (tq - p0.first) / dt : 0.0;
+            return p0.second + alpha * (p1.second - p0.second);
+        };
+        const double l_lidar = dist_at(t1_l) - dist_at(t0_l);
+        double l_vis = 0.0;
+        for (size_t i = 1; i < kfs.size(); i++)
+            l_vis += (kfs[i]->T_cw.center() - kfs[i - 1]->T_cw.center()).norm();
+        if (l_lidar >= 0.25 && l_vis > 1e-4) {
+            o.scale_known = true;
+            o.scale0 = l_lidar / l_vis;
+        }
+    }
     if (!check && p_.vi_init_guard && !used_static && !o.scale_known && kfs.size() >= 2 &&
         (kfs[1]->t - kfs[0]->t > 1.0) && (kfs.back()->t - kfs[1]->t < std::min(p_.vi_init_s, 2.0)))
         return;
@@ -307,6 +328,18 @@ std::vector<ImuSample> System::vi_imu_to(double t) const
 // when the visual solve alone is weak (M3 5b redesign, reports/M3.md 15)
 int System::opt_pose()
 {
+    if (lidar_prior_ok_ && p_.lidar2d_prior_p > 0) {
+        if (p_.lidar2d_prior_weak <= 0) {
+            n_lidar_prior_used_++;
+            return optimize_pose(cur_, cam_, pyr_, 5.991, &lidar_prior_, p_.track_pose_passes);
+        }
+        const SE3 T0 = cur_.T_cw;
+        const int inl = optimize_pose(cur_, cam_, pyr_, 5.991, nullptr, p_.track_pose_passes);
+        if (inl >= p_.lidar2d_prior_weak) return inl;
+        cur_.T_cw = T0;
+        n_lidar_prior_used_++;
+        return optimize_pose(cur_, cam_, pyr_, 5.991, &lidar_prior_, p_.track_pose_passes);
+    }
     const PosePrior *pr = vi_prior();
     if (!pr || p_.track_vi_prior_weak <= 0) return optimize_pose(cur_, cam_, pyr_, 5.991, pr, p_.track_pose_passes);
     const SE3 T0 = cur_.T_cw;
@@ -424,6 +457,14 @@ void System::vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs,
     vi_next_check_ = t_now + p_.vi_check_s;
     if (std::string(what) == "vi init" && prev_map_.n_keyframes() > 0) discard_prev_map();
     if (p_.loop_enable) loop_init_from_map();
+    if (p_.lidar2d_enable) {
+        lidar_icp_.reset();
+        lidar_init_icp_.reset();
+        lidar_init_has_T_ = false;
+        lidar_init_path_.clear();
+        last_lidar_ok_ = false;
+        for (KeyFrame *k : map_.keyframes()) k->has_lidar2d = false;
+    }
     if (bg_ctx_) {
         // eval cuts at "frame change at": stamped by the hand-over, where the output changes frame
         bg_frame_what_ = what;

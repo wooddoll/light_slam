@@ -380,13 +380,20 @@ struct Ba {
             mtm(R, Rcb, Rwb[q]);
             mtv(R, w, p[q]);
         }
-        T d[3], a[3];
+        T d[3], a[3], e[3];
         for (int k = 0; k < 3; k++) d[k] = p[1][k] - p[0][k];
         mtv(Rwb[0], d, a);
+        for (int k = 0; k < 3; k++) e[k] = a[k] - T(f.dp[k]);
         const T w = T(f.w);
-        for (int k = 0; k < 3; k++) r[k] = w * (a[k] - T(f.dp[k]));
+        if (f.use_W) {
+            T W[9];
+            for (int k = 0; k < 9; k++) W[k] = T(f.W[k]);
+            mv(W, e, r);
+        } else {
+            for (int k = 0; k < 3; k++) r[k] = w * e[k];
+        }
         if (!Jpi) return;
-        // body Jacobian (3 x 12): columns [phi_i, p_i, phi_j, p_j]
+        // body Jacobian (3 x 12) of unweighted (a - dp): columns [phi_i, p_i, phi_j, p_j]
         T Jb[36];
         for (int k = 0; k < 36; k++) Jb[k] = T(0.0);
         T Sa[9];
@@ -394,9 +401,9 @@ struct Ba {
         for (int i = 0; i < 3; i++)
             for (int k = 0; k < 3; k++) {
                 const T rit = Rwb[0][3 * k + i];  // R_wbi^T
-                Jb[12 * i + k] = w * Sa[3 * i + k];
-                Jb[12 * i + 3 + k] = -w * rit;
-                Jb[12 * i + 9 + k] = w * rit;
+                Jb[12 * i + k] = Sa[3 * i + k];
+                Jb[12 * i + 3 + k] = -rit;
+                Jb[12 * i + 9 + k] = rit;
             }
         T *Jp_[2] = {Jpi, Jpj};
         for (int q = 0; q < 2; q++) {
@@ -408,12 +415,20 @@ struct Ba {
             for (int k = 0; k < 9; k++) X2[k] = -X2[k];
             T Sp[9];
             skew(p[q], Sp);
+            T Ju[18];
             for (int i = 0; i < 3; i++) {
                 const T *jphi = Jb + i * 12 + c0, *jp = jphi + 3;
                 for (int k = 0; k < 3; k++) {
-                    Jp_[q][6 * i + k] = jp[0] * X1[k] + jp[1] * X1[3 + k] + jp[2] * X1[6 + k];
-                    Jp_[q][6 * i + 3 + k] = jphi[0] * X2[k] + jphi[1] * X2[3 + k] + jphi[2] * X2[6 + k] + jp[0] * Sp[k] + jp[1] * Sp[3 + k] + jp[2] * Sp[6 + k];
+                    Ju[6 * i + k] = jp[0] * X1[k] + jp[1] * X1[3 + k] + jp[2] * X1[6 + k];
+                    Ju[6 * i + 3 + k] = jphi[0] * X2[k] + jphi[1] * X2[3 + k] + jphi[2] * X2[6 + k] + jp[0] * Sp[k] + jp[1] * Sp[3 + k] + jp[2] * Sp[6 + k];
                 }
+            }
+            if (f.use_W) {
+                for (int i = 0; i < 3; i++)
+                    for (int k = 0; k < 6; k++)
+                        Jp_[q][6 * i + k] = T(f.W[3 * i]) * Ju[k] + T(f.W[3 * i + 1]) * Ju[6 + k] + T(f.W[3 * i + 2]) * Ju[12 + k];
+            } else {
+                for (int k = 0; k < 18; k++) Jp_[q][k] = w * Ju[k];
             }
         }
     }

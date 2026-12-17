@@ -106,6 +106,17 @@ void System::set_wheel_extrinsics(const double T_base_imu[16])
     has_wheel_ = true;
 }
 
+void System::set_lidar2d_extrinsics(const SE3 &T_il)
+{
+    T_il_ = T_il;
+    has_lidar2d_ = true;
+}
+
+void System::set_lidar2d_scan(const Lidar2DScan *scan)
+{
+    cur_lidar_scan_ = scan;
+}
+
 bool System::wheel_at(double t, double *vx, double *wz) const
 {
     if (odom_buf_.empty()) return false;
@@ -258,6 +269,54 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     cur_.id = frame_id_++;
     cur_.t = t;
     vi_frame_predict();
+    // 2D LiDAR 10 Hz scan-to-localmap ICP (non-blocking: only runs on frames that carry a scan)
+    lidar_prior_ok_ = false;
+    std::vector<Vec3> cur_lidar_pts;
+    const Lidar2DScan *lscan = (p_.lidar2d_enable && has_lidar2d_) ? cur_lidar_scan_ : nullptr;
+    cur_lidar_scan_ = nullptr;
+    if (lscan) {
+        n_lidar_scans_++;
+        double wz = 0.0;
+        if (!imu_buf_.empty()) wz = imu_buf_.back().gyr[2] - gyro_bias_.z();
+        cur_lidar_pts = Lidar2DIcp::scan_to_body(*lscan, T_il_, 2, 15.0, wz);
+        if (!vi_done_fg() && p_.lidar2d_init_scale && cur_lidar_pts.size() >= 20) {
+            // Metric path accumulator before vi_init (independent of visual scale)
+            if (!lidar_init_has_T_) {
+                lidar_init_T_ = SE3();
+                lidar_init_icp_.add_scan(cur_lidar_pts, lidar_init_T_, 20);
+                lidar_init_has_T_ = true;
+                lidar_init_path_.push_back({t, 0.0});
+            } else {
+                SE3 Tpred = lidar_init_T_;
+                Mat3 dRb;
+                if (have_last_ && gyro_delta(last_.t, t, &dRb)) Tpred.R = lidar_init_T_.R * dRb;
+                const Lidar2DIcpResult r = lidar_init_icp_.align(cur_lidar_pts, Tpred);
+                if (r.ok) {
+                    const double step = (r.T_wb.t - lidar_init_T_.t).head<2>().norm();
+                    const double prev_d = lidar_init_path_.empty() ? 0.0 : lidar_init_path_.back().second;
+                    lidar_init_T_ = r.T_wb;
+                    lidar_init_icp_.add_scan(cur_lidar_pts, lidar_init_T_, 20);
+                    lidar_init_path_.push_back({t, prev_d + (step < 1.0 ? step : 0.0)});
+                }
+            }
+        } else if (vi_done_fg() && state_ == State::Ok && have_last_ && !lidar_icp_.empty() && cur_lidar_pts.size() >= 20) {
+            const SE3 Tp = have_vel_ ? predict() : last_.T_cw;
+            const SE3 T_wb_pred = Tp.inv() * cam_.T_bc.inv();
+            const Lidar2DIcpResult r = lidar_icp_.align(cur_lidar_pts, T_wb_pred);
+            if (r.ok && r.min_eig_xy > 10.0) {
+                n_lidar_icp_ok_++;
+                lidar_prior_.T_cw = (r.T_wb * cam_.T_bc).inv();
+                lidar_prior_.sigma_p = p_.lidar2d_prior_p;
+                lidar_prior_.sigma_r = p_.lidar2d_prior_r * M_PI / 180.0;
+                lidar_prior_ok_ = true;
+                last_lidar_ok_ = true;
+                last_lidar_t_ = t;
+                last_lidar_Twb_icp_ = r.T_wb;
+                last_lidar_Lambda_ = r.Lambda;
+                last_lidar_n_inl_ = r.n_inliers;
+            }
+        }
+    }
     int klt = 0;  // 0: no KLT pose, 1: KLT pose but a keyframe frame is due, 2: KLT frame
     bool force_keep = false;  // klt.keep_fallback: this extraction keeps the KLT tracks as keypoints
     auto extract = [&]() {
@@ -498,6 +557,13 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         cur_ = klt_frame, n_inliers_ = klt_inl, klt = 2, tracked = true;
         out_->value("track_path", 6);
     }
+    if (!tracked && state_ == State::Ok && lidar_prior_ok_) {
+        cur_.T_cw = lidar_prior_.T_cw;
+        tracked = true;
+        klt = 2;
+        n_lidar_lost_rec_++;
+        out_->value("track_path", 7);
+    }
     out_->value("track_ms", ms_since(t1));
     out_->value("n_inliers", n_inliers_);
 
@@ -567,6 +633,15 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
             auto t2 = std::chrono::steady_clock::now();
             KeyFrame *prev_kf = last_kf_;
             KeyFrame *kf = create_keyframe();
+            if (p_.lidar2d_enable && p_.lidar2d_ba && last_lidar_ok_ && (kf->t - last_lidar_t_) >= 0.0 && (kf->t - last_lidar_t_) <= 0.15) {
+                const SE3 T_wb_kf = kf->T_cw.inv() * cam_.T_bc.inv();
+                // Propagate the 10 Hz ICP pose to this 30 Hz KF timestamp using the short odom delta
+                const SE3 rel_odom = (kf->t == last_lidar_t_) ? SE3() : (last_lidar_Twb_odom_.inv() * T_wb_kf);
+                kf->has_lidar2d = true;
+                kf->T_wb_lidar = last_lidar_Twb_icp_ * rel_odom;
+                kf->lidar_Lambda = last_lidar_Lambda_;
+                kf->lidar_n_inl = last_lidar_n_inl_;
+            }
             if (lost_reloc_hit_) {
                 kf->imu_break = true;
                 if (vi_done_ && p_.vi_ba) {
@@ -664,6 +739,8 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
             }
         }
         *T_wb = cur_.T_cw.inv() * cam_.T_bc.inv();
+        if (last_lidar_ok_ && last_lidar_t_ == t) last_lidar_Twb_odom_ = *T_wb;
+        if (!cur_lidar_pts.empty() && vi_done_fg()) lidar_icp_.add_scan(cur_lidar_pts, *T_wb, 30);
         ok = true;
     } else {
         state_ = State::Lost;
@@ -876,6 +953,7 @@ void System::reset(const std::string &reason)
     last_ = Frame();
     klt_pts_.clear(), klt_mps_.clear(), klt_kpu_.clear(), klt_pyr_.clear(), klt_own_pyr_.clear(), klt_cur_own_pyr_.clear(), klt_img_.release();
     klt_kf_own_pyr_.clear(), klt_kf_pyr_.clear(), klt_kf_pts_.clear(), klt_kf_mps_.clear(), klt_kf_X_.clear(), klt_kf_bo_.clear();
+    lidar_icp_.reset(), lidar_init_icp_.reset(), lidar_init_has_T_ = false, lidar_init_path_.clear(), lidar_prior_ok_ = false, last_lidar_ok_ = false;
 }
 
 void System::finish()
@@ -949,6 +1027,9 @@ void System::finish()
     if (p_.stereo_klt_gate > 0 && stereo_on_)
         out_->event("stereo klt gate: %ld checked, %ld dropped, %ld ransac_recoveries\n",
                     n_st_gate_checked_, n_st_gate_dropped_, n_st_gate_ransac_);
+    if (p_.lidar2d_enable && has_lidar2d_)
+        out_->event("lidar2d: %ld scans, %ld icp_ok, %ld prior_used, %ld lost_rec\n",
+                    n_lidar_scans_, n_lidar_icp_ok_, n_lidar_prior_used_, n_lidar_lost_rec_);
     out_->event("finish: %zu keyframes, %zu points\n", map_.n_keyframes(), map_.points().size());
 }
 

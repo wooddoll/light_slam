@@ -122,12 +122,26 @@ int main(int argc, char **argv)
     std::vector<std::string> cols = {"io_ms", "total_ms", "n_imu"};
     std::unique_ptr<System> sys;
     const bool stereo = mode == "slam" && cfg.flag("stereo.enable");
+    const bool use_lidar2d = mode == "slam" && cfg.flag("lidar2d.enable");
+    Lidar2DLog lidar_log;
+    if (use_lidar2d) {
+        std::string lf = cfg.str("lidar2d.file");
+        if (lf.empty()) lf = "/light_slam/data/openloris_lidar/" + seq.name() + ".l2d";
+        std::string lerr;
+        if (!lidar_log.load(lf, &lerr)) {
+            out.event("lidar2d: %s (running without 2D LiDAR)\n", lerr.c_str());
+        } else {
+            out.event("lidar2d: loaded %zu scans from %s (target %.1f Hz)\n",
+                      lidar_log.size(), lf.c_str(), cfg.num("lidar2d.rate_hz"));
+        }
+    }
     if (stereo && !seq.has_cam1()) out.event("stereo.enable: %s has no cam1, monocular run\n", seq.name().c_str());
     if (mode == "slam") {
         for (auto &c : System::timing_columns()) cols.push_back(c);
         sys.reset(new System(seq.cam0(), SystemParams::from(cfg), &out));
         if (seq.has_odom()) sys->set_wheel_extrinsics(seq.T_base_imu());
         if (stereo && seq.has_cam1()) sys->set_stereo_camera(seq.cam1());
+        if (!lidar_log.empty()) sys->set_lidar2d_extrinsics(lidar_log.T_imu_laser());
     }
     out.declare_columns(cols);
 
@@ -138,6 +152,9 @@ int main(int argc, char **argv)
     double origin[3] = {0, 0, 0};
     int n = 0, n_out = 0;
     InputFrame f;
+    size_t lidar_idx = 0;
+    double last_lidar_t = -1e18;
+    const double lidar_min_dt = 1.0 / std::max(0.5, cfg.num("lidar2d.rate_hz")) - 1e-4;
     while (seq.next(&f)) {
         if (max_frames > 0 && n >= max_frames) break;
         const bool is_kf = (n % kf_every) == 0;
@@ -161,6 +178,18 @@ int main(int argc, char **argv)
             PhaseTimer total(&out, "total_ms");
             SE3 Twb;
             if (stereo) sys->set_right(img1);
+            if (!lidar_log.empty()) {
+                const auto &sc = lidar_log.scans();
+                const Lidar2DScan *picked = nullptr;
+                while (lidar_idx < sc.size() && sc[lidar_idx].t <= f.t) {
+                    if (sc[lidar_idx].t - last_lidar_t >= lidar_min_dt) {
+                        picked = &sc[lidar_idx];
+                        last_lidar_t = sc[lidar_idx].t;
+                    }
+                    lidar_idx++;
+                }
+                sys->set_lidar2d_scan(picked);
+            }
             if (!img.empty() && sys->track(f.t, img, f.imu, f.odom, &Twb)) {
                 const Eigen::Quaterniond q = Twb.q();
                 const double qa[4] = {q.w(), q.x(), q.y(), q.z()};

@@ -65,11 +65,14 @@ struct KWheel {
     int cam, vb;
     double Rbic[9], vpred[3], w[3], huber;
 };
-// wheel-gyro relative position (wheel.rel): r = w (R_wbi^T (p_j - p_i) - dp) (Huber), body
-// positions from the camera poses through T_cb
+// Relative body-frame position factor (wheel.rel or 2D LiDAR ICP Hessian RelPoseCost):
+//   use_W == 0: r = w * (R_wbi^T (p_j - p_i) - dp)
+//   use_W == 1: r = W * (R_wbi^T (p_j - p_i) - dp), where W^T W = anisotropic Hessian Lambda (3x3 row-major)
 struct KWheelRel {
     int ci, cj;
     double dp[3], w, huber;
+    double W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+    int use_W = 0;
 };
 
 struct KProblem {

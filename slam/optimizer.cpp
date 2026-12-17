@@ -524,6 +524,41 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
                 }
             }
         }
+        if (imu->use_lidar2d_ba && imu->lidar2d_ba_sigma > 0.0) {
+            const double inv_smin2 = 1.0 / (imu->lidar2d_ba_sigma * imu->lidar2d_ba_sigma);
+            for (size_t i = 1; i < imu->chain.size(); i++) {
+                KeyFrame *ki = imu->chain[i - 1], *kj = imu->chain[i];
+                if (!ki || !kj || ki->bad || kj->bad || kj->imu_break) continue;
+                if (!ki->has_lidar2d || !kj->has_lidar2d) continue;
+                if (kj->t - ki->t <= 0.0 || kj->t - ki->t > 2.5) continue;
+                if (!ci.count(ki) || !ci.count(kj)) continue;
+                if (!is_free[ki] && !is_free[kj]) continue;
+                const Vec3 dp = ki->T_wb_lidar.R.transpose() * (kj->T_wb_lidar.t - ki->T_wb_lidar.t);
+                if (!dp.allFinite() || dp.norm() > 3.0) continue;
+                // Planar 2x2 ICP Hessian embedded in 3x3 (z unconstrained for VIO), rotated to body_i
+                Mat3 Hw = Mat3::Zero();
+                Hw.topLeftCorner<2, 2>() = kj->lidar_Lambda.topLeftCorner<2, 2>();
+                const double scale_div = std::max(10.0, (double)kj->lidar_n_inl / 10.0);
+                const Mat3 Hb = (ki->T_wb_lidar.R.transpose() * Hw * ki->T_wb_lidar.R) / scale_div;
+                Eigen::SelfAdjointEigenSolver<Mat3> es(Hb);
+                if (es.info() != Eigen::Success) continue;
+                const Vec3 evals = es.eigenvalues();
+                const Mat3 evecs = es.eigenvectors();
+                Vec3 sv;
+                for (int k = 0; k < 3; k++) sv[k] = std::sqrt(std::max(0.0, std::min(inv_smin2, evals[k])));
+                if (sv.maxCoeff() < 1e-3) continue;
+                const Mat3 W = sv.asDiagonal() * evecs.transpose();
+                kern::KWheelRel lr;
+                lr.ci = ci[ki];
+                lr.cj = ci[kj];
+                for (int c = 0; c < 3; c++) lr.dp[c] = dp[c];
+                lr.w = 1.0;
+                lr.huber = imu->lidar2d_ba_huber;
+                put_mat(W, lr.W);
+                lr.use_W = 1;
+                P.wrels.push_back(lr);
+            }
+        }
         if (imu->zupt_sigma > 0)
             for (KeyFrame *k : free_kfs)
                 if (k->still && vbi.count(k)) P.zupts.push_back({vbi[k], 1.0 / imu->zupt_sigma, imu->zupt_huber});

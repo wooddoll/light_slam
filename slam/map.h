@@ -82,6 +82,11 @@ public:
     bool still = false;  // created while the camera was still (vi.zupt): zero-velocity prior
     bool has_wheel = false;
     double wheel_vx = 0.0, wheel_wz = 0.0;
+    // 2D LiDAR ICP pose & world (x, y, yaw) Hessian for Local BA RelPoseCost (dev_plan 2.7)
+    bool has_lidar2d = false;
+    SE3 T_wb_lidar;
+    Mat3 lidar_Lambda = Mat3::Zero();
+    int lidar_n_inl = 0;
     Vec3 v = Vec3::Zero(), ba = Vec3::Zero(), bg = Vec3::Zero();
 
     std::vector<KeyFrame *> best_covis(int n) const;
