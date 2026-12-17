@@ -149,6 +149,26 @@ ORB 코너를 장기 KLT로 억지 추적하거나, KLT 코너로 재방문 매�
   - 스캔 수집·전송·ICP로 인해 LiDAR 결과가 최신 카메라 프레임보다 1~3프레임 늦게 도착해도 전경은 블로킹하지 않는다. 늦게 도착한 팩터는 과거 시각 $t_L$의 KF/포즈 버퍼에 연결하고 보정분은 다음 Local BA 또는 `map → odom`으로 반영해 `odom` 연속성을 유지한다.
   - `T_base_lidar`(특히 roll/pitch)와 타임스탬프 오프셋 `td_lidar` 보정이 필수이며, 문턱·카펫 통과 등 일시적 차체 기울기(IMU pitch/roll 급변)로 바닥을 찍는 스캔은 Huber/게이트로 자동 감쇠·기각한다.
 
+### 2.8 FreeRTOS 저우선순위 비동기 Full Global BA 전략
+DSP 위 FreeRTOS 환경에서 전경(High, 30 Hz, IDM)과 Local BA/Pose Graph(Mid, 2~5 Hz, IDM)를 방해하지 않으면서, 루프 클로저 후 **Low-priority 백그라운드 태스크로 Full Global BA(GBA)**를 장기 실행하고 무점프로 반영하는 설계다.
+
+- **태스크 계층 및 메모리 격리 (DDR 작업, IDM 보호):**
+  - **High (30 Hz, IDM):** KLT + IMU pose-only (`odom` 연속 출력).
+  - **Mid (2~5 Hz, IDM):** Local BA + MIH 루프 검출 + 4-DoF Pose Graph.
+  - **Low (비동기 수 초, DDR):** GBA 태스크는 IDM 선점 충돌을 피하기 위해 외부 DDR 버퍼에서 독립 실행한다.
+  - **Lock-free 스냅샷:** GBA 시작 시 KF 경계에서 최소 데이터(`kf_id`, `T_cw`, `mp_id`, `X`, 관측 `(kf_id, mp_id, uv, sigma)`)만 ID 기반 flat array로 값 복사한다. `Map` 포인터를 직접 참조하지 않으므로 실행 중 culling·삭제와 무관하게 안전하며 mutex 경합이 없다.
+- **DSP용 솔버 경량화:**
+  - **4-DoF Pose Graph 선행:** 루프 직후 4-DoF Pose Graph로 전역 초기값을 먼저 정렬한 뒤 GBA를 시작해 3~5 iteration 내 수렴을 유도한다.
+  - **문제 크기 축소:** 면적 기준 KF 예산(`kfcull.cell_m`)으로 KF 수를 수백 개 이하로 유지하고, 2-view 단기 점은 제외한 성숙한 `MapPoint`(3~4뷰 이상 관측)만 포함한다. roll/pitch를 고정(또는 강한 중력 prior)하는 4-DoF + 3D 점 정식화를 쓰면 카메라 변수가 KF당 $6 \to 4$로 줄어 Schur 행렬 크기가 약 44%로 축소된다.
+  - **Sparse PCG:** Streaming Schur로 3D 점을 소거하며 희소 블록 행렬(Block CSR)을 조립하고 **Block-Jacobi PCG**로 풀어 메모리·연산을 $O(N \cdot \text{평균 이웃 수})$로 억제한다.
+  - **선점 친화적 중단:** 매 iteration마다 `map_epoch`(리셋·서브맵 전환) 또는 새 루프 발생 여부를 확인해 무효화 시 즉시 중단한다.
+- **무점프 적용(Commit) 절차 — `last-kf` 기준 4-DoF 정렬 + `map → odom` 보정:**
+  1. GBA 완료 시 `gba_ready` 플래그만 설정하고, 다음 **KF 경계(Local BA 직전)**에서 짧게(< 수 ms) 반영한다.
+  2. `map_epoch` 불일치(도중 리셋) 시 폐기하고, 재투영 오차 악화나 비정상 포즈/스케일 급변 시 발산 가드(대원칙 1)로 commit을 거부한다.
+  3. **기준 KF 4-DoF 정렬:** 스냅샷에 포함된 마지막 살아있는 KF $k_0$의 현재 `odom` 포즈 $T_{k_0}^{\text{cur}}$에 GBA 결과 $T_{k_0}^{\text{gba}}$를 맞추는 **4-DoF `(x, y, z, yaw)` 변환 $\Delta T$**를 계산한다(6-DoF가 아닌 4-DoF로 제한해 중력 roll/pitch 일관성 보존).
+  4. 스냅샷 내 살아있는 KF 포즈와 `MapPoint` 좌표에 $\Delta T$를 적용해 `Map`을 갱신한다. 스냅샷 이후 새로 생성된 KF($k_0+1 \dots k_1$)와 현재 KLT 추적 프레임은 이미 $T_{k_0}^{\text{cur}}$ 기준으로 이어져 있으므로 포즈 점프 없이 그대로 유지되며, 경계 미세 오차는 다음 Local BA가 자연스럽게 흡수한다.
+  5. **외부 `map → odom` 동시 갱신:** 내부 지도를 $k_0$에 맞추면서 원점(`KF 0`, 도킹 스테이션)이 `odom` 안에서 이동한 분량만큼 `map → odom`을 $\Delta T^{-1}$로 갱신해 출력함으로써, 제어용 `odom` 무점프와 청소 지도(`map`) 원점 고정을 동시에 만족한다.
+
 ---
 
 ## 3. 단계별 개발 마일스톤 (M0 ~ M7)
