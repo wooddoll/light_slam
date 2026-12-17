@@ -6,8 +6,8 @@
 
 ## 1. 개요 및 범례
 
-- **총 선언 옵션 수:** **264개**
-  - `slam/system_params.cpp` (`SystemParams::declare`): **257개**
+- **총 선언 옵션 수:** **266개**
+  - `slam/system_params.cpp` (`SystemParams::declare`): **259개**
   - `apps/run_seq.cpp` (`declare_options`): **7개** (`run.mode`, `run.max_frames`, `run.load_images`, `run.cv_threads`, `gt.scale`, `gt.kf_every`, `imu.td`)
 - **M7 프리셋 상속 구조:** 상위 프리셋이 하위 마일스톤 프리셋을 `include` 체인으로 상속하며, 동일 키는 가장 마지막에 선언된 값이 최종 적용됩니다.
   - **`config/m7_euroc.cfg`** (드론/고동적 VIO + 100% 자체 커널):
@@ -46,7 +46,7 @@
 | **연산/메모리 제약 지상 로봇** | `map.two_tier=1` (`tier_min_obs=3`, `tier_max_age=3`), `map.max_desc=1` | `two_tier=1`: 단기 점 75~86% 차단, `ba_ms` −53~−71%, `office1-4` cov 0.83→1.00(EuRoC 고속 환경엔 리셋 급증). `max_desc=1`: 로봇 `loop_ms` −28%·FA 0(EuRoC는 루프 수 반감) | M7 §8.2–8.4, §8.11 |
 | **고동적 VIO 초기화 강화** | `init.sfm=1`, `vi.init_guard=1` | KLT 다중 뷰 SfM 초기화 + 유효 이동 스팬/조건수(`vi.init_max_cond=80`) 가드. EuRoC 5종 `ate6` −23.2%·리셋 8→6·`0 FA`. 저가속 평면 로봇(`office1-4`)에서는 편향 발생으로 비권장 | M7 §8.6 |
 | **다중 세션 지도 저장·재사용** | `map.save=<path>` → `map.load=<path>` | `LSMAP001` 경량 바이너리. `MH_01→MH_02` `ate6` −58%, `V1_01→V1_02` `rev_t90` −30%(교차 오수락 0/41), 미겹침(`office1-1→1-2`) 안전 폴백 | M5 §3.1–3.2 |
-| **스테레오 카메라 (cam1 보유)** | `stereo.enable=1` | 1-KF metric 초기화 + 깊이 점 + 오른쪽 잔차 BA. EuRoC 리셋 9→2·`ate6` gm ×0.42, OpenLORIS 리셋 7→0·×0.45, 섭동 리셋 172→47. KF 비용 +36~46%, 섭동 `MH_03` drop 이상치 1건 | M7 §8.26 |
+| **스테레오 카메라 (cam1 보유)** | `stereo.enable=1` | 1-KF metric 초기화 + 깊이 점 + 오른쪽 잔차 BA, 좌우 매칭은 자체 KLT + `klt.photo`. EuRoC 리셋 9→2·`ate6` gm ×0.36, OpenLORIS 리셋 7→0·×0.43, 섭동 리셋 172→57. KF 비용 증가(`stereo_ms` ~65 ms@EuRoC) | M7 §8.26–8.27 |
 | **부가 조건부 Opt-in** | `init.multi=3` (`keep=0, par=0`) / `tri.floor_z=0.4` / `tri.bearing_only=1` / `klt.own_win=11` / `ba.max_ops` | `init.multi=3`: EuRoC `ate6` −8.5%·리셋 8→4. `floor_z=0.4`·`bearing_only=1`: 광택 바닥/평면 로봇 전용(FA 트레이드오프). `own_win=11`: 1 GOPS DSP에서 KLT 연산 ~46% 추가 절감 | M7 §7.2, §8.1–8.5, §8.10 |
 | **통합 검증 조합 (EuRoC 11)** | `m7_euroc.cfg` + `init.sfm=1`, `vi.init_guard=1`, `loop.mih_bits=14`, `ba.max_pts_grid=800` | 리셋 **10→5 (−50%)**, `ate6` `0.123→0.118 m`, `ba_ms` **−40.7%**, `total_ms` **−20.7%**, `ba_idm_kb` max `152.3 KB` | M7 §8.12 |
 | **통합 검증 조합 (로봇 16 정확도/경량)** | `m7_robot_wheel.cfg` + `track.dyn_mask=1`, `cam.kb4_lut=1`, `kfcull.cell_m=0.5/60/2` *(+ 경량: `map.two_tier=1`, `map.max_desc=1`, `loop.mih_bits=14`, `ba.max_pts_grid=800`)* | 정확도형: 리셋 **51→45**, `cov 0.858→0.881`, `ate6` **−8.9%**, `total_ms` **−44.2%**. 경량형: **붕괴 0·FA 0/438**, `ba_ms` **−57.8%**, `total_ms` **−58.2%** (단 제자리 회전 극한 환경엔 `two_tier` 제외 권장) | M7 §8.12 |
@@ -146,7 +146,7 @@
 
 ---
 
-### 4.3 매칭·추적·건강 게이트 (`match.*`, `track.*`, `health.*` — 36개)
+### 4.3 매칭·추적·건강 게이트 (`match.*`, `track.*`, `health.*` — 37개)
 
 | 옵션 | 기본값 | M7 (EuRoC / Robot / Wheel) | 상태 | 목적 | 구현 위치 | 데이터셋별 A/B 결과 및 적용/비적용 이유 |
 |---|---|---|---|---|---|---|
@@ -179,6 +179,7 @@
 | `track.vi_bg` | `0` | `0` / `0` / `0` | `기각` | 자이로 예측에 최신 KF의 IMU BA/정렬 자이로 바이어스 반영 (`1`=on) | `slam/system_async.cpp`: `System::run_kf_backend` | **M3 §11**: 섭동 100 리셋 263→267, clean `MH_02`/`05` 혼돈성 악화로 RPE gm +13%, 로봇 차이 없음으로 기각. |
 | `track.gyro_bias_ema` | `0` | `0` / `0` / `0` | `기각` | 추적 회전 기반 온라인 자이로 바이어스 EMA 가중치 (`0`=off) | `slam/system_async.cpp`: `run_kf_backend`; `slam/system.cpp`: `track` | **M2 §6.4**: `0.1` 설정 시 clean ATE 0.079→0.094 m, clean `V1_03` 및 섭동 3건 붕괴 유발로 기각. |
 | `track.reloc_min_inliers` | `50` | `50` / `50` / `50` | `기본(인프라)` | `track.reloc_kfs` 모드에서 재위치 수락에 필요한 로컬 맵 인라이어 수 | `slam/system_track.cpp`: `relocalize`; `slam/system.cpp`: `track` | `track.reloc_kfs=0` 비활성 경로의 기본 파라미터. |
+| `track.vi_pred_stale` | `0` | `0` / `0` / `0` | `기본(인프라)` | VI 정렬 후 기준 KF에 IMU 상태가 없으면 프레임 IMU 예측(`fr_ok_`)을 끔 (`1`=on) | `slam/system_vi.cpp`: `vi_frame_update` | **M7 §8.27** (`g100`): 단독 적용 시 mono 섭동 40개 `ate6` gm ×0.98, `rpe1` ×1.009로 중립. 기본 `0`. |
 | `track.coast_output` | `0` | **`1`** / **`1`** / **`1`** | `채택(M7)` | `State::Lost` 중 `track.vi_coast_s` 이내 프레임에 IMU 전파 포즈 출력 | `slam/system.cpp`: `System::finish`, `track` | **M6 §3 + M7 §4**: 0.5 s 암전(48회) 붕괴 1→0. M7에서 `fr_v_ <= health.max_vel` 및 변위 가드 추가 후 `MH_05` 섭동 붕괴 완전 해소. |
 | `health.max_vel` | `0` | **`10.0`** / **`3.0`** / **`3.0`** | `채택(M7)` | M6 건강 게이트: VI 바디 최대 속도 (m/s; `0`=off) | `slam/system_async.cpp`: `run_kf_backend`; `slam/system.cpp`: `track` | **M6 §2–4**: 폭주 속도 조기 차단 및 M7 `coast_output` 속도 가드 기준. 드론(`10.0`)과 지상 로봇(`3.0`) 차등 적용. |
 | `health.max_ba` | `0` | **`10.0`** / **`10.0`** / **`10.0`** | `채택(M7)` | M6 건강 게이트: 가속도계 바이어스 노름 상한 (m/s^2; `0`=off) | `slam/system_async.cpp`: `System::run_kf_backend` | **M6 §4**: 초기 `3.0`/`6.0`은 `V1_01`(4.98 m/s²), `V2_02`/`V2_03`(6.51/6.19 m/s²) 착지 충격에서 오탐 발생 → `10.0` 확정 채택. |
@@ -268,7 +269,7 @@
 
 ---
 
-### 4.7 관성(IMU) 및 휠 오도메트리 (`imu.*`, `vi.*`, `wheel.*` — 57개)
+### 4.7 관성(IMU) 및 휠 오도메트리 (`imu.*`, `vi.*`, `wheel.*` — 58개)
 
 | 옵션 | 기본값 | M7 (EuRoC / Robot / Wheel) | 상태 | 목적 | 구현 위치 | 데이터셋별 A/B 결과 및 적용/비적용 이유 |
 |---|---|---|---|---|---|---|
@@ -279,7 +280,8 @@
 | `vi.check_s` | `0` | **`5`** / **`5`** / **`5`** | `채택(M7)` | `vi.init` 후 매 N초마다 최근 KF 관성 정렬 상태 주기 점검 (`0`=off) | `slam/system.cpp`: `track`; `slam/system_reloc.cpp`: `try_merge_submaps`, `try_reloc_prev`, `try_reloc_submap`; `slam/system_vi.cpp`: `vi_apply`, `vi_step` | **M3 §6, §8**: `vi.gate`와 `vi.realign`의 입력 점검 주기(`5 s`)로 `m3_euroc.cfg` 채택. |
 | `vi.check_window` | `10` | `10` / `10` / `10` | `기본(인프라)` | `vi.check_s` 점검에 사용할 최근 키프레임 시간 창 (s) | `slam/system.cpp`: `track`; `slam/system_vi.cpp`: `vi_step` | 10초 슬라이딩 점검 윈도우 기본값. |
 | `vi.ba` | `0` | **`1`** / **`1`** / **`1`** | `채택(M7)` | `vi.init` 후 로컬 BA에 IMU 사전적분 인자(속도, 공유 바이어스) 통합 (`1`=on) | `slam/system_reloc.cpp`: `finish_reloc_prev`; `slam/system_mapping.cpp`: `local_mapping`; `slam/system.cpp`: `track` | **M3 §7**: 섭동 100 리셋 366→271(`V1_03` 75→18), clean `V1_03` 리셋 3→0, 붕괴 0 달성으로 채택. |
-| `vi.ba_max_dt` | `1.0` | `1.0` / `1.0` / `1.0` | `기본(인프라)` | `vi.ba`에서 IMU 인자를 연결할 최대 KF 시간 간격 (s) | `slam/optimizer.cpp`: `run_ba`, `run_ba_kern`; `slam/system.cpp` | 장시간 암전/저프레임률 구간에서 노이즈 누적 방지 상한 `1.0 s`. |
+| `vi.ba_max_dt` | `1.0` | `1.0` / `1.0` / `1.0` | `기본(인프라)` | `vi.ba`에서 IMU 인자를 연결할 최대 KF 시간 간격 (s) | `slam/optimizer.cpp`: `run_ba`, `run_ba_kern`; `slam/system.cpp` | 장시간 암전/저프레임률 구간에서 노이즈 누적 방지 상한 `1.0 s`. **주의(M7 §8.27):** 이 간격을 넘으면 `vi_propagate`가 IMU 체인을 끊고 리셋 전까지 VI BA가 사실상 꺼진다. |
+| `vi.gap_propagate` | `0` | `0` / `0` / `0` | `기각` | KF 간격이 `vi.ba_max_dt`를 넘어도 속도·바이어스 전파를 이어 IMU 체인을 유지 (`1`=on) | `slam/system_vi.cpp`: `vi_propagate` | **M7 §8.27** (`g100`): mono 섭동 `MH_03`/`MH_05` 40개 `ate6` gm ×1.32, `rpe1` ×1.21 악화. 섭동 기준선은 체인 끊김으로 VI BA가 꺼져 있던 덕에 좋았다(IMU 인자 KF 비율 0.03/0.16 vs 클린 0.22/0.28). 가설 판정(`vb0`/`gp2`) 진행 중. |
 | `vi.imu_keep_s` | `15` | `15` / `15` / `15` | `기본(인프라)` | `vi.init` 이후 메모리에 유지할 최근 IMU 샘플 버퍼 시간 (s) | `slam/system.cpp`: `System::track` | `vi.check_window`(10 s) 및 루프/재위치 마진을 덮는 `15 s` 버퍼. |
 | `vi.realign` | `0` | **`1`** / **`1`** / **`1`** | `채택(M7)` | 안정적으로 신뢰된 `vi.check_s` 정렬 해를 전체 맵에 반영 (스케일, 중력, 속도, 바이어스) | `slam/system_vi.cpp`: `System::vi_step` | **M3 §8, §14**: 초기 정렬 오차를 교정해 `MH_01` 0.508→0.095 m(acc_k=5 시 0.421→0.046 m), `MH_02` 0.279→0.124 m 개선으로 채택. |
 | `vi.realign_min` | `0.08` | `0.08` / `0.08` / `0.08` | `기본(인프라)` | `vi.realign` 불필요 판정 최소 `\|log scale\|` (점검 노이즈 p90 `0.054` 회피) | `slam/system_vi.cpp`: `System::vi_step` | 불필요한 잦은 전역 스케일 재조정 방지 데드밴드 `0.08`. |
@@ -394,10 +396,10 @@
 
 | 옵션 | 기본값 | M7 (EuRoC / Robot / Wheel) | 상태 | 목적 | 구현 위치 | 데이터셋별 A/B 결과 및 적용/비적용 이유 |
 |---|---|---|---|---|---|---|
-| `stereo.enable` | `0` | `0` / `0` / `0` | `opt-in` | sparse stereo: KF 추출 프레임 키포인트에 좌→우 KLT 깊이, 1-KF metric 초기화, 깊이 점 생성, VI 스케일 고정 (`1`=on) | `slam/system_stereo.cpp`: `set_stereo_camera`, `set_right`, `stereo_depth`, `create_stereo_points`, `initialize_stereo`; `slam/system.cpp`: `track`; `slam/system_mapping.cpp`: `local_mapping`, `cull_points`; `slam/system_vi.cpp` | **M7 §8.26** (`g98`): EuRoC 11 리셋 9→2, gm `rpe1`/`rpe5`/`ate6` ×0.62/0.56/0.42; OpenLORIS 14 리셋 7→0, `ate6` ×0.45; 섭동 100 리셋 172→47(전부 `V2_03`). `kf_ms90` ×1.36~1.46. 섭동 `MH_03 o3_s2` drop 뒤 11 m 이탈 1건. `0`은 바이트 동일. |
+| `stereo.enable` | `0` | `0` / `0` / `0` | `opt-in` | sparse stereo: KF 추출 프레임 키포인트에 좌→우 KLT 깊이, 1-KF metric 초기화, 깊이 점 생성, VI 스케일 고정 (`1`=on) | `slam/system_stereo.cpp`: `set_stereo_camera`, `set_right`, `stereo_depth`, `create_stereo_points`, `initialize_stereo`; `slam/system.cpp`: `track`; `slam/system_mapping.cpp`: `local_mapping`, `cull_points`; `slam/system_vi.cpp` | **M7 §8.26** (`g98`, OpenCV LK): EuRoC 11 리셋 9→2, gm `ate6` ×0.42; OpenLORIS 리셋 7→0, ×0.45; 섭동 리셋 172→47. **M7 §8.27** (`g101`, 자체 KLT + `klt.photo`): `V2_03` 오른쪽 영상이 왼쪽의 ~0.4배 밝기라 LK가 KF 추출 프레임 27%에서 깊이 0개 → 0%. EuRoC 리셋 2, `ate6` gm ×0.36(vs `rl2_g92`), OpenLORIS 리셋 0, ×0.43(vs `cal0_g82`), 섭동 리셋 57(전부 `V2_03`)·`ate6` gm ×0.37, `MH_03 o3_s2` 5.17 m 이상치 해소. `0`은 바이트 동일. |
 | `stereo.min_depth` | `0.1` | `0.1` / `0.1` / `0.1` | `기본(인프라)` | 받는 최소 깊이 (m) | `slam/system_stereo.cpp`: `stereo_depth` | `stereo.enable` 하위 파라미터. |
 | `stereo.max_depth_b` | `40` | `40` / `40` / `40` | `기본(인프라)` | 받는 최대 깊이 (baseline 배수; EuRoC 0.11 m → 4.4 m) | `slam/system_stereo.cpp`: `stereo_depth` | `stereo.enable` 하위 파라미터. |
-| `stereo.fb_px` | `1.0` | `1.0` / `1.0` / `1.0` | `기본(인프라)` | 좌→우→좌 KLT 왕복 허용 오차 (px) | `slam/system_stereo.cpp`: `stereo_depth` | `stereo.enable` 하위 파라미터. |
+| `stereo.fb_px` | `1.0` | `1.0` / `1.0` / `1.0` | `기본(인프라)` | 좌→우→좌 자체 KLT(`klt_track_fb`, 광도 보정은 `klt.photo`) 왕복 허용 오차 (px) | `slam/system_stereo.cpp`: `stereo_depth` | `stereo.enable` 하위 파라미터. |
 | `stereo.win` | `21` | `21` / `21` / `21` | `기본(인프라)` | 스테레오 KLT 윈도우 (px) | `slam/system_stereo.cpp`: `stereo_depth` | `stereo.enable` 하위 파라미터. |
 | `stereo.levels` | `4` | `4` / `4` / `4` | `기본(인프라)` | 스테레오 KLT 피라미드 레벨 수 | `slam/system_stereo.cpp`: `stereo_depth` | `stereo.enable` 하위 파라미터. |
 | `stereo.ba` | `1` | `1` / `1` / `1` | `기본(인프라)` | 자체 커널 local BA·pose-only에 오른쪽 카메라 잔차 추가 (`1`=on) | `slam/optimizer.cpp`: `set_stereo`, `run_ba_kern`, `optimize_pose_kern`; `slam/kernel/ba_kernel.cpp` | **M7 §8.26**: `MH_03 o3_s2` 재실행에서 `0`은 drop 뒤 이탈 1.5 m(`1`은 11 m). 전체 세트 A/B는 미실시. |

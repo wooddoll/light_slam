@@ -342,7 +342,10 @@ void System::vi_frame_update(bool from_kf, const KeyFrame *kf)
 {
     if (!p_.track_vi_pred && p_.track_vi_coast_s <= 0 && !p_.track_vi_motion_map) return;
     if (from_kf) {
-        if (!vi_done_ || !kf || kf->bad || !kf->has_imu) return;
+        if (!vi_done_ || !kf || kf->bad || !kf->has_imu) {
+            if (vi_done_ && p_.track_vi_pred_stale) fr_ok_ = false;  // no keyframe state: the frame state would run open loop
+            return;
+        }
         const SE3 T_wb = kf->T_cw.inv() * cam_.T_bc.inv();
         fr_Rwb_ = T_wb.R, fr_p_ = T_wb.t, fr_v_ = kf->v, fr_ba_ = kf->ba, fr_bg_ = kf->bg, fr_t_ = kf->t;
         fr_ok_ = fr_v_.allFinite();
@@ -359,7 +362,13 @@ void System::vi_frame_update(bool from_kf, const KeyFrame *kf)
 
 void System::vi_propagate(KeyFrame *prev, KeyFrame *kf)
 {
-    if (!prev || prev->bad || !prev->has_imu || kf->t - prev->t > p_.vi_ba_max_dt) return;
+    if (!prev || prev->bad || !prev->has_imu) return;
+    // a keyframe gap beyond vi.ba_max_dt stops the IMU chain: every later keyframe lacks has_imu
+    // and the VI BA stays off. vi.gap_propagate=1 keeps propagating (no IMU factor across the
+    // gap) but hurt mono perturb (M7 8.27), so it is off by default
+    const double dt = kf->t - prev->t;
+    if (dt > p_.vi_ba_max_dt && !p_.vi_gap_propagate) return;
+    if (dt > p_.vi_ba_max_dt && out_) out_->event("vi propagate gap at %.3f: %.2f s\n", kf->t, dt);
     const std::vector<ImuSample> imu = vi_imu_to(kf->t);
     ImuPreint pre;
     if (!preintegrate(imu, prev->t, kf->t, prev->ba, prev->bg, imu_noise_default(), &pre)) return;

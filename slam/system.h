@@ -132,6 +132,8 @@ struct SystemParams {
     // checks (|log ratio| > vi_gate_jump, check gravity < vi_gate_grav) or turns non-positive is reset
     bool vi_ba = false;           // IMU factors in the local BA after the alignment (M3 step 4)
     double vi_ba_max_dt = 1.0;    // longest keyframe gap with an IMU factor (s)
+    bool vi_gap_propagate = false;     // propagate the IMU state across a gap > vi_ba_max_dt
+    bool track_vi_pred_stale = false;  // no keyframe IMU state: stop the frame prediction
     double vi_imu_keep_s = 15;    // IMU kept after the alignment (local BA reach)
     // delayed refinement (M3 step 4b): a stable, trusted check (two consecutive scales within
     // vi_realign_agree in log, gravity < vi_realign_grav) off by more than vi_realign_min in log
@@ -423,6 +425,7 @@ private:
     void klt_seed(bool fresh);  // tracks from cur_'s inliers (fresh: an ORB frame, new seed count)
     std::vector<cv::Mat> klt_pyr_;
     kern::KltPyr klt_own_pyr_, klt_cur_own_pyr_;  // M7-6 own pyramid (ping-pong buffers)
+    kern::KltPyr st_pyr_l_, st_pyr_r_;             // stereo: left / right pyramids of a keyframe frame
     cv::Mat klt_img_, klt_cur_img_;  // klt.gain: previous / current images
     cv::Mat normalize_brightness(const cv::Mat &in);
     float eq_hist_[256] = {};

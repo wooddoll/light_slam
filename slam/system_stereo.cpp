@@ -1,7 +1,8 @@
 // M8 sparse stereo (stereo.enable): keypoint depth from the right image on keyframe frames.
 //
-// Every frame that extracts keypoints (klt != 2) tracks them left -> right with pyramidal KLT and
-// a right -> left check, undistorts the right point with the cam1 model and triangulates the two
+// Every frame that extracts keypoints (klt != 2) tracks them left -> right with the own pyramidal
+// KLT kernel (klt.photo: mean_norm absorbs the exposure difference of the two cameras) and a
+// right -> left check, undistorts the right point with the cam1 model and triangulates the two
 // rays with the full extrinsics (no rectification). Accepted keypoints get Features::depth (left
 // camera z) and Features::kpr (the right observation mapped onto the cam0 pinhole), the common
 // depth interface: the map starts metric from one keyframe, keyframes create points from depth,
@@ -13,7 +14,8 @@
 #include <cmath>
 
 #include <opencv2/imgproc.hpp>
-#include <opencv2/video/tracking.hpp>
+
+#include "kernel/klt_kernel.h"
 
 namespace ls {
 
@@ -61,26 +63,29 @@ void System::stereo_depth(Features *f, const cv::Mat &left)
     f->depth.assign(n, 0.0f);
     f->kpr.assign(n, Vec2::Zero());
     if (n == 0 || right_img_.empty() || right_img_.size() != left.size()) return;
-    std::vector<cv::Point2f> pl(n), pr, pb;
-    for (int i = 0; i < n; i++) pl[i] = f->kps[i].pt;
-    pr = pl;  // initial guess: zero disparity (far points), the pyramid reaches near ones
-    std::vector<uchar> st, st2;
-    std::vector<float> err;
-    const cv::Size win(p_.stereo_win, p_.stereo_win);
-    const cv::TermCriteria tc(cv::TermCriteria::COUNT | cv::TermCriteria::EPS, 30, 0.01);
-    cv::calcOpticalFlowPyrLK(left, right_img_, pl, pr, st, err, win, p_.stereo_levels - 1, tc, cv::OPTFLOW_USE_INITIAL_FLOW);
-    pb = pl;
-    cv::calcOpticalFlowPyrLK(right_img_, left, pr, pb, st2, err, win, p_.stereo_levels - 1, tc, cv::OPTFLOW_USE_INITIAL_FLOW);
+    // initial guess: zero disparity (far points), the pyramid reaches near ones
+    const bool count_ops = (p_.ba.kernel == "f32c" || p_.pose_kernel == "f32c");
+    const int ml = std::min(p_.stereo_levels - 1, kern::kKltMaxLevels - 1);
+    kern::klt_build_pyr(left.data, left.cols, left.rows, (int)left.step, ml, &st_pyr_l_, count_ops);
+    kern::klt_build_pyr(right_img_.data, right_img_.cols, right_img_.rows, (int)right_img_.step, ml, &st_pyr_r_, count_ops);
+    kern::KltOptions ko;
+    ko.win = p_.stereo_win;
+    ko.max_level = ml;
+    ko.max_iters = 30;
+    ko.count_ops = count_ops;
+    if (p_.klt_photo == "mean_norm") ko.photo = kern::KltPhoto::MeanNorm;
+    else if (p_.klt_photo == "affine") ko.photo = kern::KltPhoto::Affine;
+    std::vector<kern::KltPt> pl(n), pr(n);
+    for (int i = 0; i < n; i++) pl[i] = pr[i] = {f->kps[i].pt.x, f->kps[i].pt.y};
+    std::vector<uint8_t> st(n, 0);
+    kern::klt_track_fb(st_pyr_l_, st_pyr_r_, pl.data(), pr.data(), st.data(), n, false, ko, (float)p_.stereo_fb_px);
     std::vector<int> ids;
     std::vector<cv::KeyPoint> kr;
-    const double fb2 = p_.stereo_fb_px * p_.stereo_fb_px;
     for (int i = 0; i < n; i++) {
-        if (!st[i] || !st2[i]) continue;
-        const double dx = pb[i].x - pl[i].x, dy = pb[i].y - pl[i].y;
-        if (dx * dx + dy * dy > fb2) continue;
+        if (!st[i]) continue;
         if (pr[i].x < 0 || pr[i].y < 0 || pr[i].x >= cam1_.width || pr[i].y >= cam1_.height) continue;
         ids.push_back(i);
-        kr.emplace_back(pr[i], 1.0f, -1.0f, 0.0f, f->kps[i].octave);
+        kr.emplace_back(cv::Point2f(pr[i].x, pr[i].y), 1.0f, -1.0f, 0.0f, f->kps[i].octave);
     }
     const std::vector<Vec2> ru = cam1_.undistort(kr);
     const double zmax = p_.stereo_max_depth_b * stereo_b_;

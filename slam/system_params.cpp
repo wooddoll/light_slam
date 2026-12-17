@@ -114,6 +114,8 @@ void SystemParams::declare(Config *c)
     c->declare("vi.check_window", "10", "vi.check_s: seconds of keyframes");
     c->declare("vi.ba", "0", "IMU factors (velocity, shared-rate biases) in the local BA after vi.init (1 = on)");
     c->declare("vi.ba_max_dt", "1.0", "vi.ba: longest keyframe gap with an IMU factor (s)");
+    c->declare("vi.gap_propagate", "0", "vi.ba: a keyframe after a gap > vi.ba_max_dt still takes the propagated velocity / bias (no IMU factor); 0 = the IMU chain stops there (M7 8.27: 1 hurts mono perturb)");
+    c->declare("track.vi_pred_stale", "0", "track.vi_pred: a VI keyframe without an IMU state stops the frame prediction until the next one (0 = keep integrating; M7 8.27: neutral)");
     c->declare("vi.imu_keep_s", "15", "IMU samples kept after the alignment (s)");
     c->declare("vi.realign", "0", "apply a stable, trusted vi.check_s alignment to the whole map (scale, gravity, velocities, biases; 1 = on)");
     c->declare("vi.realign_min", "0.08", "vi.realign: |log scale| below this is left alone (check noise: |log| p90 0.054)");
@@ -495,6 +497,8 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_check_ba = c.integer("vi.check_ba") != 0;
     p.vi_ba = c.integer("vi.ba") != 0;
     p.vi_ba_max_dt = c.num("vi.ba_max_dt");
+    p.vi_gap_propagate = c.integer("vi.gap_propagate") != 0;
+    p.track_vi_pred_stale = c.integer("track.vi_pred_stale") != 0;
     p.vi_imu_keep_s = c.num("vi.imu_keep_s");
     if (p.vi_ba && !p.vi_init) throw std::runtime_error("vi.ba needs vi.init");
     p.vi_gate = c.integer("vi.gate") != 0;

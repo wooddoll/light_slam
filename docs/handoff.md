@@ -234,6 +234,19 @@ docker/run.sh "cd /light_slam && build/apps/run_seq --seq /data/euroc/V1_01_easy
 
 ## 7. 다음 확장 과제 (상세는 `docs/TODO.md` 상단 "미구현 · 후속 과제")
 
-- **착탈식 다중 센서 결합 (Sparse Stereo / ToF / LiDAR ICP):** 기존 단안 파이프라인의 80% 이상을 유지하면서 2개 공통 인터페이스(① KF 깊이 보강 `(depth, depth_sigma)` — Sparse Stereo / ToF 공용 1프레임 미터 초기화·근거리 삼각측량·BA 잔차, ② 외부 상대 포즈 Factor `(kf_i, kf_j, ΔT, Λ_6x6)` — 2D/3D LiDAR ICP Hessian 정보 행렬 기반 퇴화 자동 보완 및 4-DoF PG 결합)로 확장.
+- **Sparse Stereo:** 완료(`stereo.enable=1` opt-in, M7 §8.26–8.27). 아래 ① 깊이 인터페이스(`Features::depth`/`kpr`)는 ToF/RGB-D가 재사용한다.
+- **착탈식 다중 센서 결합 (ToF / LiDAR ICP):** 기존 단안 파이프라인의 80% 이상을 유지하면서 2개 공통 인터페이스(① KF 깊이 보강 `(depth, depth_sigma)` — Sparse Stereo / ToF 공용 1프레임 미터 초기화·근거리 삼각측량·BA 잔차, ② 외부 상대 포즈 Factor `(kf_i, kf_j, ΔT, Λ_6x6)` — 2D/3D LiDAR ICP Hessian 정보 행렬 기반 퇴화 자동 보완 및 4-DoF PG 결합)로 확장.
 - **제품 하드웨어 확정 후 튜닝:** 실기 IMU·동기·프레임률 확정 후 `tools/imu_noise_k.py`로 `track.vi_prior_r`/`p` 결정, 실기 20 Hz 페이싱 환경에서 `sys.async` 재튜닝.
 - **추가 데이터셋:** KAIST `urban32` → EuRoC ASL 변환(Bayer BGGR, IMU, 휠).
+
+## 8. 세션 인계 (2026-12, M7 §8.25 이후)
+
+2절 표는 2026-12-14 기준이다. 그 뒤 진행 상황은 아래와 `reports/M7.md` §8.25–8.27에 있다.
+
+- **최신 스냅샷:** `build_snap/run_seq_g101` (현재 코드). 판정 스크립트·CSV는 `build_base_src/judge_g99.sh`~`judge_h2.sh`, `g99_cmp.py`, `st_cmp.py`(커밋 안 됨, 정리된 CSV는 `results/M7/`).
+- **기준선 run 이름 (`results/runs`):** EuRoC mono `rl2_g92`(클린) / `rl2_g92.p`(섭동), 로봇·OpenLORIS `cal0_g82`(`m7_robot_wheel.cfg`), stereo `st_g101`(클린) / `st_g99.p`(섭동, `g101`과 동작 동일).
+- **Sparse stereo (M7 §8.26–8.27):** `stereo.enable=1` opt-in. 좌우 매칭은 자체 KLT + `klt.photo`(`V2_03` 좌우 밝기 차 대응). mono 대비 EuRoC `ate6` gm ×0.36·리셋 9→2, OpenLORIS ×0.43·리셋 7→0, 섭동 리셋 172→57(남은 리셋은 전부 `V2_03`).
+- **IMU 체인 끊김 버그 (M7 §8.27, 미해결):** KF 간격 > `vi.ba_max_dt`(1 s)면 `vi_propagate`가 체인을 끊고 리셋 전까지 VI BA가 꺼진다. 고치는 `vi.gap_propagate=1`은 mono 섭동 `ate6` ×1.32로 악화(기각), `track.vi_pred_stale`은 중립. 둘 다 기본 `0`이라 현재 동작은 버그가 있는 그대로다.
+- **진행 중:** `build_base_src/judge_h2.sh`(91 jobs, 로그 `/tmp/judge_h2.log`, 끝 표시 `JUDGE_H2_DONE`). VI BA 자체가 mono에서 도움이 되는지(`vb0_g101`, `vb0_g101.p`)와 간격 너머 적분이 문제인지(`gp2_g101.p`)를 가른다. 해석 표는 M7 §8.27 끝.
+- **보류 브랜치:** `wip/merge-rigid-loop-correct` — §8.25 이후 `merge_rigid`·`loop.correct` 작업(stash에서 옮김). stereo로 스케일이 고정된 뒤 다시 볼 것.
+- **남은 stereo 과제:** `V2_03` 섭동 리셋, `MH_05` coverage 0.93→0.77, KF 비용(`stereo_ms` ~65 ms), `stereo.new_max`·`stereo.ba` 전체 A/B.
