@@ -12,6 +12,7 @@
 
 #include "ba_costs.h"
 #include "kernel/ba_kernel.h"
+#include "kernel/gba_kernel.h"
 #include "kernel/real.h"
 
 namespace ls {
@@ -1045,7 +1046,7 @@ BaStats global_ba(Map &map, const std::vector<KeyFrame *> &kfs, const PinholeCam
 }
 
 BaStats solve_snapshot_gba(GbaSnapshot *snap, const PinholeCamera &cam, double huber2, int max_iters,
-                           double prior_r_deg, double prior_p_m)
+                           double prior_r_deg, double prior_p_m, const std::string &kernel)
 {
     BaStats st;
     if (!snap || snap->kfs.size() < 3 || snap->pts.empty() || snap->obs.empty()) {
@@ -1056,6 +1057,108 @@ BaStats solve_snapshot_gba(GbaSnapshot *snap, const PinholeCamera &cam, double h
 
     const size_t nk = snap->kfs.size();
     const size_t np = snap->pts.size();
+
+    if (kernel == "f32" || kernel == "f64") {
+        kern::KGbaProblem P;
+        P.fx = cam.fx;
+        P.fy = cam.fy;
+        P.cx = cam.cx;
+        P.cy = cam.cy;
+        P.huber = std::sqrt(huber2);
+        if (prior_r_deg > 0.0 && prior_p_m > 0.0) {
+            P.prior_wr = 1.0 / (prior_r_deg * M_PI / 180.0);
+            P.prior_wp = 1.0 / prior_p_m;
+        }
+        P.cams.resize(nk);
+        int n_free = 0, n_fixed = 0;
+        for (size_t i = 0; i < nk; i++) {
+            auto &c = P.cams[i];
+            const SE3 &T = snap->kfs[i].T_cw;
+            put_mat(T.R, c.R);
+            put_mat(T.R, c.Rp);
+            const Vec3 cp = T.center();
+            for (int k = 0; k < 3; k++) {
+                c.t[k] = T.t[k];
+                c.cp[k] = cp[k];
+            }
+            c.fixed = snap->kfs[i].fixed ? 1 : 0;
+            if (c.fixed) n_fixed++;
+            else n_free++;
+        }
+        P.pts.resize(np);
+        for (size_t i = 0; i < np; i++) {
+            for (int k = 0; k < 3; k++) P.pts[i].X[k] = snap->pts[i].X[k];
+        }
+        P.obs.reserve(snap->obs.size());
+        for (const auto &o : snap->obs) {
+            if (o.kf_idx < 0 || o.kf_idx >= (int)nk || o.pt_idx < 0 || o.pt_idx >= (int)np) continue;
+            const Vec3 Xc = snap->kfs[o.kf_idx].T_cw * snap->pts[o.pt_idx].X;
+            if (Xc.z() < 1e-4) continue;
+            kern::KGbaObs ko;
+            ko.cam = o.kf_idx;
+            ko.pt = o.pt_idx;
+            ko.u = o.uv.x();
+            ko.v = o.uv.y();
+            ko.inv_s = o.inv_s;
+            P.obs.push_back(ko);
+        }
+        if ((int)P.obs.size() < 30) {
+            st.rejected = true;
+            st.reject_reason = "too few valid obs";
+            return st;
+        }
+        kern::KGbaOptions ko;
+        ko.max_iters = std::max(1, max_iters);
+        const kern::KGbaResult r = (kernel == "f64") ? kern::gba_solve<double>(P, ko) : kern::gba_solve<float>(P, ko);
+        st.n_free = n_free;
+        st.n_fixed = n_fixed;
+        st.n_points = (int)np;
+        st.n_obs = (int)P.obs.size();
+        st.cost0 = r.cost0;
+        st.cost1 = r.cost1;
+        if (!std::isfinite(st.cost0) || !std::isfinite(st.cost1) || !r.usable || st.cost1 > st.cost0 * 1.05) {
+            char b[160];
+            std::snprintf(b, sizeof b, "own gba unusable (%.3g -> %.3g, %s)", st.cost0, st.cost1, r.message);
+            st.rejected = true;
+            st.reject_reason = b;
+            return st;
+        }
+        double l0 = 0.0, l1 = 0.0;
+        std::vector<SE3> new_poses(nk);
+        for (size_t i = 0; i < nk; i++) {
+            SE3 T;
+            for (int rr = 0; rr < 3; rr++) {
+                for (int cc = 0; cc < 3; cc++) T.R(rr, cc) = P.cams[i].R[3 * rr + cc];
+                T.t[rr] = P.cams[i].t[rr];
+            }
+            T.orthonormalize();
+            if (!T.t.allFinite() || !T.R.allFinite()) {
+                st.rejected = true;
+                st.reject_reason = "non-finite pose";
+                return st;
+            }
+            new_poses[i] = T;
+            if (i > 0) {
+                l0 += (snap->kfs[i].T_cw.center() - snap->kfs[i - 1].T_cw.center()).norm();
+                l1 += (new_poses[i].center() - new_poses[i - 1].center()).norm();
+            }
+        }
+        st.scale_ratio = l0 > 1e-6 ? l1 / l0 : 1.0;
+        if (st.scale_ratio < 0.85 || st.scale_ratio > 1.15) {
+            char b[120];
+            std::snprintf(b, sizeof b, "scale ratio %.3f out of [0.85, 1.15]", st.scale_ratio);
+            st.rejected = true;
+            st.reject_reason = b;
+            return st;
+        }
+        for (size_t i = 0; i < nk; i++) snap->kfs[i].T_cw = new_poses[i];
+        for (size_t i = 0; i < np; i++) {
+            const Vec3 Xn(P.pts[i].X[0], P.pts[i].X[1], P.pts[i].X[2]);
+            if (Xn.allFinite()) snap->pts[i].X = Xn;
+        }
+        return st;
+    }
+
     std::vector<ba::PoseBlock> poses(nk);
     std::vector<Vec3> Xs(np);
     for (size_t i = 0; i < nk; i++) poses[i].set(snap->kfs[i].T_cw);

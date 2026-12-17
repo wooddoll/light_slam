@@ -225,6 +225,7 @@ struct SystemParams {
     double loop_gba_cooldown_s = 10.0; // min time (s) between GBA launches
     double loop_gba_prior_r = 2.0;    // soft PG pose prior rotation sigma (deg; 0 = off)
     double loop_gba_prior_p = 0.5;    // soft PG pose prior position sigma (m; 0 = off)
+    std::string loop_gba_kernel = "f32";  // f32 (own Schur-PCG float32) | f64 (own double) | ceres
     std::string map_save;
     std::string map_load;
     std::string pose_kernel = "ceres";  // M7 track.pose_kernel

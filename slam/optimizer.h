@@ -161,10 +161,10 @@ struct GbaSnapshot {
     std::vector<GbaObs> obs;
 };
 
-// Solve a value-copied Full Global BA snapshot with Ceres SPARSE_SCHUR (deterministic, 1 thread).
-// Soft pose prior keeps metric scale & gravity anchored to the 4-DoF Pose Graph initialization.
+// Solve a value-copied Full Global BA snapshot.
+// kernel: "f32" (own matrix-free Schur-PCG float32, DSP target) | "f64" (own double) | "ceres" (SPARSE_SCHUR).
 BaStats solve_snapshot_gba(GbaSnapshot *snap, const PinholeCamera &cam, double huber2, int max_iters,
-                           double prior_r_deg = 2.0, double prior_p_m = 0.5);
+                           double prior_r_deg = 2.0, double prior_p_m = 0.5, const std::string &kernel = "f32");
 
 }  // namespace ls
 #endif

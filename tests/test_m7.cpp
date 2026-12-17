@@ -15,6 +15,8 @@
 #include "imu.h"
 #include "kernel/arena.h"
 #include "kernel/ba_kernel.h"
+#include "kernel/gba_kernel.h"
+#include "optimizer.h"
 #include "kernel/feat_kernel.h"
 #include "kernel/klt_kernel.h"
 #include "kernel/svo_align.h"
@@ -1786,6 +1788,50 @@ void test_svo_align()
                 r.valid_pts, r.iters, r.rmse0, r.rmse1, t_err, r_err_deg);
 }
 
+// ----------------------------------------------------------------------------
+// 13. gba_solve (matrix-free Streaming Schur + Schur-Jacobi PCG) vs Ceres SPARSE_SCHUR
+// ----------------------------------------------------------------------------
+void test_gba_kernel()
+{
+    const ArcScene sc = build_arc_scene();
+    GbaSnapshot base;
+    base.kfs.resize(6);
+    for (int k = 0; k < 6; k++) {
+        base.kfs[k].id = k;
+        base.kfs[k].t = k * 0.5;
+        base.kfs[k].T_cw = sc.T_init[k];
+        base.kfs[k].T_cw_orig = sc.T_init[k];
+        base.kfs[k].fixed = (k == 0);
+    }
+    base.pts.resize(sc.X_init.size());
+    for (size_t i = 0; i < sc.X_init.size(); i++) {
+        base.pts[i].id = (long)i;
+        base.pts[i].X = sc.X_init[i];
+    }
+    for (const auto &o : sc.obs) base.obs.push_back({o.cam, o.pt, o.u, 1.0});
+
+    GbaSnapshot s_cer = base, s_f64 = base, s_f32 = base;
+    const BaStats r_cer = solve_snapshot_gba(&s_cer, sc.cam, 5.991, 15, 2.0, 0.5, "ceres");
+    const BaStats r_f64 = solve_snapshot_gba(&s_f64, sc.cam, 5.991, 15, 2.0, 0.5, "f64");
+    const BaStats r_f32 = solve_snapshot_gba(&s_f32, sc.cam, 5.991, 15, 2.0, 0.5, "f32");
+
+    EXPECT(!r_cer.rejected && !r_f64.rejected && !r_f32.rejected);
+    double max_c_d_cer = 0.0, max_c_f_d = 0.0;
+    for (int k = 1; k < 6; k++) {
+        max_c_d_cer = std::max(max_c_d_cer, (s_f64.kfs[k].T_cw.center() - s_cer.kfs[k].T_cw.center()).norm());
+        max_c_f_d = std::max(max_c_f_d, (s_f32.kfs[k].T_cw.center() - s_f64.kfs[k].T_cw.center()).norm());
+    }
+    const double cost_rel_d = std::abs(r_f64.cost1 - r_cer.cost1) / std::max(1.0, r_cer.cost1);
+    const double cost_rel_f = std::abs(r_f32.cost1 - r_f64.cost1) / std::max(1.0, r_f64.cost1);
+
+    EXPECT(cost_rel_d < 1e-3);
+    EXPECT(max_c_d_cer < 5e-4);
+    EXPECT(cost_rel_f < 1e-3);
+    EXPECT(max_c_f_d < 1e-3);
+    std::printf("13 gba_kernel: cost ceres=%.3f f64=%.3f f32=%.3f, f64_vs_cer(c=%.2e m, cost=%.2e), f32_vs_f64(c=%.2e m, cost=%.2e)\n",
+                r_cer.cost1, r_f64.cost1, r_f32.cost1, max_c_d_cer, cost_rel_d, max_c_f_d, cost_rel_f);
+}
+
 }  // namespace
 
 int main()
@@ -1802,6 +1848,7 @@ int main()
     test_pnp();
     test_ba_dogleg();
     test_svo_align();
+    test_gba_kernel();
     std::printf("%s (%d failures)\n", fails ? "FAILED" : "OK", fails);
     return fails ? 1 : 0;
 }

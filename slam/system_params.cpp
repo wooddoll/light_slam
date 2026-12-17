@@ -261,6 +261,7 @@ void SystemParams::declare(Config *c)
     c->declare("loop.gba_cooldown_s", "10.0", "loop.gba: minimum seconds between GBA launches");
     c->declare("loop.gba_prior_r", "2.0", "loop.gba: soft PG pose prior rotation sigma (deg; 0 = off)");
     c->declare("loop.gba_prior_p", "0.5", "loop.gba: soft PG pose prior position sigma (m; 0 = off)");
+    c->declare("loop.gba_kernel", "f32", "loop.gba: solver kernel (f32 = own matrix-free Schur-PCG float32 | f64 | ceres)");
     // M6: tracking failure recovery (state/cov output, health gate, 4-DoF PnP reloc, submap split/merge)
     c->declare("out.state", "0", "M6: write per-frame state.csv with status flag, submap_id, coast_s, pose, 6-DoF std");
     c->declare("track.coast_output", "0", "M6: output IMU-propagated pose during State::Lost within track.vi_coast_s");
@@ -427,6 +428,9 @@ SystemParams SystemParams::from(const Config &c)
     p.loop_gba_cooldown_s = std::max(0.0, c.num("loop.gba_cooldown_s"));
     p.loop_gba_prior_r = c.num("loop.gba_prior_r");
     p.loop_gba_prior_p = c.num("loop.gba_prior_p");
+    p.loop_gba_kernel = c.str("loop.gba_kernel");
+    if (p.loop_gba_kernel != "f32" && p.loop_gba_kernel != "f64" && p.loop_gba_kernel != "ceres")
+        throw std::runtime_error("loop.gba_kernel: f32 | f64 | ceres");
     p.map_save = c.str("map.save");
     p.map_load = c.str("map.load");
     p.wheel_enable = c.integer("wheel.enable") != 0;
