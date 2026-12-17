@@ -161,6 +161,69 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
         if (use_snap) surv_X.push_back(p ? klt_snap_X_[i] : Vec3::Zero()), surv_bo.push_back(p ? klt_snap_bo_[i] : 0);
         flow.push_back(std::hypot(q.x - klt_pts_[i].x, q.y - klt_pts_[i].y));
     }
+    // klt.revive: attempt last-KF -> cur KLT on dropped landmarks whose predicted projection is in-bounds
+    if (p_.klt_revive > 0 && !klt_kf_mps_.empty()) {
+        std::unordered_set<MapPoint *> alive;
+        alive.reserve(mps.size() * 2 + 16);
+        for (MapPoint *mp : mps)
+            if (mp) alive.insert(mp);
+        std::vector<cv::Point2f> r0, r1;
+        std::vector<MapPoint *> rmps;
+        std::vector<Vec3> rX;
+        std::vector<uint8_t> rbo;
+        for (size_t i = 0; i < klt_kf_mps_.size(); i++) {
+            MapPoint *mp = klt_kf_mps_[i];
+            if (!mp || alive.count(mp)) continue;
+            if (!use_snap && mp->bad) continue;
+            const bool bo = use_snap ? (i < klt_kf_bo_.size() && klt_kf_bo_[i] != 0) : mp->bearing_only;
+            if (bo) continue;
+            const Vec3 &Xp = (use_snap && i < klt_kf_X_.size()) ? klt_kf_X_[i] : mp->X;
+            const Vec3 Xc = Tp * Xp;
+            if (Xc.z() <= 1e-3) continue;
+            const Vec2 up = cam_.project_distorted(Xc);
+            if (up.x() < 4.0 || up.y() < 4.0 || up.x() >= w - 4.0 || up.y() >= h - 4.0) continue;
+            r0.push_back(klt_kf_pts_[i]);
+            r1.emplace_back((float)up.x(), (float)up.y());
+            rmps.push_back(mp);
+            if (use_snap) rX.push_back(Xp), rbo.push_back(0);
+        }
+        if (!r0.empty()) {
+            const int nr = (int)r0.size();
+            n_klt_revive_tries_ += nr;
+            std::vector<uchar> rst(nr, 0), rst2(nr, 1);
+            std::vector<cv::Point2f> rback = r0;
+            if (p_.klt_kernel == "own" && !klt_kf_own_pyr_.empty()) {
+                kern::KltOptions ko;
+                ko.win = p_.klt_own_win;
+                ko.max_level = p_.klt_levels;
+                ko.max_iters = p_.klt_iters;
+                ko.count_ops = (p_.ba.kernel == "f32c" || p_.pose_kernel == "f32c");
+                if (p_.klt_photo == "mean_norm") ko.photo = kern::KltPhoto::MeanNorm;
+                else if (p_.klt_photo == "affine") ko.photo = kern::KltPhoto::Affine;
+                std::vector<kern::KltPt> k0(nr), k1(nr);
+                for (int j = 0; j < nr; j++) k0[j] = {r0[j].x, r0[j].y}, k1[j] = {r1[j].x, r1[j].y};
+                kern::klt_track_fb(klt_kf_own_pyr_, klt_cur_own_pyr_, k0.data(), k1.data(), rst.data(), nr, true, ko, (float)p_.klt_fb, fbl);
+                for (int j = 0; j < nr; j++) r1[j] = cv::Point2f(k1[j].x, k1[j].y);
+            } else if (!klt_kf_pyr_.empty()) {
+                std::vector<float> rerr;
+                cv::calcOpticalFlowPyrLK(klt_kf_pyr_, pyr, r0, r1, rst, rerr, win, p_.klt_levels, crit, cv::OPTFLOW_USE_INITIAL_FLOW);
+                if (p_.klt_fb > 0) cv::calcOpticalFlowPyrLK(pyr, klt_kf_pyr_, r1, rback, rst2, rerr, win, fbl, crit, cv::OPTFLOW_USE_INITIAL_FLOW);
+            }
+            for (int j = 0; j < nr; j++) {
+                if (!rst[j] || !rst2[j]) continue;
+                const cv::Point2f &q = r1[j];
+                if (q.x < 0 || q.y < 0 || q.x >= w || q.y >= h) continue;
+                if (p_.klt_kernel != "own" && p_.klt_fb > 0) {
+                    const float dx = rback[j].x - r0[j].x, dy = rback[j].y - r0[j].y;
+                    if (dx * dx + dy * dy > p_.klt_fb * p_.klt_fb) continue;
+                }
+                f->kps.emplace_back(q, 7.f, -1.f, 0.f, 0);
+                mps.push_back(rmps[j]);
+                if (use_snap) surv_X.push_back(rX[j]), surv_bo.push_back(rbo[j]);
+                n_klt_revived_++;
+            }
+        }
+    }
     if (p_.vi_zupt) {
         bool small = false;
         if (flow.size() >= 10) {
@@ -332,7 +395,17 @@ void System::klt_seed(bool fresh)
         out_->value("n_carry", n);
     }
     klt_carry_mps_.clear();
-    if (fresh) klt_seed_n_ = n_mp;
+    if (fresh) {
+        klt_seed_n_ = n_mp;
+        if (p_.klt_revive > 0) {
+            if (p_.klt_kernel == "own") klt_kf_own_pyr_ = klt_own_pyr_;
+            else klt_kf_pyr_ = klt_pyr_;
+            klt_kf_pts_ = klt_pts_;
+            klt_kf_mps_ = klt_mps_;
+            klt_kf_X_ = klt_snap_X_;
+            klt_kf_bo_ = klt_snap_bo_;
+        }
+    }
 }
 
 bool System::track_motion()

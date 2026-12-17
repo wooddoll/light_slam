@@ -95,6 +95,7 @@ struct SystemParams {
     bool klt_carry = true;        // keep KLT tracks the ORB frame did not re-match (if they fit its pose)
     bool klt_predict = true;      // initial flow from the motion-model pose
     bool klt_pred_distort = false;  // klt.predict: re-distort projected points for the initial LK flow (fisheye/KB4)
+    int klt_revive = 0;             // revive dropped last-KF landmarks via last-KF -> cur KLT (0 = off, 1 = on)
     // unified detector (dev_plan M2 design b): GFTT + upright BRIEF on keyframe frames, every
     // KLT track (with or without a map point) becomes a keypoint there; implies klt
     bool gftt = false;
@@ -435,6 +436,14 @@ private:
     void klt_seed(bool fresh);  // tracks from cur_'s inliers (fresh: an ORB frame, new seed count)
     std::vector<cv::Mat> klt_pyr_;
     kern::KltPyr klt_own_pyr_, klt_cur_own_pyr_;  // M7-6 own pyramid (ping-pong buffers)
+    // klt.revive: saved last-KF pyramid & landmark pool to revive dropped points
+    kern::KltPyr klt_kf_own_pyr_;
+    std::vector<cv::Mat> klt_kf_pyr_;
+    std::vector<cv::Point2f> klt_kf_pts_;
+    std::vector<MapPoint *> klt_kf_mps_;
+    std::vector<Vec3> klt_kf_X_;
+    std::vector<uint8_t> klt_kf_bo_;
+    long n_klt_revive_tries_ = 0, n_klt_revived_ = 0;
     kern::KltPyr st_pyr_l_, st_pyr_r_;             // stereo: left / right pyramids of a keyframe frame
     cv::Mat klt_img_, klt_cur_img_;  // klt.gain: previous / current images
     cv::Mat normalize_brightness(const cv::Mat &in);

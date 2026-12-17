@@ -175,6 +175,7 @@ void SystemParams::declare(Config *c)
     c->declare("klt.carry", "1", "keep KLT tracks the ORB keyframe frame did not re-match, if they fit its pose (1 = on)");
     c->declare("klt.predict", "1", "KLT initial flow from the motion-model pose (1 = on)");
     c->declare("klt.pred_distort", "0", "klt.predict: re-distort projected points for the initial LK flow (1 = on; fixes fisheye/KB4)");
+    c->declare("klt.revive", "0", "revive dropped last-KF landmark points via last-KF -> cur KLT using predicted pose (1 = on)");
     c->declare("track.reloc_min_inliers", "50", "lost: local map inliers to accept a relocalization");
     c->declare("kf.min_frames", "0", "frames between keyframes, minimum");
     c->declare("kf.min_baseline", "0", "no keyframe while baseline to the last keyframe / its median depth is below this, unless tracking is weak or the map young (0 = off)");
@@ -481,6 +482,7 @@ SystemParams SystemParams::from(const Config &c)
     p.klt_min = c.integer("klt.min");
     p.klt_predict = c.integer("klt.predict") != 0;
     p.klt_pred_distort = c.integer("klt.pred_distort") != 0;
+    p.klt_revive = c.integer("klt.revive");
     p.klt_carry = c.integer("klt.carry") != 0;
     p.klt_fallback = c.integer("klt.fallback") != 0;
     p.klt_seed_radius = c.num("klt.seed_radius");

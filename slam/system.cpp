@@ -875,6 +875,7 @@ void System::reset(const std::string &reason)
     std::memset(dyn_grid_, 0, sizeof dyn_grid_);
     last_ = Frame();
     klt_pts_.clear(), klt_mps_.clear(), klt_kpu_.clear(), klt_pyr_.clear(), klt_own_pyr_.clear(), klt_cur_own_pyr_.clear(), klt_img_.release();
+    klt_kf_own_pyr_.clear(), klt_kf_pyr_.clear(), klt_kf_pts_.clear(), klt_kf_mps_.clear(), klt_kf_X_.clear(), klt_kf_bo_.clear();
 }
 
 void System::finish()
@@ -942,6 +943,9 @@ void System::finish()
                     n_tier_dropped_, map_.total_allocated_points());
     if (p_.track_svo_align > 0)
         out_->event("svo align: %d tries, %d feat_rec, %d bridged\n", n_svo_tries_, n_svo_feat_rec_, n_svo_bridged_);
+    if (p_.klt_revive > 0)
+        out_->event("klt revive: %ld revived / %ld tries (%.1f%%)\n", n_klt_revived_, n_klt_revive_tries_,
+                    n_klt_revive_tries_ > 0 ? 100.0 * n_klt_revived_ / n_klt_revive_tries_ : 0.0);
     out_->event("finish: %zu keyframes, %zu points\n", map_.n_keyframes(), map_.points().size());
 }
 
