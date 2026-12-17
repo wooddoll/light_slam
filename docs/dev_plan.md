@@ -129,6 +129,26 @@ ORB 코너를 장기 KLT로 억지 추적하거나, KLT 코너로 재방문 매�
 - **좌표계 분리:** 실시간 제어용 연속 궤적(`odom`)은 점프 없이 유지하고, 루프/재위치 보정량은 `map → odom` 4-DoF 변환으로 분리 출력한다.
 - **비활성 KF 압축:** 활성 서브맵 밖의 과거 KF는 원본 이미지를 즉시 폐기하고 `(pose, multi-desc MapPoint, 공시 링크)`만 보관한다.
 
+### 2.7 착탈식 이종 센서 결합: 30 Hz 카메라 + 10 Hz 2D LiDAR 동작 설계
+단안 VIO 파이프라인의 80% 이상을 유지하면서 이종 주기 센서(예: 카메라 30 Hz, IMU 200 Hz, 2D LiDAR 10 Hz)를 착탈식으로 결합한다. **30 Hz VIO가 고주파 연속 포즈(`odom`)와 스캔 보정을 맡고, 10 Hz 2D LiDAR가 절대 미터 스케일과 평면 기하 앵커를 맡는 비동기 역할 분담**을 원칙으로 한다.
+
+- **전처리 (동기화 및 스캔 왜곡 보정, Deskewing):**
+  - 10 Hz 2D LiDAR는 1회전에 100 ms(카메라 3프레임)가 걸려 이동·제자리 회전 중 모션 왜곡이 발생한다.
+  - 200 Hz IMU(자이로)와 30 Hz VIO 포즈를 보간해 각 빔 시각 $t_i$의 자세로 점군을 스캔 기준 시각 $t_L$(스캔 끝 또는 최근접 카메라 프레임 시각, 비동기 시 시간차 $\le 16.7\text{ ms}$)으로 보정한다.
+- **매 프레임 경로 (30 Hz, Non-blocking):**
+  - 전경 KLT + IMU pose-only는 LiDAR를 기다리지 않고 매 프레임 30 Hz로 연속 `odom`을 출력한다.
+  - 10 Hz LiDAR 도착 시(3프레임마다 1회) VIO 예측 포즈를 초기값으로 경량 **2D Scan-to-LocalMap ICP (point-to-line)**를 수행한다. 어두운 곳·블러·저텍스처 등으로 KLT inlier가 급감하는 약한 프레임에서만 ICP 결과 $(\Delta T, \Lambda)$를 `optimize_pose()`의 `PosePrior`로 주입해 추적 손실과 리셋을 억제한다.
+- **키프레임 경로 (2~5 Hz, Local BA):**
+  - 10 Hz LiDAR가 들어와도 KF 생성 빈도는 기존 2~5 Hz를 유지해 BA 비용을 억제한다.
+  - KF 생성 시 인접 KF 간 누적 2D ICP 상대포즈와 **ICP Hessian 정보행렬 $\Lambda_{3\times 3}$ (`x, y, yaw`)**를 `(kf_i, kf_j, ΔT, Λ)` 형태로 `ba_kernel`의 `RelPoseCost`에 주입한다(1단계 Factor 결합). 긴 복도 등 LiDAR 퇴화 방향은 $\Lambda$의 고유값이 자동으로 0에 가까워지므로 VIO/휠이 진행 방향을 보완하고 LiDAR가 벽 수직 방향·yaw를 구속한다.
+  - 필요 시 2D 스캔에서 대표 에지/라인 대응점 100~150개를 추출해 `point-to-line` 잔차를 `ba_kernel`에 직접 통합하는 Tightly-Coupled 확장도 256 KB IDM 범위 내에서 가능하다.
+- **초기화 및 4-DoF Pose Graph:**
+  - 2D LiDAR ICP가 1~2 스캔(0.1~0.2 s) 만에 평면 미터 이동량을 제공하므로 `vi_init`에서 스케일을 고정($s = 1$)하거나 강하게 구속해 저가속 평면 주행 초기화를 단순화한다.
+  - 기존 4-DoF Pose Graph `(x, y, z, yaw)`와 직접 결합해, 시각 MIH 루프의 2차 기하 검증 또는 야간/조명 급변 시 2D 서브맵 매칭 기반 루프 엣지 보강으로 상호 보완한다.
+- **지연(Latency) 및 실무 안전장치:**
+  - 스캔 수집·전송·ICP로 인해 LiDAR 결과가 최신 카메라 프레임보다 1~3프레임 늦게 도착해도 전경은 블로킹하지 않는다. 늦게 도착한 팩터는 과거 시각 $t_L$의 KF/포즈 버퍼에 연결하고 보정분은 다음 Local BA 또는 `map → odom`으로 반영해 `odom` 연속성을 유지한다.
+  - `T_base_lidar`(특히 roll/pitch)와 타임스탬프 오프셋 `td_lidar` 보정이 필수이며, 문턱·카펫 통과 등 일시적 차체 기울기(IMU pitch/roll 급변)로 바닥을 찍는 스캔은 Huber/게이트로 자동 감쇠·기각한다.
+
 ---
 
 ## 3. 단계별 개발 마일스톤 (M0 ~ M7)
