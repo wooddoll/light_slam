@@ -288,6 +288,12 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
         for (size_t i = 0; i < mps.size(); i++) cur_.mps[i] = mps[i], n_mp += mps[i] != nullptr;
     }
     cur_.T_cw = Tp;
+    if (p_.stereo_klt_gate > 0 && stereo_on_ && n_mp >= 10) {
+        SE3 Tr;
+        if (stereo_klt_gate(Tp, &Tr)) cur_.T_cw = Tr;
+        n_mp = 0;
+        for (MapPoint *mp : cur_.mps) n_mp += (mp != nullptr);
+    }
     const int inl = n_mp >= 10 ? opt_pose() : 0;
     if (use_snap) {
         for (size_t i = 0; i < mps.size(); i++) cur_.mps[i] = mps[i];

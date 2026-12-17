@@ -946,6 +946,9 @@ void System::finish()
     if (p_.klt_revive > 0)
         out_->event("klt revive: %ld revived / %ld tries (%.1f%%)\n", n_klt_revived_, n_klt_revive_tries_,
                     n_klt_revive_tries_ > 0 ? 100.0 * n_klt_revived_ / n_klt_revive_tries_ : 0.0);
+    if (p_.stereo_klt_gate > 0 && stereo_on_)
+        out_->event("stereo klt gate: %ld checked, %ld dropped, %ld ransac_recoveries\n",
+                    n_st_gate_checked_, n_st_gate_dropped_, n_st_gate_ransac_);
     out_->event("finish: %zu keyframes, %zu points\n", map_.n_keyframes(), map_.points().size());
 }
 

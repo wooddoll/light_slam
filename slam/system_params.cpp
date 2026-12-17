@@ -18,6 +18,13 @@ namespace ls {
 
 void SystemParams::declare(Config *c)
 {
+    // Hardware configuration capability keys (checked by Config::validate())
+    c->declare("hw.camera", "auto", "HW camera config: auto | mono | stereo");
+    c->declare("hw.imu", "auto", "HW IMU presence: auto | 0 | 1");
+    c->declare("hw.wheel", "auto", "HW wheel encoder presence: auto | 0 | 1");
+    c->declare("hw.depth", "none", "HW active depth sensor: none | tof | rgbd (future)");
+    c->declare("hw.lidar", "none", "HW LiDAR sensor: none | 2d | 3d (future)");
+
     c->declare("orb.n_features", "1000", "ORB features per image");
     c->declare("orb.scale", "1.2", "pyramid scale factor");
     c->declare("orb.levels", "8", "pyramid levels");
@@ -287,6 +294,37 @@ void SystemParams::declare(Config *c)
     c->declare("stereo.ba", "1", "stereo: right-camera residual in the own-kernel local BA and pose-only (1 = on)");
     c->declare("stereo.init_min", "80", "stereo: keypoints with depth needed for the one-keyframe initialization");
     c->declare("stereo.new_max", "0", "stereo: points created from depth per keyframe, nearest first (0 = all)");
+    c->declare("stereo.klt_gate", "0", "stereo: check cam1 depth on suspect KLT points (filter outliers; 3D-3D Kabsch RANSAC if majority disagree; 1 = on)");
+    c->declare("stereo.klt_gate_px", "4.0", "stereo.klt_gate: 2D residual vs predicted pose Tp (px) above which a point is depth-checked");
+    c->declare("stereo.klt_gate_id", "0.15", "stereo.klt_gate: max relative inverse-depth mismatch |1/Zs - 1/Zp|/(1/Zp) before rejecting");
+
+    // --- Declarative hardware & feature dependency rules ---
+    c->requires("stereo.enable", "hw.camera", "auto|stereo");
+    c->requires("stereo.klt_gate", "stereo.enable");
+    c->requires("vi.init", "hw.imu", "auto|1");
+    c->requires("vi.ba", "vi.init");
+    c->requires("vi.zupt", "vi.ba");
+    c->requires("track.gyro_pred", "hw.imu", "auto|1");
+    c->requires("track.vi_pred", "vi.init");
+    c->requires("track.vi_bg", "vi.init");
+    c->requires("track.vi_coast_s", "vi.init");
+    c->requires("track.vi_motion_map", "vi.init");
+    c->requires("loop.enable", "vi.init");
+    c->requires("loop.gba", "loop.enable");
+    c->requires("wheel.enable", "hw.wheel", "auto|1");
+    c->requires("wheel.rel", "wheel.enable");
+    c->requires("wheel.rel", "ba.kernel", "!ceres");
+    c->requires("track.wheel_pred", "wheel.enable");
+
+    // --- Shadowed / no-op option warnings ---
+    c->ignored_when("ba.dogleg", "ba.kernel", "ceres", "own BA kernel only");
+    c->ignored_when("ba.model_stop", "ba.kernel", "ceres", "own BA kernel only");
+    c->ignored_when("ba.max_ops", "ba.kernel", "ceres", "own BA kernel only");
+    c->ignored_when("ba.cull_sigma", "ba.kernel", "ceres", "own BA kernel only");
+    c->ignored_when("gftt.fast", "front.feat_kernel", "own", "OpenCV GFTT only");
+    c->ignored_when("front.grav_brief", "front.feat_kernel", "opencv", "own feat_kernel only");
+    c->ignored_when("kf.min_frames", "front.detector", "gftt", "GFTT+KLT uses klt.kf_ratio / kf.max_frames");
+    c->ignored_when("kf.min_baseline", "front.detector", "gftt", "GFTT+KLT uses klt.kf_ratio / kf.max_frames");
 }
 
 SystemParams SystemParams::from(const Config &c)
@@ -463,6 +501,21 @@ SystemParams SystemParams::from(const Config &c)
     p.submap_max_kfs = c.integer("submap.max_kfs");
     p.submap_merge = c.integer("submap.merge") != 0;
     p.submap_merge_scale_ok = c.integer("submap.merge_scale_ok");
+    p.hw_camera = c.str("hw.camera");
+    p.hw_imu = c.str("hw.imu");
+    p.hw_wheel = c.str("hw.wheel");
+    p.hw_depth = c.str("hw.depth");
+    p.hw_lidar = c.str("hw.lidar");
+    if (p.hw_camera != "auto" && p.hw_camera != "mono" && p.hw_camera != "stereo")
+        throw std::runtime_error("hw.camera: auto | mono | stereo");
+    if (p.hw_imu != "auto" && p.hw_imu != "0" && p.hw_imu != "1")
+        throw std::runtime_error("hw.imu: auto | 0 | 1");
+    if (p.hw_wheel != "auto" && p.hw_wheel != "0" && p.hw_wheel != "1")
+        throw std::runtime_error("hw.wheel: auto | 0 | 1");
+    if (p.hw_depth != "none" && p.hw_depth != "tof" && p.hw_depth != "rgbd")
+        throw std::runtime_error("hw.depth: none | tof | rgbd");
+    if (p.hw_lidar != "none" && p.hw_lidar != "2d" && p.hw_lidar != "3d")
+        throw std::runtime_error("hw.lidar: none | 2d | 3d");
     p.stereo = c.integer("stereo.enable") != 0;
     p.stereo_min_depth = c.num("stereo.min_depth");
     p.stereo_max_depth_b = c.num("stereo.max_depth_b");
@@ -472,6 +525,9 @@ SystemParams SystemParams::from(const Config &c)
     p.stereo_ba = c.integer("stereo.ba") != 0;
     p.stereo_init_min = c.integer("stereo.init_min");
     p.stereo_new_max = c.integer("stereo.new_max");
+    p.stereo_klt_gate = c.integer("stereo.klt_gate");
+    p.stereo_klt_gate_px = c.num("stereo.klt_gate_px");
+    p.stereo_klt_gate_id = c.num("stereo.klt_gate_id");
     p.klt = c.integer("front.klt") != 0;
     p.klt_fb = c.num("klt.fb_px");
     p.klt_win = c.integer("klt.win");

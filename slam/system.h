@@ -280,6 +280,12 @@ struct SystemParams {
     int submap_max_kfs = 400;
     bool submap_merge = true;
     int submap_merge_scale_ok = 0;  // merge only after a VI check confirmed the active map's scale (2: the latest check)
+    // Hardware configuration capability keys (used by Config::validate() for sensor gating)
+    std::string hw_camera = "auto";  // auto | mono | stereo
+    std::string hw_imu = "auto";     // auto | 0 | 1
+    std::string hw_wheel = "auto";   // auto | 0 | 1
+    std::string hw_depth = "none";   // none | tof | rgbd
+    std::string hw_lidar = "none";   // none | 2d | 3d
     // M8 sparse stereo (default off): keypoint depth from cam1 on keyframe frames (Features::depth)
     bool stereo = false;
     double stereo_min_depth = 0.1, stereo_max_depth_b = 40.0, stereo_fb_px = 1.0;
@@ -287,6 +293,9 @@ struct SystemParams {
     bool stereo_ba = true;
     int stereo_init_min = 80;
     int stereo_new_max = 0;
+    int stereo_klt_gate = 0;          // 1: stereo depth check on suspect KLT points + 3D-3D Kabsch RANSAC fallback
+    double stereo_klt_gate_px = 4.0;  // 2D residual vs predicted pose Tp above which a point is checked in cam1 (px)
+    double stereo_klt_gate_id = 0.15; // max relative inverse-depth discrepancy |1/Zs - 1/Zp| / (1/Zp) before rejecting
 
     static void declare(Config *c);
     static SystemParams from(const Config &c);
@@ -329,6 +338,7 @@ private:
     void initialize();
     // M8 sparse stereo (system_stereo.cpp)
     void stereo_depth(Features *f, const cv::Mat &left);
+    bool stereo_klt_gate(const SE3 &Tp, SE3 *T_out);
     int create_stereo_points(KeyFrame *kf);
     void initialize_stereo();
     bool stereo_on_ = false;
@@ -444,6 +454,7 @@ private:
     std::vector<Vec3> klt_kf_X_;
     std::vector<uint8_t> klt_kf_bo_;
     long n_klt_revive_tries_ = 0, n_klt_revived_ = 0;
+    long n_st_gate_checked_ = 0, n_st_gate_dropped_ = 0, n_st_gate_ransac_ = 0;
     kern::KltPyr st_pyr_l_, st_pyr_r_;             // stereo: left / right pyramids of a keyframe frame
     cv::Mat klt_img_, klt_cur_img_;  // klt.gain: previous / current images
     cv::Mat normalize_brightness(const cv::Mat &in);

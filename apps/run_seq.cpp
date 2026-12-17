@@ -85,6 +85,9 @@ int main(int argc, char **argv)
     }
     if (seq_dir.empty() || out_dir.empty()) return usage(cfg);
     if (!cfg.check_unknown(&err)) return std::fprintf(stderr, "%s\n", err.c_str()), 2;
+    std::vector<std::string> cfg_warns;
+    if (!cfg.validate(&err, &cfg_warns)) return std::fprintf(stderr, "config: %s\n", err.c_str()), 2;
+    for (const auto &w : cfg_warns) std::fprintf(stderr, "config warning: %s\n", w.c_str());
     const std::string mode = cfg.str("run.mode");
     if (mode != "gt" && mode != "slam") {
         std::fprintf(stderr, "unknown run.mode=%s\n", mode.c_str());

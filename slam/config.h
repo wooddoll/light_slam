@@ -10,6 +10,7 @@
 
 #include <map>
 #include <string>
+#include <vector>
 
 namespace ls {
 
@@ -19,9 +20,19 @@ public:
     // (file, --set) for unknown keys are rejected by check_unknown().
     void declare(const std::string &key, const std::string &def, const std::string &help);
 
+    // Declarative dependency & shadow rules (checked by validate()):
+    //   requires(key, dep_key, dep_cond): when key is active (non-zero/non-false/non-none),
+    //     dep_key must satisfy dep_cond: "!0" (active), "!val", "val", or "v1|v2".
+    //   ignored_when(key, cond_key, cond_val, reason): warns if key != default while cond matches.
+    void requires(const std::string &key, const std::string &dep_key, const std::string &dep_cond = "!0");
+    void ignored_when(const std::string &key, const std::string &cond_key, const std::string &cond_val,
+                      const std::string &reason);
+
     bool load_file(const std::string &path, std::string *err);  // "key = value" lines, '#' comments, "include FILE"
     bool set(const std::string &kv, std::string *err);  // "key=value"
     bool check_unknown(std::string *err) const;
+    bool validate(std::string *err, std::vector<std::string> *warnings = nullptr) const;
+    bool is_default(const std::string &key) const;
 
     // num/integer/flag exit(2) with a message on malformed values (no silent 0 / false).
     std::string str(const std::string &key) const;
@@ -37,7 +48,15 @@ private:
         std::string value, def, help;
         bool declared = false;
     };
+    struct ReqRule {
+        std::string key, dep_key, dep_cond;
+    };
+    struct WarnRule {
+        std::string key, cond_key, cond_val, reason;
+    };
     std::map<std::string, Entry> e_;
+    std::vector<ReqRule> reqs_;
+    std::vector<WarnRule> warns_;
 };
 
 }  // namespace ls

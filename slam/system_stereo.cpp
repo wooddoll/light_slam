@@ -159,4 +159,181 @@ void System::initialize_stereo()
                 k0->median_depth());
 }
 
+namespace {
+// 3-point Kabsch (rigid SE3) mapping world Xw -> camera Xc
+bool kabsch_3pt(const Vec3 Xw[3], const Vec3 Xc[3], SE3 *T_cw)
+{
+    const Vec3 mw = (Xw[0] + Xw[1] + Xw[2]) / 3.0;
+    const Vec3 mc = (Xc[0] + Xc[1] + Xc[2]) / 3.0;
+    Mat3 H = Mat3::Zero();
+    for (int i = 0; i < 3; i++) H += (Xc[i] - mc) * (Xw[i] - mw).transpose();
+    Eigen::JacobiSVD<Mat3> svd(H, Eigen::ComputeFullU | Eigen::ComputeFullV);
+    Mat3 R = svd.matrixU() * svd.matrixV().transpose();
+    if (R.determinant() < 0.0) {
+        Mat3 U = svd.matrixU();
+        U.col(2) *= -1.0;
+        R = U * svd.matrixV().transpose();
+    }
+    const Vec3 t = mc - R * mw;
+    if (!R.allFinite() || !t.allFinite()) return false;
+    *T_cw = SE3(R, t);
+    return true;
+}
+}  // namespace
+
+bool System::stereo_klt_gate(const SE3 &Tp, SE3 *T_out)
+{
+    if (!stereo_on_ || p_.stereo_klt_gate <= 0 || right_img_.empty() || !cur_.f) return false;
+    const Features &cf = *cur_.f;
+    const int n = (int)cur_.mps.size();
+    std::vector<int> valid, suspect;
+    valid.reserve(n);
+    const double th2 = p_.stereo_klt_gate_px * p_.stereo_klt_gate_px;
+    for (int i = 0; i < n; i++) {
+        MapPoint *mp = cur_.mps[i];
+        if (!mp || mp->bad || mp->bearing_only) continue;
+        valid.push_back(i);
+        const Vec3 Xc = Tp * mp->X;
+        if (Xc.z() <= 1e-3 || (cam_.project(Xc) - cf.kpu[i]).squaredNorm() > th2) suspect.push_back(i);
+    }
+    if (suspect.empty() || valid.size() < 6) return false;
+
+    const bool majority_bad = (int)suspect.size() * 5 >= (int)valid.size() * 2 && (int)valid.size() >= 10;
+    std::vector<int> check_ids;
+    if (majority_bad) {
+        // Predicted pose Tp itself is likely off (e.g. frame drop): sample up to 120 points for 3D-3D RANSAC
+        const int step = std::max(1, (int)valid.size() / 120);
+        for (size_t k = 0; k < valid.size(); k += step) check_ids.push_back(valid[k]);
+    } else {
+        check_ids = suspect;
+    }
+
+    const int m = (int)check_ids.size();
+    n_st_gate_checked_ += m;
+    const bool count_ops = (p_.ba.kernel == "f32c" || p_.pose_kernel == "f32c");
+    const int ml = std::min(p_.stereo_levels - 1, kern::kKltMaxLevels - 1);
+    const kern::KltPyr *pl_pyr = &klt_cur_own_pyr_;
+    if (p_.klt_kernel != "own" || klt_cur_own_pyr_.empty()) {
+        kern::klt_build_pyr(klt_cur_img_.data, klt_cur_img_.cols, klt_cur_img_.rows, (int)klt_cur_img_.step, ml, &st_pyr_l_, count_ops);
+        pl_pyr = &st_pyr_l_;
+    }
+    kern::klt_build_pyr(right_img_.data, right_img_.cols, right_img_.rows, (int)right_img_.step, ml, &st_pyr_r_, count_ops);
+
+    kern::KltOptions ko;
+    ko.win = p_.stereo_win;
+    ko.max_level = ml;
+    ko.max_iters = 20;
+    ko.count_ops = count_ops;
+    if (p_.klt_photo == "mean_norm") ko.photo = kern::KltPhoto::MeanNorm;
+    else if (p_.klt_photo == "affine") ko.photo = kern::KltPhoto::Affine;
+
+    std::vector<kern::KltPt> pl(m), pr(m);
+    for (int k = 0; k < m; k++) {
+        const int i = check_ids[k];
+        pl[k] = {cf.kps[i].pt.x, cf.kps[i].pt.y};
+        pr[k] = pl[k];
+        if (!majority_bad) {
+            const Vec3 Xr = T_rl_ * (Tp * cur_.mps[i]->X);
+            if (Xr.z() > 1e-3) {
+                const Vec2 ur = cam1_.project_distorted(Xr);
+                if (ur.x() >= 0 && ur.y() >= 0 && ur.x() < cam1_.width && ur.y() < cam1_.height)
+                    pr[k] = {(float)ur.x(), (float)ur.y()};
+            }
+        }
+    }
+    std::vector<uint8_t> st(m, 0);
+    kern::klt_track_fb(*pl_pyr, st_pyr_r_, pl.data(), pr.data(), st.data(), m, !majority_bad, ko, (float)p_.stereo_fb_px);
+
+    std::vector<int> matched_k;
+    std::vector<cv::KeyPoint> kr;
+    for (int k = 0; k < m; k++) {
+        if (!st[k]) continue;
+        if (pr[k].x < 0 || pr[k].y < 0 || pr[k].x >= cam1_.width || pr[k].y >= cam1_.height) continue;
+        matched_k.push_back(k);
+        kr.emplace_back(cv::Point2f(pr[k].x, pr[k].y), 1.0f, -1.0f, 0.0f, 0);
+    }
+    const std::vector<Vec2> ru = cam1_.undistort(kr);
+    const double zmax = p_.stereo_max_depth_b * stereo_b_;
+    const SE3 I;
+    std::vector<Vec3> Xc_st(m, Vec3::Zero());
+    std::vector<uint8_t> has_st(m, 0);
+    for (size_t j = 0; j < matched_k.size(); j++) {
+        const int k = matched_k[j];
+        const int i = check_ids[k];
+        const Vec2 x1 = cam_.normalize(cf.kpu[i]), x2 = cam1_.normalize(ru[j]);
+        Vec3 X;
+        if (!triangulate(x1, I, x2, T_rl_, &X)) continue;
+        if (!(X.z() >= p_.stereo_min_depth && X.z() <= zmax)) continue;
+        const Vec3 Xr = T_rl_ * X;
+        if (Xr.z() <= 0) continue;
+        if ((cam_.project(X) - cf.kpu[i]).squaredNorm() > 5.991) continue;
+        if ((cam1_.project(Xr) - ru[j]).squaredNorm() > 5.991) continue;
+        Xc_st[k] = X;
+        has_st[k] = 1;
+    }
+
+    if (!majority_bad) {
+        // Case A: minority suspects -> filter out points whose stereo inverse depth disagrees with Tp
+        for (int k = 0; k < m; k++) {
+            const int i = check_ids[k];
+            const Vec3 Xp = Tp * cur_.mps[i]->X;
+            bool drop = false;
+            if (has_st[k] && Xp.z() > 1e-3) {
+                const double rel_id = std::abs(1.0 / Xc_st[k].z() - 1.0 / Xp.z()) * Xp.z();
+                if (rel_id > p_.stereo_klt_gate_id) drop = true;
+            } else if (!has_st[k] && Xp.z() > p_.stereo_min_depth && Xp.z() < 0.5 * zmax) {
+                // Near/mid suspect point that also failed stereo epipolar check -> likely occlusion/mismatch
+                drop = true;
+            }
+            if (drop) {
+                cur_.mps[i] = nullptr;
+                n_st_gate_dropped_++;
+            }
+        }
+        return false;
+    }
+
+    // Case B: majority disagree with Tp -> 3D-3D Kabsch RANSAC to recover T_cw
+    std::vector<int> r_idx;
+    for (int k = 0; k < m; k++)
+        if (has_st[k]) r_idx.push_back(k);
+    if ((int)r_idx.size() < 6) return false;
+
+    auto count_inl = [&](const SE3 &T) {
+        int cnt = 0;
+        for (int i : valid) {
+            const Vec3 Xc = T * cur_.mps[i]->X;
+            if (Xc.z() > 1e-3 && (cam_.project(Xc) - cf.kpu[i]).squaredNorm() <= 16.0) cnt++;
+        }
+        return cnt;
+    };
+
+    const int tp_inl = count_inl(Tp);
+    int best_inl = tp_inl;
+    SE3 best_T = Tp;
+    uint64_t rng = (uint64_t)cur_.id * 6364136223846793005ULL + 1442695040888963407ULL;
+    auto next_u = [&]() -> int {
+        rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
+        return (int)((rng >> 33) % r_idx.size());
+    };
+    const int n_iters = 40;
+    for (int it = 0; it < n_iters; it++) {
+        const int a = next_u(), b = next_u(), c = next_u();
+        if (a == b || b == c || a == c) continue;
+        const int ka = r_idx[a], kb = r_idx[b], kc = r_idx[c];
+        Vec3 Xw3[3] = {cur_.mps[check_ids[ka]]->X, cur_.mps[check_ids[kb]]->X, cur_.mps[check_ids[kc]]->X};
+        Vec3 Xc3[3] = {Xc_st[ka], Xc_st[kb], Xc_st[kc]};
+        SE3 Tc;
+        if (!kabsch_3pt(Xw3, Xc3, &Tc)) continue;
+        const int inl = count_inl(Tc);
+        if (inl > best_inl) best_inl = inl, best_T = Tc;
+    }
+    if (best_inl > tp_inl + 5 && best_inl >= 10) {
+        *T_out = best_T;
+        n_st_gate_ransac_++;
+        return true;
+    }
+    return false;
+}
+
 }  // namespace ls
