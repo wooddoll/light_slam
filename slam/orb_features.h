@@ -65,6 +65,7 @@ struct Features {
     bool has_depth(int i) const { return !depth.empty() && depth[i] > 0.0f; }
     const uint8_t *d(int i) const { return desc.ptr<uint8_t>(i); }
     std::vector<int> in_area(double x, double y, double r, int min_level = -1, int max_level = -1) const;
+    void in_area(double x, double y, double r, std::vector<int> *out, int min_level = -1, int max_level = -1) const;
 };
 
 std::shared_ptr<Features> extract_orb(const cv::Mat &img, const PinholeCamera &cam, const OrbParams &p);

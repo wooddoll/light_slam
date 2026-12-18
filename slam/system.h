@@ -69,6 +69,9 @@ struct SystemParams {
     double klt_blur_dps = 0;      // keyframe due but the gyro rate is above this: defer it (0: off)
     double klt_seed_radius = 1.0; // keyframe frame re-find radius factor
     int fuse_max_targets = 0;     // 0: no cap on fuse target keyframes
+    int fuse_second_nbrs = 5;     // 2nd-order covisibility fan-out per 1st-order neighbor (5 = default)
+    bool fuse_asym = false;       // true: project kf->mps only to 1st-order neighbors (opt-in; regressed V1_03)
+    double fuse_min_cos = -1.0;   // min optical-axis dot product for 2nd-order neighbors (-1 = off)
     int init_multi = 0, init_multi_min = 2;
     bool init_multi_keep = true;  // init.multi: keep intermediate keyframes
     bool init_multi_parallax = false;  // init.multi: pick intermediate frames by parallax increment (1 = on)
@@ -134,6 +137,7 @@ struct SystemParams {
     double vi_max_g_ratio_err = 0.1;
     double vi_check_s = 0;        // log the alignment of the last vi_check_window s every vi_check_s (0 = off)
     double vi_check_window = 10;
+    int vi_check_max_kfs = 30;    // evenly subsample vi.check_s window to at most this many keyframes (0 = no cap)
     bool vi_check_ba = true;      // the check estimates the accelerometer bias
     // health gate on the checks (M3 step 3c): a map whose IMU scale jumps between consecutive
     // checks (|log ratio| > vi_gate_jump, check gravity < vi_gate_grav) or turns non-positive is reset

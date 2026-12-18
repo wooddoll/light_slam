@@ -403,16 +403,30 @@ void System::fuse_neighbors(KeyFrame *kf)
         k->fuse_for = kf->id;
         targets.push_back(k);
     }
-    const size_t n1 = targets.size();
     const size_t cap = p_.fuse_max_targets > 0 ? (size_t)p_.fuse_max_targets : SIZE_MAX;
     if (targets.size() > cap) targets.resize(cap);
-    for (size_t i = 0; i < std::min(n1, targets.size()); i++)
-        for (KeyFrame *k2 : targets[i]->best_covis(5))
-            if (targets.size() < cap && !k2->bad && k2 != kf && k2->fuse_for != kf->id) {
-                k2->fuse_for = kf->id;
-                targets.push_back(k2);
-            }
-    for (KeyFrame *t : targets) matcher_.fuse(map_, t, kf->mps, 3.0);
+    const size_t n1_used = targets.size();
+    const Vec3 z_kf = kf->T_cw.R.row(2).transpose();
+    if (p_.fuse_second_nbrs > 0) {
+        for (size_t i = 0; i < n1_used; i++)
+            for (KeyFrame *k2 : targets[i]->best_covis(p_.fuse_second_nbrs))
+                if (targets.size() < cap && !k2->bad && k2 != kf && k2->fuse_for != kf->id) {
+                    if (p_.fuse_min_cos > -1.0) {
+                        const Vec3 z_k2 = k2->T_cw.R.row(2).transpose();
+                        if (z_kf.dot(z_k2) < p_.fuse_min_cos) continue;
+                    }
+                    k2->fuse_for = kf->id;
+                    targets.push_back(k2);
+                }
+    }
+    std::vector<MapPoint *> kf_pts;
+    kf_pts.reserve(kf->mps.size());
+    for (MapPoint *p : kf->mps)
+        if (p && !p->bad) kf_pts.push_back(p);
+    const size_t dir1_n = p_.fuse_asym ? n1_used : targets.size();
+    for (size_t i = 0; i < dir1_n; i++) matcher_.fuse(map_, targets[i], kf_pts, 3.0);
+    for (MapPoint *p : kf->mps)
+        if (p && !p->bad) p->fuse_for = kf->id;
     std::vector<MapPoint *> cand;
     for (KeyFrame *t : targets)
         for (MapPoint *p : t->mps)
@@ -424,8 +438,11 @@ void System::fuse_neighbors(KeyFrame *kf)
     matcher_.fuse(map_, kf, cand, 3.0);
     for (MapPoint *p : kf->mps)
         if (p && !p->bad) map_.update_normal_depth(p, pyr_);
-    map_.update_covis(kf);
-    for (KeyFrame *t : targets) map_.update_covis(t);
+    std::vector<KeyFrame *> covis_kfs;
+    covis_kfs.reserve(targets.size() + 1);
+    covis_kfs.push_back(kf);
+    for (KeyFrame *t : targets) covis_kfs.push_back(t);
+    map_.update_covis_batch(covis_kfs);
 }
 
 void System::cull_keyframes(KeyFrame *kf)

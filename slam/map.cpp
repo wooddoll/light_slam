@@ -5,6 +5,7 @@
 #include <cstring>
 #include <fstream>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace ls {
 
@@ -234,46 +235,76 @@ void Map::update_normal_depth(MapPoint *p, const Pyramid &pyr) const
     p->min_dist = p->max_dist / pyr.s.back();
 }
 
-void Map::update_covis(KeyFrame *k) const
+namespace {
+
+void sort_covis_ordered(KeyFrame *x)
 {
-    IdMap<KeyFrame, int> cnt;
+    std::vector<std::pair<int, KeyFrame *>> tmp;
+    tmp.reserve(x->covis.size());
+    for (const auto &c : x->covis) tmp.push_back({c.second, c.first});
+    std::sort(tmp.begin(), tmp.end(), [](const auto &a, const auto &b) {
+        return a.first != b.first ? a.first > b.first : a.second->id < b.second->id;
+    });
+    x->ordered.resize(tmp.size());
+    for (size_t i = 0; i < tmp.size(); i++) x->ordered[i] = tmp[i].second;
+}
+
+void update_covis_one(KeyFrame *k, std::unordered_set<KeyFrame *> *dirty_sort)
+{
+    if (!k || k->bad) return;
+    std::unordered_map<KeyFrame *, int> cnt;
+    cnt.reserve(k->covis.size() * 2 + 16);
     for (auto *p : k->mps) {
         if (!p || p->bad) continue;
-        for (auto &o : p->obs)
+        for (const auto &o : p->obs)
             if (o.first != k && !o.first->bad) cnt[o.first]++;
     }
-    // drop old links
-    std::vector<KeyFrame *> old;
-    for (auto &c : k->covis) {
-        c.first->covis.erase(k);
-        old.push_back(c.first);
-    }
-    k->covis.clear();
     KeyFrame *best = nullptr;
     int wbest = 0;
-    for (auto &c : cnt) {
+    IdMap<KeyFrame, int> new_covis;
+    for (const auto &c : cnt) {
         if (c.second > wbest || (c.second == wbest && best && c.first->id < best->id)) wbest = c.second, best = c.first;
-        if (c.second >= 15) k->covis[c.first] = c.second;
+        if (c.second >= 15) new_covis[c.first] = c.second;
     }
-    if (k->covis.empty() && best) k->covis[best] = wbest;
-    auto sort_ordered = [](KeyFrame *x) {
-        x->ordered.clear();
-        for (auto &c : x->covis) x->ordered.push_back(c.first);
-        std::sort(x->ordered.begin(), x->ordered.end(), [x](KeyFrame *a, KeyFrame *b) {
-            const int wa = x->covis.at(a), wb = x->covis.at(b);
-            return wa != wb ? wa > wb : a->id < b->id;
-        });
-    };
-    for (auto &c : k->covis) {
-        c.first->covis[k] = c.second;
-        sort_ordered(c.first);
+    if (new_covis.empty() && best) new_covis[best] = wbest;
+
+    bool self_changed = (k->ordered.size() != new_covis.size()) || (k->covis.size() != new_covis.size());
+    for (const auto &c : k->covis) {
+        if (!new_covis.count(c.first)) {
+            c.first->covis.erase(k);
+            dirty_sort->insert(c.first);
+            self_changed = true;
+        }
     }
-    // neighbours that lost the link
-    for (auto *x : old)
-        if (!k->covis.count(x)) sort_ordered(x);
-    for (auto &c : cnt)
-        if (!k->covis.count(c.first)) sort_ordered(c.first);
-    sort_ordered(k);
+    for (const auto &c : new_covis) {
+        auto it_old = k->covis.find(c.first);
+        if (it_old == k->covis.end() || it_old->second != c.second) self_changed = true;
+        auto it_nb = c.first->covis.find(k);
+        if (it_nb == c.first->covis.end() || it_nb->second != c.second) {
+            c.first->covis[k] = c.second;
+            dirty_sort->insert(c.first);
+        }
+    }
+    if (self_changed) {
+        k->covis.swap(new_covis);
+        dirty_sort->insert(k);
+    }
+}
+
+}  // namespace
+
+void Map::update_covis(KeyFrame *k) const
+{
+    std::unordered_set<KeyFrame *> dirty_sort;
+    update_covis_one(k, &dirty_sort);
+    for (KeyFrame *x : dirty_sort) sort_covis_ordered(x);
+}
+
+void Map::update_covis_batch(const std::vector<KeyFrame *> &kfs) const
+{
+    std::unordered_set<KeyFrame *> dirty_sort;
+    for (KeyFrame *k : kfs) update_covis_one(k, &dirty_sort);
+    for (KeyFrame *x : dirty_sort) sort_covis_ordered(x);
 }
 
 std::vector<KeyFrame *> Map::keyframes() const

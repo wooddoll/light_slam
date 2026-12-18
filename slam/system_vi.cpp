@@ -51,6 +51,15 @@ void System::vi_step()
         const int m = p_.vi_scale_prov_kfs;
         for (int i = 0; i < m; i++) sub.push_back(kfs[(size_t)((double)i * (kfs.size() - 1) / (m - 1) + 0.5)]);
         kfs.swap(sub);
+    } else if (check && !vi_prov_ && p_.vi_check_max_kfs > 0 && (int)kfs.size() > p_.vi_check_max_kfs) {
+        // cap dense JacobiSVD cost in high-KF-rate flights while preserving the full window span
+        std::vector<KeyFrame *> sub;
+        const int m = std::max(std::max(3, p_.vi_min_kfs), p_.vi_check_max_kfs);
+        if ((int)kfs.size() > m) {
+            sub.reserve((size_t)m);
+            for (int i = 0; i < m; i++) sub.push_back(kfs[(size_t)((double)i * (kfs.size() - 1) / (m - 1) + 0.5)]);
+            kfs.swap(sub);
+        }
     }
     if ((int)kfs.size() < p_.vi_min_kfs) return;
     const double eff_span = kfs.back()->t - kfs.front()->t;

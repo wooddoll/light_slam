@@ -119,6 +119,7 @@ void SystemParams::declare(Config *c)
     c->declare("vi.max_g_ratio_err", "0.1", "vi.init: accept when the unconstrained |G| / 9.81 is within 1 +- this");
     c->declare("vi.check_s", "0", "after the alignment: log the alignment of the recent keyframes every this many s (0 = off; diagnosis, nothing applied)");
     c->declare("vi.check_window", "10", "vi.check_s: seconds of keyframes");
+    c->declare("vi.check_max_kfs", "30", "vi.check_s: evenly subsample non-provisional check window to at most this many keyframes (0 = no cap)");
     c->declare("vi.ba", "0", "IMU factors (velocity, shared-rate biases) in the local BA after vi.init (1 = on)");
     c->declare("vi.ba_max_dt", "1.0", "vi.ba: longest keyframe gap with an IMU factor (s)");
     c->declare("vi.gap_propagate", "0", "vi.ba: a keyframe after a gap > vi.ba_max_dt still takes the propagated velocity / bias (no IMU factor); 0 = the IMU chain stops there (M7 8.27: 1 hurts mono perturb)");
@@ -195,6 +196,9 @@ void SystemParams::declare(Config *c)
     c->declare("kf.dc_min", "80", "kf.decouple: keyframe when local map inliers fall below this");
     c->declare("tri.neighbors", "20", "covisible keyframes searched for new points");
     c->declare("fuse.max_targets", "0", "cap on the keyframes fused with a new keyframe (first-order neighbors first, then second-order); 0 = no cap");
+    c->declare("fuse.second_nbrs", "5", "2nd-order covisibility neighbors per 1st-order neighbor in fuse_neighbors (5 = default)");
+    c->declare("fuse.asym", "0", "project new KF points only into 1st-order neighbors; 2nd-order neighbors still fuse into the new KF (0 = symmetric)");
+    c->declare("fuse.min_cos", "-1.0", "min optical-axis cosine between new KF and 2nd-order fuse neighbors (-1 = off)");
     c->declare("tri.min_baseline", "0.03", "new points: keyframe pair baseline / neighbour median depth, minimum");
     c->declare("tri.starve_points", "150", "below this many tracked points a keyframe triangulates with tri.min_baseline_starved");
     c->declare("tri.min_baseline_starved", "0.01", "pair baseline / depth minimum while the map is starved");
@@ -599,6 +603,7 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_max_g_ratio_err = c.num("vi.max_g_ratio_err");
     p.vi_check_s = c.num("vi.check_s");
     p.vi_check_window = c.num("vi.check_window");
+    p.vi_check_max_kfs = c.integer("vi.check_max_kfs");
     p.vi_check_ba = c.integer("vi.check_ba") != 0;
     p.vi_ba = c.integer("vi.ba") != 0;
     p.vi_ba_max_dt = c.num("vi.ba_max_dt");
@@ -657,6 +662,9 @@ SystemParams SystemParams::from(const Config &c)
     p.img_eq_ema = c.num("img.eq_ema");
     if (p.img_eq < 0 || p.img_eq > 2) throw std::runtime_error("img.eq: 0 | 1 | 2");
     p.fuse_max_targets = c.integer("fuse.max_targets");
+    p.fuse_second_nbrs = c.integer("fuse.second_nbrs");
+    p.fuse_asym = c.integer("fuse.asym") != 0;
+    p.fuse_min_cos = c.num("fuse.min_cos");
     p.klt_fallback_min = c.integer("klt.fallback_min");
     p.klt_blur_dps = c.num("klt.blur_dps");
     p.klt_seed_local = c.integer("klt.seed_local") != 0;

@@ -232,31 +232,46 @@ int Matcher::fuse(Map &map, KeyFrame *kf, const std::vector<MapPoint *> &pts, do
 {
     int n = 0;
     const Vec3 Ow = kf->T_cw.center();
+    const Mat3 &R = kf->T_cw.R;
+    const Vec3 &t = kf->T_cw.t;
+    const bool single_lvl = kf->f->single_level;
+    std::vector<int> cand;
+    cand.reserve(64);
     for (MapPoint *p : pts) {
         if (!p || p->bad || p->obs.count(kf)) continue;
-        const Vec3 Xc = p->bearing_only ? Vec3(kf->T_cw.R * p->X) : (kf->T_cw * p->X);
-        if (Xc.z() <= 0) continue;
-        const Vec2 u = cam_.project(Xc);
-        if (!cam_.in_bounds(u)) continue;
         int lvl = 0;
         Vec3 view;
+        Vec3 Xc;
         if (p->bearing_only) {
+            Xc = R * p->X;
+            if (Xc.z() <= 0) continue;
             lvl = p->descs.empty() ? 0 : p->descs[0].octave;
             view = p->X;
         } else {
+            const double z = R(2, 0) * p->X.x() + R(2, 1) * p->X.y() + R(2, 2) * p->X.z() + t.z();
+            if (z <= 0) continue;
             const Vec3 v = p->X - Ow;
-            const double dist = v.norm();
-            if (dist < 0.8 * p->min_dist || dist > 1.2 * p->max_dist) continue;
+            const double dist2 = v.squaredNorm();
+            const double dmin = 0.8 * p->min_dist, dmax = 1.2 * p->max_dist;
+            if (dist2 < dmin * dmin || dist2 > dmax * dmax) continue;
+            const double dist = std::sqrt(dist2);
             if (p->normal.dot(v) < 0.5 * dist) continue;
+            Xc = Vec3(R(0, 0) * p->X.x() + R(0, 1) * p->X.y() + R(0, 2) * p->X.z() + t.x(),
+                      R(1, 0) * p->X.x() + R(1, 1) * p->X.y() + R(1, 2) * p->X.z() + t.y(),
+                      z);
             lvl = p->predict_level(dist, pyr_);
             view = v / dist;
         }
-        const double r = th * pyr_.s[kf->f->single_level ? 0 : lvl];
-        const auto cand = kf->f->in_area(u.x(), u.y(), r);
+        const Vec2 u = cam_.project(Xc);
+        if (!cam_.in_bounds(u)) continue;
+        const double r = th * pyr_.s[single_lvl ? 0 : lvl];
+        const int min_lvl = single_lvl ? -1 : lvl - p_.level_win;
+        const int max_lvl = single_lvl ? -1 : lvl + p_.level_win - 1;
+        kf->f->in_area(u.x(), u.y(), r, &cand, min_lvl, max_lvl);
+        if (cand.empty()) continue;
         int best = 256, bi = -1;
         for (int j : cand) {
             const int o = kf->f->kps[j].octave;
-            if (!kf->f->single_level && (o < lvl - p_.level_win || o > lvl + p_.level_win - 1)) continue;
             const Vec2 e = kf->f->kpu[j] - u;
             if (e.squaredNorm() * pyr_.inv_s2[o] > 5.99) continue;
             const int d = p->distance(kf->f->d(j), view);

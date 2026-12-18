@@ -29,12 +29,12 @@ int hamming(const uint8_t *a, const uint8_t *b)
            __builtin_popcountll(x[3] ^ y[3]);
 }
 
-std::vector<int> Features::in_area(double x, double y, double r, int min_level, int max_level) const
+void Features::in_area(double x, double y, double r, std::vector<int> *out, int min_level, int max_level) const
 {
-    std::vector<int> out;
+    out->clear();
     const int c0 = std::max(0, (int)std::floor((x - gx0 - r) * ginv_w)), c1 = std::min(GW - 1, (int)std::floor((x - gx0 + r) * ginv_w));
     const int r0 = std::max(0, (int)std::floor((y - gy0 - r) * ginv_h)), r1 = std::min(GH - 1, (int)std::floor((y - gy0 + r) * ginv_h));
-    if (c0 > GW - 1 || c1 < 0 || r0 > GH - 1 || r1 < 0) return out;
+    if (c0 > GW - 1 || c1 < 0 || r0 > GH - 1 || r1 < 0) return;
     const double r2 = r * r;
     for (int gy = r0; gy <= r1; gy++)
         for (int gx = c0; gx <= c1; gx++)
@@ -42,8 +42,14 @@ std::vector<int> Features::in_area(double x, double y, double r, int min_level, 
                 const int o = kps[i].octave;
                 if (!single_level && ((min_level >= 0 && o < min_level) || (max_level >= 0 && o > max_level))) continue;
                 const double dx = kpu[i].x() - x, dy = kpu[i].y() - y;
-                if (dx * dx + dy * dy <= r2) out.push_back(i);
+                if (dx * dx + dy * dy <= r2) out->push_back(i);
             }
+}
+
+std::vector<int> Features::in_area(double x, double y, double r, int min_level, int max_level) const
+{
+    std::vector<int> out;
+    in_area(x, y, r, &out, min_level, max_level);
     return out;
 }
 

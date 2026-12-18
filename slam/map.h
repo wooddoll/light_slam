@@ -118,6 +118,7 @@ public:
     void add_descriptor(MapPoint *p, KeyFrame *k, int idx, const Pyramid &pyr) const;
     void update_normal_depth(MapPoint *p, const Pyramid &pyr) const;
     void update_covis(KeyFrame *k) const;
+    void update_covis_batch(const std::vector<KeyFrame *> &kfs) const;
 
     std::vector<KeyFrame *> keyframes() const;  // good ones, id order
     std::vector<MapPoint *> points() const;
