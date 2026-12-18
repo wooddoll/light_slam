@@ -481,6 +481,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     }
     bool tracked = false;
     bool coast_rec = false;
+    bool seeded_ok = false;  // kf.decouple: the KLT-due frame re-found its map points directly
     if (state_ == State::Ok && klt == 2) {
         tracked = true;  // pose and n_inliers_ from klt_track
         out_->value("track_path", 5);
@@ -490,6 +491,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         if (!tracked) tracked = track_reference() && track_local_map();
     } else if (state_ == State::Ok && klt == 1) {
         tracked = track_seeded(seeds);
+        seeded_ok = tracked;
         out_->value("track_path", tracked ? 4 : 2);
         // fast motion right after a KLT stretch (typically the first keyframe frame after init):
         // fresh corners no longer sit where KLT tracked, so the KLT positions become the keypoints
@@ -637,7 +639,12 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         }
         // KLT bridge: every tracked ORB frame is a keyframe frame (KLT asked for it or was lost)
         bool did_async_kf = false;
-        if (p_.klt ? klt != 2 : need_keyframe()) {
+        bool want_kf = p_.klt ? klt != 2 : need_keyframe();
+        if (want_kf && p_.kf_decouple && klt == 1 && seeded_ok && !lost_reloc_hit_ && vi_done_fg() && !need_keyframe_dc()) {
+            want_kf = false;
+            n_dc_skip_++;
+        }
+        if (want_kf) {
             auto t2 = std::chrono::steady_clock::now();
             KeyFrame *prev_kf = last_kf_;
             KeyFrame *kf = create_keyframe();
@@ -1016,6 +1023,7 @@ void System::finish()
                     n_gba_launched_, n_gba_committed_, n_gba_rejected_, n_gba_discarded_,
                     gba_total_ms_, p_.loop_gba_sim_ms);
     if (p_.track_vi_coast_s > 0) out_->event("vi coast recovered %d lost frames\n", n_coast_rec_);
+    if (p_.kf_decouple) out_->event("kf decouple: %d re-find frames without keyframe\n", n_dc_skip_);
     if (p_.sys_async)
         out_->event("async: %d launched, %d handed over, %d waits (%.1f ms), %d deferred frames (sim %.1f ms)\n", n_bg_launch_,
                     n_bg_handover_, n_bg_wait_, bg_wait_ms_, n_bg_defer_, p_.sys_async_sim_ms);

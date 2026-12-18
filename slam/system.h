@@ -108,6 +108,11 @@ struct SystemParams {
     int kf_young_kfs = 0;
     double kf_min_baseline = 0;  // keyframe gate: baseline to the last keyframe / its median depth
     double kf_ref_ratio = 0.9;
+    // kf.decouple: a KLT-due frame re-finds map points by descriptor (pose + KLT re-seed) but becomes a
+    // keyframe only when inliers < kf_dc_ratio x reference keyframe points, < kf_dc_min, or kf.max_frames
+    bool kf_decouple = false;
+    double kf_dc_ratio = 0.75;
+    int kf_dc_min = 80;
     int tri_neighbors = 20;
     double tri_min_parallax_deg = 1.0;
     double tri_min_baseline = 0.03, tri_min_baseline_starved = 0.01;
@@ -371,6 +376,7 @@ private:
     void update_local_map();
     void search_local_points();
     bool need_keyframe() const;
+    bool need_keyframe_dc() const;
     KeyFrame *create_keyframe();
     void local_mapping(KeyFrame *kf);
     void cull_points(KeyFrame *kf);
@@ -431,6 +437,7 @@ private:
     int opt_pose();
     int n_prior_used_ = 0;
     int n_coast_rec_ = 0;
+    int n_dc_skip_ = 0;  // kf.decouple: re-find frames that made no keyframe
     void vi_frame_update(bool from_kf, const KeyFrame *kf);
     const PosePrior *vi_prior() const { return pred_ok_ && p_.track_vi_prior_r > 0 ? &pred_prior_ : nullptr; }
     bool fr_ok_ = false, pred_ok_ = false;

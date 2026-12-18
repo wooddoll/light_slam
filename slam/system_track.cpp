@@ -635,6 +635,14 @@ bool System::need_keyframe() const
     return (c1 && n_inliers_ > 15) || c2;
 }
 
+bool System::need_keyframe_dc() const
+{
+    if (cur_.id - last_kf_frame_ >= p_.kf_max_frames || n_inliers_ < p_.kf_dc_min) return true;
+    const int min_obs = map_.n_keyframes() <= 2 ? 2 : 3;
+    const int ref_n = ref_kf_ ? ref_kf_->n_tracked(min_obs) : 0;
+    return n_inliers_ < p_.kf_dc_ratio * ref_n;
+}
+
 KeyFrame *System::create_keyframe()
 {
     KeyFrame *kf = map_.new_keyframe();

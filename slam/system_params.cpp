@@ -190,6 +190,9 @@ void SystemParams::declare(Config *c)
     c->declare("kf.weak_ratio", "0", "bypass kf.min_frames when inliers < ratio x reference keyframe points (0 = off)");
     c->declare("kf.max_frames", "20", "frames between keyframes, maximum");
     c->declare("kf.ref_ratio", "0.9", "new keyframe when inliers < ratio x reference keyframe points");
+    c->declare("kf.decouple", "0", "KLT-due frames re-find map points by descriptor (pose + KLT re-seed) without forcing a keyframe; keyframe by kf.dc_ratio / kf.dc_min / kf.max_frames (1 = on, after VI init)");
+    c->declare("kf.dc_ratio", "0.75", "kf.decouple: keyframe when local map inliers < ratio x reference keyframe points");
+    c->declare("kf.dc_min", "80", "kf.decouple: keyframe when local map inliers fall below this");
     c->declare("tri.neighbors", "20", "covisible keyframes searched for new points");
     c->declare("fuse.max_targets", "0", "cap on the keyframes fused with a new keyframe (first-order neighbors first, then second-order); 0 = no cap");
     c->declare("tri.min_baseline", "0.03", "new points: keyframe pair baseline / neighbour median depth, minimum");
@@ -413,6 +416,9 @@ SystemParams SystemParams::from(const Config &c)
     p.kf_min_baseline = c.num("kf.min_baseline");
     p.kf_max_frames = c.integer("kf.max_frames");
     p.kf_ref_ratio = c.num("kf.ref_ratio");
+    p.kf_decouple = c.integer("kf.decouple") != 0;
+    p.kf_dc_ratio = c.num("kf.dc_ratio");
+    p.kf_dc_min = c.integer("kf.dc_min");
     p.tri_neighbors = c.integer("tri.neighbors");
     p.tri_min_parallax_deg = c.num("tri.min_parallax_deg");
     p.tri_min_baseline = c.num("tri.min_baseline");

@@ -241,10 +241,10 @@ docker/run.sh "cd /light_slam && build/apps/run_seq --seq /data/euroc/V1_01_easy
 
 ## 8. 세션 인계 (2026-12, M7 §8.25 이후)
 
-2절 표는 2026-12-14 기준이다. 그 뒤 진행 상황은 아래와 `reports/M7.md` §8.25–8.27에 있다.
+2절 표는 2026-12-14 기준이다. 그 뒤 진행 상황은 아래와 `reports/M7.md` §8.25–8.28에 있다.
 
-- **최신 스냅샷:** `build_snap/run_seq_g101` (현재 코드). 판정 스크립트·CSV는 `build_base_src/judge_g99.sh`~`judge_h2.sh`, `g99_cmp.py`, `st_cmp.py`(커밋 안 됨, 정리된 CSV는 `results/M7/`).
-- **기준선 run 이름 (`results/runs`):** EuRoC mono `rl2_g92`(클린) / `rl2_g92.p`(섭동), 로봇·OpenLORIS `cal0_g82`(`m7_robot_wheel.cfg`), stereo `st_g101`(클린) / `st_g99.p`(섭동, `g101`과 동작 동일).
+- **최신 스냅샷:** `build_snap/run_seq_g102` = `143b902` + `kf.decouple`(기본값 동작은 `g101`과 바이트 동일). §8.28 판정은 이 바이너리다. 그 뒤 외부 커밋(`loop.gba`, `klt.revive`, `hw.*`, `stereo.klt_gate`, `lidar2d.*`, 아래 2026-12-17 추가 구현)과 rebase로 합쳐졌으므로, 다음 판정 전에 현재 코드로 새 스냅샷(`g103`)을 만들고 기본값 기준선을 다시 돌린다. 판정 스크립트·CSV는 `build_base_src/judge_g99.sh`~`judge_dc.sh`, `g99_cmp.py`, `st_cmp.py`, `h2~h4_cmp.py`, `dc_cmp.py`(커밋 안 됨, 정리된 CSV는 `results/M7/`).
+- **기준선 run 이름 (`results/runs`):** EuRoC mono `rl2_g92`(클린, `g101` 기본 = `gp_g101`) / `rl2_g92.p`(섭동), 로봇·OpenLORIS `cal0_g82` = `ol_b_g101`(`m7_robot_wheel.cfg`), stereo `st_g101` / `st_b_g102`(클린) / `st_g99.p`(섭동), UZH `uzh_mo_c` / `uzh_st2_c`(`m7_uzh.cfg`).
 - **Sparse stereo (M7 §8.26–8.27):** `stereo.enable=1` opt-in. 좌우 매칭은 자체 KLT + `klt.photo`(`V2_03` 좌우 밝기 차 대응). mono 대비 EuRoC `ate6` gm ×0.36·리셋 9→2, OpenLORIS ×0.43·리셋 7→0, 섭동 리셋 172→57(남은 리셋은 전부 `V2_03`).
 - **IMU 체인 끊김 버그 (M7 §8.27, 미해결):** KF 간격 > `vi.ba_max_dt`(1 s)면 `vi_propagate`가 체인을 끊고 리셋 전까지 VI BA가 꺼진다. 고치는 `vi.gap_propagate=1`은 mono 섭동 MH `ate6` ×1.32로 악화(MH 편향 판정이라 보류, 아래 `judge_h2`), `track.vi_pred_stale`은 중립. 둘 다 기본 `0`이라 현재 동작은 버그가 있는 그대로다.
 - **`judge_h2` 결과 (M7 §8.27 끝):** 간격 너머 적분 방식은 원인이 아니다(가설 1 기각). `vi.ba=0`은 클린 MH만 좋고 V는 리셋 9→18로 나빠진다. 체인 끊김은 섭동 MH에서만 생기므로 `gap_propagate` 기각은 MH 편향 판정이었다. `vi.gap_propagate`는 "보류"로 바꿨다.
@@ -258,4 +258,14 @@ docker/run.sh "cd /light_slam && build/apps/run_seq --seq /data/euroc/V1_01_easy
   - **`Config` 선언적 의존성·`hw.*` HW 구성 키 (`8753d55`):** `hw.camera`/`hw.imu`/`hw.wheel`/`hw.depth`/`hw.lidar` + `requires()`/`ignored_when()`/`validate()`로 센서 불일치 즉시 차단 및 그림자 옵션 경고.
   - **스테레오 KLT 깊이 게이트 (`stereo.klt_gate=1`):** 예측 대비 의심 점(`> 4 px`)만 cam1 깊이 검증(소수 불일치 제거, 다수 불일치 시 3D–3D Kabsch RANSAC). `V2_03` 리셋 `2→1`·cov `0.95→0.99`(RANSAC 121회), 정적 EuRoC는 기존 2-pass Huber가 충분해 기본 `0` opt-in 유지.
   - **2D LiDAR 10 Hz 이종결합 1~3차 (`hw.lidar=2d`, `lidar2d.enable=1`):** `slam/lidar2d.{h,cpp}`, `tools/extract_openloris_lidar.py`, `ba_kernel` 이방성 Hessian $\Lambda_{xy}$ `RelPoseCost`, 지연 스케일 재정렬(`lidar2d realign`), 4-DoF PG 2D 서브맵 루프 클로저(`lidar2d.loop=1`). OpenLORIS 14종 전체(`m7_robot.cfg` 대비): **붕괴 `1→0`**(`cafe1-2` `sdrift90` `34.4→17.1%`), `home1-3` `kf_ate6` `0.338→0.114 m`(−66%)·`scale` `1.397→1.063`, `home1-1`(15)·`home1-2`(11) 반대 방향 루프 검출, `kf_ate6` gm `0.983`, `frame_ms` p50 `7.8→9.6 ms`. 기본 `0` opt-in 유지.
-- **UZH-FPV (참고용, `docs/datasets.md` 4b):** `tools/uzhfpv_to_asl.py`로 실내 정면 5개를 `vio_data/uzhfpv/uzh_indoor_forward_*`에 변환했다(로더 종류 `uzhfpv`, `--seqs uzh`). 시범 run `uzh_pilot_mono`/`uzh_pilot_st`(`indoor_forward_6`, `m7_euroc.cfg`). 판정 세트에는 넣지 않는다.
+- **UZH-FPV (참고용, `docs/datasets.md` 4b):** `tools/uzhfpv_to_asl.py`로 실내 정면 5개를 `vio_data/uzhfpv/uzh_indoor_forward_*`에 변환했다(로더 종류 `uzhfpv`, `--seqs uzh`). 제공 cam1 캘리브레이션이 0.3~0.4° 틀려 `tools/uzhfpv_fit_stereo.py`로 재보정한 `calib.yaml`을 모두에게 준다(원본 `calib_kalibr.yaml`). 실행은 전용 `config/m7_uzh.cfg`. 판정 세트에는 넣지 않는다.
+- **`kf.decouple` (M7 §8.28, `실험적`, 기본 0):** UZH `forward_7`이 KF 과다(비행 구간 프레임 46%)로 프레임당 1~2 s가 되는 문제에서 출발. KLT가 요구한 ORB 프레임은 BRIEF 재탐색·포즈·재시드만 하고 KF는 `need_keyframe_dc()`(inlier < 0.75×기준 / < 80 / `kf.max_frames`)로 정한다. 총 시간 −27~−82%지만 stereo 리셋 2→7·`ate6` ×1.62, 섭동 리셋 172→221, UZH stereo `forward_6` 2.4 m로 채택 못 함.
+
+**다음 세션 이어서 할 일 (우선순위 순):**
+1. **`kf.decouple` KF 조건 보강:** `slam/system_track.cpp` `need_keyframe_dc()`에 (a) 새 영역 커버리지(추적 맵포인트의 8×6 격자 점유율이 낮거나 빈 셀이 늘면 KF), (b) 시간 상한(예: 마지막 KF 뒤 0.3 s), (c) stereo일 때 더 엄격한 조건을 옵션으로 추가. 끌 때 바이트 동일은 `build_base_src/pilot_dc.sh`(스냅샷 이름만 바꿈)로 확인.
+2. **시험 순서:** UZH `forward_6/7/9` mono·stereo(`build_base_src/pilot_dc2.sh` 꼴) → 통과하면 `build_base_src/judge_dc.sh`(스냅샷 `g103`으로 복사, 157 jobs, `P=28`) → `python3 build_base_src/dc_cmp.py`(호스트 python, 기준 run 이름은 스크립트 안에 있음). 섭동 평가는 `--names '(dc_g103|rl2_g92)\.p/.*'`(`fullmatch`라 `.*` 필요).
+3. **채택 조건:** 클린 EuRoC mono/stereo·OpenLORIS·섭동 100의 리셋이 기준보다 늘지 않고 `ate6` 비 ≤ 1.05, UZH 총 시간 절반 이하. 채택되면 `m7_uzh.cfg`부터 켜고, 전 프리셋은 별도 판정.
+4. 그다음: KLT+BRIEF 관측 결합 A/B(같은 맵포인트는 KLT 위치 우선), 지역 KF 수 상한(`update_local_map`은 직접 관측 KF를 전부 넣음 — `fuse_neighbors` 프로파일 뒤).
+5. 이전 백로그: 남은 stereo 과제(위), IMU 체인 끊김 후속, `wip/merge-rigid-loop-correct`.
+
+- **실행 주의:** 모든 실행은 저장소 루트에서 `docker/run.sh "..."`(호스트 실행은 OpenCV 라이브러리 없어 실패). 긴 작업은 `setsid nohup ... &`, 컨테이너 `/tmp`는 호스트 `/tmp`가 아니다. 새 데이터셋은 `docs/options.md` 2절을 보고 전용 cfg부터 만든다.

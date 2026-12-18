@@ -6,8 +6,8 @@
 
 ## 1. 개요 및 범례
 
-- **총 선언 옵션 수:** **294개**
-  - `slam/system_params.cpp` (`SystemParams::declare`): **287개** (HW 구성 키 `hw.*` 5개, `loop.gba*` 8개, `klt.revive` 1개, `stereo.klt_gate*` 3개, `lidar2d.*` 11개 포함; `Config::requires()`/`ignored_when()` 선언적 검증 연동)
+- **총 선언 옵션 수:** **297개**
+  - `slam/system_params.cpp` (`SystemParams::declare`): **290개** (`kf.decouple`·`kf.dc_*` 3개, HW 구성 키 `hw.*` 5개, `loop.gba*` 8개, `klt.revive` 1개, `stereo.klt_gate*` 3개, `lidar2d.*` 11개 포함; `Config::requires()`/`ignored_when()` 선언적 검증 연동)
   - `apps/run_seq.cpp` (`declare_options`): **7개** (`run.mode`, `run.max_frames`, `run.load_images`, `run.cv_threads`, `gt.scale`, `gt.kf_every`, `imu.td`)
 - **M7 프리셋 상속 구조:** 상위 프리셋이 하위 마일스톤 프리셋을 `include` 체인으로 상속하며, 동일 키는 가장 마지막에 선언된 값이 최종 적용됩니다.
   - **`config/m7_euroc.cfg`** (드론/고동적 VIO + 100% 자체 커널):
@@ -42,6 +42,7 @@
 | **256 KB IDM 완전 상주 / 초저지연 BA** | `ba.max_pts_grid=600`, `ba.max_free=12` (또는 균형형 `ba.max_pts_grid=800`) | 8×6 격자 균형 상한. `600+free=12` 시 `ba_arena` max 205.4 KB(<256 KB DMA 없이 완전 상주), `ba_ms` p50 63.0→35.5 ms. 무손실 Streaming Schur(`0`)도 `ba_idm_kb` max 202.3 KB(<256 KB) 충족 | M7 §7.3 |
 | **저RAM 임베디드 MIH (루프/재위치)** | `loop.mih_bits=14` | MIH 테이블 메모리 8.0 MB → 2.25 MB(3.56× 절감), EuRoC 정확도·리셋 0 손실(`ate6 0.118 m` 동일, `rpe1 3.35→3.01%`, `loop_ms 7.23→8.41 ms`). `12`비트는 리셋·오차 악화로 비권장 | M7 §8.2–8.4 |
 | **KB4 어안(Fisheye) 카메라 가속** | `cam.kb4_lut=1` | 4 KB float32 1024-entry LUT + 1-step branchless Newton. `test_m7` 1.66e-8 px 오차, `office1-4` `ate6` 동일하며 `total_ms` p50 −4.4% / p90 −9.8% | M7 §8.7 |
+| **고속 실내 드론 + 어안 (UZH-FPV)** | `config/m7_uzh.cfg` = `m7_euroc.cfg` + EuRoC 통합 조합(`init.sfm`, `vi.init_guard`, `loop.mih_bits=14`, `ba.max_pts_grid=800`) + `cam.kb4_lut=1` + `kfcull.cell_m=0.5/60/2` + `health.max_vel=20`, `health.max_dp=3` | 10 m/s 속도 게이트 오탐 리셋 제거(`f6`/`f7` stereo 21/12→0). 단 KF 과다 생성으로 `forward_7`이 프레임당 1~2 s까지 느려지는 문제는 남음(`kf.decouple` 실험 중) | `docs/datasets.md` 4b, M7 §8.28 |
 | **동적 환경 지상 로봇** | `track.dyn_mask=1` | 8×6 격자 3프레임 연속 outlier ≥70% 셀 마스킹. 로봇 `office1-4` cov 0.83→0.99, `cid_office_3` `sdrift90` 18.4→4.4%. 드론 고속 블러(EuRoC)에서는 오탐 리셋 증가(4→9)로 금물 | M7 §8.8 |
 | **연산/메모리 제약 지상 로봇** | `map.two_tier=1` (`tier_min_obs=3`, `tier_max_age=3`), `map.max_desc=1` | `two_tier=1`: 단기 점 75~86% 차단, `ba_ms` −53~−71%, `office1-4` cov 0.83→1.00(EuRoC 고속 환경엔 리셋 급증). `max_desc=1`: 로봇 `loop_ms` −28%·FA 0(EuRoC는 루프 수 반감) | M7 §8.2–8.4, §8.11 |
 | **고동적 VIO 초기화 강화** | `init.sfm=1`, `vi.init_guard=1` | KLT 다중 뷰 SfM 초기화 + 유효 이동 스팬/조건수(`vi.init_max_cond=80`) 가드. EuRoC 5종 `ate6` −23.2%·리셋 8→6·`0 FA`. 저가속 평면 로봇(`office1-4`)에서는 편향 발생으로 비권장 | M7 §8.6 |
@@ -228,6 +229,9 @@
 | `kf.weak_ratio` | `0` | `0` / `0` / `0` | `기각` | 인라이어가 기준 KF 점 × 비율 미만이면 `kf.min_frames` 우회 (`0`=off) | `slam/system_track.cpp`: `System::need_keyframe` | **M1 §5.4**: `0.5`로 `kf.min_frames`와 병행 시험 후 기각. |
 | `kf.max_frames` | `20` | `20` / `20` / `20` | `기본(인프라)` | 키프레임 생성 간 최대 허용 프레임 간격 | `slam/system_track.cpp`: `klt_track`, `need_keyframe` | 정적/안정 구간에서의 기본 KF 최대 간격(`20` 프레임). |
 | `kf.ref_ratio` | `0.9` | `0.9` / `0.9` / `0.9` | `기본(인프라)` | 인라이어가 기준 KF 점 × 비율 미만일 때 새 키프레임 생성 | `slam/system_track.cpp`: `System::need_keyframe` | ORB-SLAM 계열 표준 키프레임 삽입 비율(`0.9`). |
+| `kf.decouple` | `0` | `0` / `0` / `0` | `실험적` | KLT가 요구한 ORB 프레임이 BRIEF 재탐색(포즈 + KLT 재시드)에 성공하면 KF를 강제하지 않고 `kf.dc_*`·`kf.max_frames`로 KF 결정 (VI 정렬 뒤, `1`=on) | `slam/system.cpp`: `System::track`; `slam/system_track.cpp`: `need_keyframe_dc` | **M7 §8.28** (`g102`): 총 처리 시간 −27~−82%, KF −8~−67%. 클린 mono `ate6` ×0.82·UZH mono `rpe1` ×0.76이지만 stereo 리셋 2→7·`ate6` ×1.62, 섭동 리셋 172→221, OpenLORIS ×1.11, UZH stereo ×2.52로 기본 off. KF 조건(새 영역 커버리지·시차) 보강 후 재판정 대상. |
+| `kf.dc_ratio` | `0.75` | `0.75` / `0.75` / `0.75` | `기본(인프라)` | `kf.decouple`: 지역 지도 inlier < 비율 × 기준 KF 추적 점이면 KF | `slam/system_track.cpp`: `need_keyframe_dc` | M7 §8.28 시험: `0.60`은 UZH stereo `f7` 스케일 0.54로 붕괴. |
+| `kf.dc_min` | `80` | `80` / `80` / `80` | `기본(인프라)` | `kf.decouple`: 지역 지도 inlier가 이 값 미만이면 KF | `slam/system_track.cpp`: `need_keyframe_dc` | M7 §8.28 시험: `150`은 UZH `f7` mono `ate6` 1.05 m로 악화. |
 | `tri.neighbors` | `20` | `20` / `20` / `20` | `기본(인프라)` | 신규 점 삼각측량 및 융합 시 탐색할 공시성 이웃 KF 수 | `slam/system_mapping.cpp`: `create_points`, `fuse_neighbors` | 로컬 매핑 표준 공시성 탐색 개수 `20`. |
 | `fuse.max_targets` | `0` | `0` / `0` / `0` | `기각` | 새 KF와 맵점 융합할 이웃 KF 최대 수 (`0`=무제한) | `slam/system_mapping.cpp`: `System::fuse_neighbors` | **M2 §6.3, M5 §3.5**: `20`에서 clean `V2_03` 붕괴(62%); `30`에서 섭동 1건 붕괴·`m5_concat` 리셋 2배 증가로 기각. |
 | `tri.min_baseline` | `0.03` | `0.03` / `0.03` / `0.03` | `채택(M7)` | 신규 점 삼각측량 최소 (KF 쌍 기선 / 이웃 중앙 깊이) 비율 | `slam/system_mapping.cpp`: `create_points`, `local_mapping` | **M1 §5.2–5.3, §6**: `0.01` 대비 clean ATE −30%, 섭동 40회 붕괴 11→6 감축으로 코드 기본값(`0.03`) 채택. |
