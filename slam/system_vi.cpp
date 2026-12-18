@@ -156,25 +156,32 @@ void System::vi_step()
             o.scale0 = l_wheel / l_vis;
         }
     }
-    if (!check && !o.scale_known && p_.lidar2d_enable && p_.lidar2d_init_scale && has_lidar2d_ && lidar_init_path_.size() >= 2) {
-        const double t0_l = kfs.front()->t, t1_l = kfs.back()->t;
-        auto dist_at = [&](double tq) {
-            auto it = std::lower_bound(lidar_init_path_.begin(), lidar_init_path_.end(), tq,
-                                       [](const auto &a, double x) { return a.first < x; });
-            if (it == lidar_init_path_.begin()) return it->second;
-            if (it == lidar_init_path_.end()) return lidar_init_path_.back().second;
-            const auto &p0 = *(it - 1), &p1 = *it;
-            const double dt = p1.first - p0.first;
-            const double alpha = dt > 1e-6 ? (tq - p0.first) / dt : 0.0;
-            return p0.second + alpha * (p1.second - p0.second);
-        };
-        const double l_lidar = dist_at(t1_l) - dist_at(t0_l);
-        double l_vis = 0.0;
-        for (size_t i = 1; i < kfs.size(); i++)
-            l_vis += (kfs[i]->T_cw.center() - kfs[i - 1]->T_cw.center()).norm();
-        if (l_lidar >= 0.25 && l_vis > 1e-4) {
-            o.scale_known = true;
-            o.scale0 = l_lidar / l_vis;
+    if (!check && !o.scale_known && p_.lidar2d_enable && p_.lidar2d_init_scale && has_lidar2d_) {
+        std::vector<std::pair<double, double>> lpath;
+        {
+            std::lock_guard<std::mutex> ilk(imu_mtx_);
+            lpath = lidar_init_path_;
+        }
+        if (lpath.size() >= 2) {
+            const double t0_l = kfs.front()->t, t1_l = kfs.back()->t;
+            auto dist_at = [&](double tq) {
+                auto it = std::lower_bound(lpath.begin(), lpath.end(), tq,
+                                           [](const auto &a, double x) { return a.first < x; });
+                if (it == lpath.begin()) return it->second;
+                if (it == lpath.end()) return lpath.back().second;
+                const auto &p0 = *(it - 1), &p1 = *it;
+                const double dt = p1.first - p0.first;
+                const double alpha = dt > 1e-6 ? (tq - p0.first) / dt : 0.0;
+                return p0.second + alpha * (p1.second - p0.second);
+            };
+            const double l_lidar = dist_at(t1_l) - dist_at(t0_l);
+            double l_vis = 0.0;
+            for (size_t i = 1; i < kfs.size(); i++)
+                l_vis += (kfs[i]->T_cw.center() - kfs[i - 1]->T_cw.center()).norm();
+            if (l_lidar >= 0.25 && l_vis > 1e-4) {
+                o.scale_known = true;
+                o.scale0 = l_lidar / l_vis;
+            }
         }
     }
     if (!check && p_.vi_init_guard && !used_static && !o.scale_known && kfs.size() >= 2 &&
@@ -255,16 +262,20 @@ void System::vi_step()
             } else
                 vi_apply(r, kfs, "vi realign");
             vi_last_check_ = 0, vi_prev_check_ = 0;  // later checks are in the new frame
-        } else if (vi_reset_.empty() && p_.lidar2d_enable && p_.lidar2d_init_scale && has_lidar2d_ &&
-                   !lidar_realigned_ && lidar_path_.size() >= 10) {
+        } else if (vi_reset_.empty() && p_.lidar2d_enable && p_.lidar2d_init_scale && has_lidar2d_ && !lidar_realigned_) {
             // Delayed metric scale realignment from 2D LiDAR when initial vi_init had too little motion
+            std::vector<std::pair<double, double>> lpath;
+            {
+                std::lock_guard<std::mutex> ilk(imu_mtx_);
+                lpath.assign(lidar_path_.begin(), lidar_path_.end());
+            }
             const double t0_l = kfs.front()->t, t1_l = kfs.back()->t;
-            if (lidar_path_.front().first <= t0_l + 0.5 && lidar_path_.back().first >= t1_l - 0.5) {
+            if (lpath.size() >= 10 && lpath.front().first <= t0_l + 0.5 && lpath.back().first >= t1_l - 0.5) {
                 auto dist_at = [&](double tq) {
-                    auto it = std::lower_bound(lidar_path_.begin(), lidar_path_.end(), tq,
+                    auto it = std::lower_bound(lpath.begin(), lpath.end(), tq,
                                                [](const auto &a, double x) { return a.first < x; });
-                    if (it == lidar_path_.begin()) return it->second;
-                    if (it == lidar_path_.end()) return lidar_path_.back().second;
+                    if (it == lpath.begin()) return it->second;
+                    if (it == lpath.end()) return lpath.back().second;
                     const auto &p0 = *(it - 1), &p1 = *it;
                     const double dt = p1.first - p0.first;
                     const double alpha = dt > 1e-6 ? (tq - p0.first) / dt : 0.0;
@@ -495,12 +506,19 @@ void System::vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs,
     if (std::string(what) == "vi init" && prev_map_.n_keyframes() > 0) discard_prev_map();
     if (p_.loop_enable) loop_init_from_map();
     if (p_.lidar2d_enable) {
-        lidar_icp_.reset();
-        lidar_init_icp_.reset();
-        lidar_init_has_T_ = false;
-        lidar_init_path_.clear();
-        lidar_path_.clear();
-        last_lidar_ok_ = false;
+        if (bg_ctx_) {
+            bg_lidar_reset_ = true;
+        } else {
+            lidar_icp_.reset();
+            lidar_init_icp_.reset();
+            lidar_init_has_T_ = false;
+            {
+                std::lock_guard<std::mutex> ilk(imu_mtx_);
+                lidar_init_path_.clear();
+                lidar_path_.clear();
+            }
+            last_lidar_ok_ = false;
+        }
         for (KeyFrame *k : map_.keyframes()) k->has_lidar2d = false;
     }
     if (bg_ctx_) {

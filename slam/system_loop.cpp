@@ -264,7 +264,7 @@ void System::loop_step(KeyFrame *kf)
                     if (p_.loop_fuse) loop_fuse_junction(kf, anchor, res.inliers);
                     if (p_.loop_gba > 0) {
                         loop_launch_gba(kf, res.inliers);
-                        if (p_.loop_gba_sim_ms <= 0.0) loop_try_commit_gba(kf);
+                        if (!gba_use_thread() && p_.loop_gba_sim_ms <= 0.0) loop_try_commit_gba(kf);
                     }
                 }
                 loop_cand_streak_ = 0;
@@ -343,6 +343,10 @@ void System::loop_step(KeyFrame *kf)
 void System::loop_launch_gba(KeyFrame *kf, const std::vector<std::pair<int, MapPoint *>> &inliers)
 {
     if (!kf || kf->bad || gba_pending_) return;
+    if (gba_use_thread()) {
+        std::lock_guard<std::mutex> glk(gba_mtx_);
+        if (gba_job_ready_ || gba_running_ || gba_result_ready_) return;
+    }
     if (kf->t - gba_last_launch_t_ < p_.loop_gba_cooldown_s) return;
 
     const std::vector<KeyFrame *> kfs = map_.keyframes();
@@ -446,6 +450,21 @@ void System::loop_launch_gba(KeyFrame *kf, const std::vector<std::pair<int, MapP
         }
     }
 
+    if (gba_use_thread()) {
+        const size_t n_kfs = snap.kfs.size(), n_pts = snap.pts.size(), n_obs = snap.obs.size();
+        {
+            std::lock_guard<std::mutex> glk(gba_mtx_);
+            gba_job_snap_ = std::move(snap);
+            gba_job_ready_ = true;
+            gba_running_ = true;
+        }
+        gba_cv_.notify_one();
+        n_gba_launched_++;
+        gba_last_launch_t_ = kf->t;
+        out_->event("gba launched async at %.6f: %zu kfs, %zu pts, %zu obs\n", kf->t, n_kfs, n_pts, n_obs);
+        return;
+    }
+
     const auto t0 = std::chrono::steady_clock::now();
     const BaStats st = solve_snapshot_gba(&snap, cam_, p_.ba.huber2, p_.loop_gba_iters,
                                           p_.loop_gba_prior_r, p_.loop_gba_prior_p, p_.loop_gba_kernel);
@@ -468,7 +487,38 @@ void System::loop_launch_gba(KeyFrame *kf, const std::vector<std::pair<int, MapP
 
 void System::loop_try_commit_gba(KeyFrame *kf)
 {
-    if (!gba_pending_ || !kf || kf->bad) return;
+    if (!kf || kf->bad) return;
+    if (gba_use_thread() && !gba_pending_ && gba_res_flag_.load(std::memory_order_acquire)) {
+        GbaSnapshot snap;
+        BaStats st;
+        double ms = 0.0;
+        bool got = false;
+        {
+            std::lock_guard<std::mutex> glk(gba_mtx_);
+            if (gba_result_ready_) {
+                snap = std::move(gba_res_snap_);
+                st = gba_res_stats_;
+                ms = gba_res_ms_;
+                gba_result_ready_ = false;
+                gba_res_flag_.store(false, std::memory_order_release);
+                got = true;
+            }
+        }
+        if (got) {
+            gba_total_ms_ += ms;
+            if (st.rejected) {
+                n_gba_rejected_++;
+                out_->event("gba rejected at %.6f (%.1f ms, async): %s\n", snap.launch_t, ms, st.reject_reason.c_str());
+                return;
+            }
+            gba_snap_ = std::move(snap);
+            gba_pending_ = true;
+            out_->event("gba solved at %.6f (async): %zu kfs, %zu pts, %d obs, cost %.1f->%.1f, scale %.4f (%.1f ms)\n",
+                        gba_snap_.launch_t, gba_snap_.kfs.size(), gba_snap_.pts.size(), st.n_obs, st.cost0, st.cost1,
+                        st.scale_ratio, ms);
+        }
+    }
+    if (!gba_pending_) return;
     if (gba_snap_.map_no != map_no_ || gba_snap_.epoch != gba_epoch_) {
         gba_pending_ = false;
         n_gba_discarded_++;

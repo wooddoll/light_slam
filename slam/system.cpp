@@ -48,6 +48,7 @@ System::System(const Camera &cam, const SystemParams &p, Output *out) : p_(p), m
     pyr_.init(p.orb.scale, p.orb.levels);
     set_pose_kernel(p_.pose_kernel);
     if (p_.sys_async && p_.sys_async_sim_ms <= 0) bg_thread_ = std::thread(&System::bg_worker_loop, this);
+    if (gba_use_thread()) gba_thread_ = std::thread(&System::gba_worker_loop, this);
     map_.params = p.map;
     prev_map_.params = p.map;
     if (!p_.map_load.empty()) {
@@ -285,7 +286,10 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                 lidar_init_T_ = SE3();
                 lidar_init_icp_.add_scan(cur_lidar_pts, lidar_init_T_, 20);
                 lidar_init_has_T_ = true;
-                lidar_init_path_.push_back({t, 0.0});
+                {
+                    std::lock_guard<std::mutex> ilk(imu_mtx_);
+                    lidar_init_path_.push_back({t, 0.0});
+                }
             } else {
                 SE3 Tpred = lidar_init_T_;
                 Mat3 dRb;
@@ -293,9 +297,10 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                 const Lidar2DIcpResult r = lidar_init_icp_.align(cur_lidar_pts, Tpred);
                 if (r.ok) {
                     const double step = (r.T_wb.t - lidar_init_T_.t).head<2>().norm();
-                    const double prev_d = lidar_init_path_.empty() ? 0.0 : lidar_init_path_.back().second;
                     lidar_init_T_ = r.T_wb;
                     lidar_init_icp_.add_scan(cur_lidar_pts, lidar_init_T_, 20);
+                    std::lock_guard<std::mutex> ilk(imu_mtx_);
+                    const double prev_d = lidar_init_path_.empty() ? 0.0 : lidar_init_path_.back().second;
                     lidar_init_path_.push_back({t, prev_d + (step < 1.0 ? step : 0.0)});
                 }
             }
@@ -310,12 +315,15 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                 lidar_prior_.sigma_r = p_.lidar2d_prior_r * M_PI / 180.0;
                 lidar_prior_ok_ = true;
                 last_lidar_ok_ = true;
-                const double prev_d = lidar_path_.empty() ? 0.0 : lidar_path_.back().second;
                 const double step = (t > last_lidar_t_ && t - last_lidar_t_ < 0.5)
                                         ? (r.T_wb.t - last_lidar_Twb_icp_.t).head<2>().norm()
                                         : 0.0;
-                lidar_path_.push_back({t, prev_d + (step < 1.0 ? step : 0.0)});
-                while (lidar_path_.size() > 250) lidar_path_.pop_front();
+                {
+                    std::lock_guard<std::mutex> ilk(imu_mtx_);
+                    const double prev_d = lidar_path_.empty() ? 0.0 : lidar_path_.back().second;
+                    lidar_path_.push_back({t, prev_d + (step < 1.0 ? step : 0.0)});
+                    while (lidar_path_.size() > 250) lidar_path_.pop_front();
+                }
                 last_lidar_t_ = t;
                 last_lidar_Twb_icp_ = r.T_wb;
                 last_lidar_Lambda_ = r.Lambda;
@@ -920,6 +928,16 @@ void System::reset(const std::string &reason)
         gba_pending_ = false;
         n_gba_discarded_++;
     }
+    if (gba_use_thread()) {
+        std::lock_guard<std::mutex> glk(gba_mtx_);
+        if (gba_result_ready_) {
+            gba_total_ms_ += gba_res_ms_;
+            if (gba_res_stats_.rejected) n_gba_rejected_++;
+            else n_gba_discarded_++;
+            gba_result_ready_ = false;
+            gba_res_flag_.store(false, std::memory_order_release);
+        }
+    }
     gba_last_launch_t_ = -1e9;
     gba_commit_pg_loops_ = 0;
     state_ = State::NotInit;
@@ -976,6 +994,7 @@ void System::reset(const std::string &reason)
 void System::finish()
 {
     stop_bg();
+    stop_gba();
     if (!p_.map_save.empty()) {
         const Map *m = &map_;
         MapMeta meta;
@@ -1019,9 +1038,9 @@ void System::finish()
                     n_loop_accepted_, n_loop_pnp_ok_, n_loop_tries_, n_loop_reject_rival_,
                     n_loop_reject_yaw_, n_loop_reject_spread_);
     if (p_.loop_gba > 0)
-        out_->event("loop gba: %d launched, %d committed, %d rejected, %d discarded (total %.1f ms, sim %.0f ms)\n",
+        out_->event("loop gba: %d launched, %d committed, %d rejected, %d discarded (total %.1f ms, sim %.0f ms, thread %d)\n",
                     n_gba_launched_, n_gba_committed_, n_gba_rejected_, n_gba_discarded_,
-                    gba_total_ms_, p_.loop_gba_sim_ms);
+                    gba_total_ms_, p_.loop_gba_sim_ms, gba_use_thread() ? 1 : 0);
     if (p_.track_vi_coast_s > 0) out_->event("vi coast recovered %d lost frames\n", n_coast_rec_);
     if (p_.kf_decouple) out_->event("kf decouple: %d re-find frames without keyframe\n", n_dc_skip_);
     if (p_.sys_async)

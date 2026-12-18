@@ -19,7 +19,7 @@ namespace ls {
 
 void System::run_kf_backend(KeyFrame *kf)
 {
-    if (p_.loop_gba > 0 && gba_pending_) loop_try_commit_gba(kf);
+    if (p_.loop_gba > 0) loop_try_commit_gba(kf);
     local_mapping(kf);
     if (!p_.sys_async && p_.init_multi > 0 && p_.init_reuse_s > 0) {
         Frame f;
@@ -98,6 +98,7 @@ void System::launch_bg(KeyFrame *kf)
     bg_frame_s_ = 1.0;
     bg_frame_R_ = Mat3::Identity();
     bg_frame_change_ = false;
+    bg_lidar_reset_ = false;
     bg_frame_what_.clear();
     n_bg_launch_++;
     if (p_.sys_async_sim_ms > 0) {
@@ -165,6 +166,18 @@ void System::bg_handover(double t)
     fix(last_.T_cw);
     fix(cur_.T_cw);
     vel_.t *= s;
+    if (bg_lidar_reset_) {
+        bg_lidar_reset_ = false;
+        lidar_icp_.reset();
+        lidar_init_icp_.reset();
+        lidar_init_has_T_ = false;
+        {
+            std::lock_guard<std::mutex> ilk(imu_mtx_);
+            lidar_init_path_.clear();
+            lidar_path_.clear();
+        }
+        last_lidar_ok_ = false;
+    }
     if (bg_frame_change_) {
         fr_ok_ = false;
         out_->event("frame change at %.6f: %s (async hand-over, keyframe %.6f), scale %.4f\n", t, bg_frame_what_.c_str(),
@@ -199,6 +212,59 @@ void System::stop_bg()
     }
     bg_cv_.notify_all();
     bg_thread_.join();
+}
+
+void System::gba_worker_loop()
+{
+    Output::set_bg_thread(true);
+    for (;;) {
+        GbaSnapshot snap;
+        {
+            std::unique_lock<std::mutex> lk(gba_mtx_);
+            gba_cv_.wait(lk, [&]() { return gba_stop_ || gba_job_ready_; });
+            if (gba_stop_) break;
+            snap = std::move(gba_job_snap_);
+            gba_job_ready_ = false;
+            gba_running_ = true;
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        const BaStats st = solve_snapshot_gba(&snap, cam_, p_.ba.huber2, p_.loop_gba_iters,
+                                              p_.loop_gba_prior_r, p_.loop_gba_prior_p, p_.loop_gba_kernel);
+        const double ms = ms_since(t0);
+        {
+            std::lock_guard<std::mutex> lk(gba_mtx_);
+            gba_res_snap_ = std::move(snap);
+            gba_res_stats_ = st;
+            gba_res_ms_ = ms;
+            gba_result_ready_ = true;
+            gba_res_flag_.store(true, std::memory_order_release);
+            gba_running_ = false;
+        }
+        gba_cv_.notify_all();
+    }
+    Output::set_bg_thread(false);
+}
+
+void System::stop_gba()
+{
+    if (!gba_thread_.joinable()) return;
+    {
+        std::lock_guard<std::mutex> lk(gba_mtx_);
+        if (gba_job_ready_) {
+            gba_job_ready_ = false;
+            n_gba_discarded_++;
+        }
+        gba_stop_ = true;
+    }
+    gba_cv_.notify_all();
+    gba_thread_.join();
+    if (gba_result_ready_) {
+        gba_total_ms_ += gba_res_ms_;
+        if (gba_res_stats_.rejected) n_gba_rejected_++;
+        else n_gba_discarded_++;
+        gba_result_ready_ = false;
+        gba_res_flag_.store(false, std::memory_order_release);
+    }
 }
 
 }  // namespace ls

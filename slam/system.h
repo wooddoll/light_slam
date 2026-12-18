@@ -603,6 +603,22 @@ private:
     int n_gba_discarded_ = 0;
     double gba_total_ms_ = 0.0;
     size_t gba_commit_pg_loops_ = 0;
+    // Dedicated 3rd low-priority worker thread for Full Global BA (active when sys.async=1, sim=0, loop.gba=1, gba_sim=0)
+    std::thread gba_thread_;
+    std::mutex gba_mtx_;
+    std::condition_variable gba_cv_;
+    bool gba_stop_ = false;
+    bool gba_job_ready_ = false;
+    bool gba_running_ = false;
+    bool gba_result_ready_ = false;
+    std::atomic<bool> gba_res_flag_{false};
+    GbaSnapshot gba_job_snap_;
+    GbaSnapshot gba_res_snap_;
+    BaStats gba_res_stats_;
+    double gba_res_ms_ = 0.0;
+    bool gba_use_thread() const { return p_.loop_gba > 0 && p_.sys_async && p_.sys_async_sim_ms <= 0.0 && p_.loop_gba_sim_ms <= 0.0; }
+    void gba_worker_loop();
+    void stop_gba();
     // M5: wheel odometry state (ground robot)
     bool has_wheel_ = false;
     SE3 T_bi_;  // base_link <- imu
@@ -678,6 +694,7 @@ private:
     double bg_frame_s_ = 1.0;      // backend world change X' = s R X (vi_apply), composed
     Mat3 bg_frame_R_ = Mat3::Identity();
     bool bg_frame_change_ = false;
+    bool bg_lidar_reset_ = false;
     std::string bg_frame_what_;
     double bg_sim_until_ = 0.0;    // sys.async_sim_ms: simulated completion time
     int bg_defer_n_ = 0;

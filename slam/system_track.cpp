@@ -710,6 +710,10 @@ float System::grav_brief_angle() const
     return (float)std::atan2(-g_c.x(), g_c.y());
 }
 
-System::~System() { stop_bg(); }
+System::~System()
+{
+    stop_bg();
+    stop_gba();
+}
 
 }  // namespace ls
