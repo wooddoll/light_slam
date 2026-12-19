@@ -38,6 +38,7 @@ public:
     void declare_columns(const std::vector<std::string> &cols);
     void begin_frame(double t, bool is_kf);
     void value(const std::string &col, double v);  // added to the current row (sums repeats)
+    double last_value(const std::string &col) const;
     void end_frame();
     static void set_bg_thread(bool on);  // suppresses value() from async backend thread
 

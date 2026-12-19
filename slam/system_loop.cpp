@@ -170,6 +170,17 @@ void System::loop_step(KeyFrame *kf)
                 continue;
             }
             n_loop_pnp_ok_++;
+            if (viz_) {
+                VizRevisitEvent re;
+                re.t = kf->t;
+                re.cur_kf_id = static_cast<uint32_t>(kf->id);
+                re.mih_votes = static_cast<uint32_t>(best_votes);
+                re.is_reloc = false;
+                re.match_kfs.push_back(static_cast<uint32_t>(kb->id));
+                for (const auto &in : res.inliers)
+                    if (in.second) re.match_mps.push_back(static_cast<uint32_t>(in.second->id));
+                viz_->on_revisit(re);
+            }
 
             // Pick the anchor old keyframe that observes the most PnP inlier points (and is
             // sufficiently separated in the pose graph), minimizing lever-arm / local-scale error.
@@ -261,6 +272,22 @@ void System::loop_step(KeyFrame *kf)
                                 res.inliers.size(), res.rival_inliers);
                     n_loop_accepted_++;
                     vis_loop_accepted = true;
+                    if (viz_) {
+                        VizLoopEvent le;
+                        le.t = kf->t;
+                        le.kind = 0;
+                        le.kf_cur = static_cast<uint32_t>(kf->id);
+                        le.kf_match = static_cast<uint32_t>(anchor->id);
+                        le.n_inliers = static_cast<uint32_t>(res.inliers.size());
+                        le.dp_norm = static_cast<float>(dp.norm());
+                        le.dyaw_deg = static_cast<float>(std::abs(dth) * 180.0 / M_PI);
+                        le.kf_poses.reserve(pg_.size());
+                        for (size_t pi = 0; pi < pg_.size(); pi++) {
+                            le.kf_poses.push_back({static_cast<uint32_t>(pg_.node(static_cast<int>(pi)).kf_id),
+                                                   pg_.pose_wb(static_cast<int>(pi))});
+                        }
+                        viz_->on_loop(le);
+                    }
                     if (p_.loop_fuse) loop_fuse_junction(kf, anchor, res.inliers);
                     if (p_.loop_gba > 0) {
                         loop_launch_gba(kf, res.inliers);
@@ -591,6 +618,21 @@ void System::loop_try_commit_gba(KeyFrame *kf)
     out_->event("gba commit at %.6f (anchor kf %ld, lag %.2f s): %d/%zu kfs, %d/%zu pts, dyaw %.2f deg, dt %.3f m\n",
                 kf->t, k0->id, kf->t - gba_snap_.launch_t, n_kf_upd, gba_snap_.kfs.size(),
                 n_mp_upd, gba_snap_.pts.size(), dyaw * 180.0 / M_PI, dt.norm());
+    if (viz_) {
+        VizLoopEvent le;
+        le.t = kf->t;
+        le.kind = 1;  // GBA commit
+        le.kf_cur = static_cast<uint32_t>(kf->id);
+        le.kf_match = static_cast<uint32_t>(k0->id);
+        le.n_inliers = static_cast<uint32_t>(n_mp_upd);
+        le.dp_norm = static_cast<float>(dt.norm());
+        le.dyaw_deg = static_cast<float>(std::abs(dyaw) * 180.0 / M_PI);
+        for (KeyFrame *k : map_.keyframes()) {
+            if (k && !k->bad) le.kf_poses.push_back({static_cast<uint32_t>(k->id), k->T_cw.inv() * cam_.T_bc.inv()});
+        }
+        viz_force_full_map_ = true;
+        viz_->on_loop(le);
+    }
 }
 
 }  // namespace ls

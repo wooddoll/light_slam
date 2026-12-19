@@ -6,7 +6,10 @@
 #include <cmath>
 #include <cstdio>
 #include <map>
+#include <pthread.h>
+#include <sched.h>
 #include <stdexcept>
+#include <sys/resource.h>
 
 #include "kernel/opcount.h"
 #include "kernel/pnp_kernel.h"
@@ -16,6 +19,48 @@
 #include <opencv2/video/tracking.hpp>
 
 namespace ls {
+
+namespace {
+// Pin current or target pthread to a single CPU core and apply FreeRTOS-like 3-tier priority.
+// tier: 1 = High (Frontend 30 Hz), 2 = Mid (Local BA / Loop), 3 = Low (Global BA).
+void apply_dsp_thread_sched(pthread_t th, bool is_self, int core, int tier, const char *name)
+{
+    if (core < 0) return;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(core, &set);
+    pthread_setaffinity_np(th, sizeof(set), &set);
+
+    const int fifo_prio = (tier == 1) ? 50 : (tier == 2 ? 30 : 10);
+    sched_param sp{};
+    sp.sched_priority = fifo_prio;
+    if (pthread_setschedparam(th, SCHED_FIFO, &sp) == 0) {
+        std::fprintf(stderr, "[dsp-sim] %s -> core %d, SCHED_FIFO prio %d\n", name, core, fifo_prio);
+        return;
+    }
+    if (is_self) {
+        if (tier == 3) {
+            sp.sched_priority = 0;
+            if (pthread_setschedparam(th, SCHED_IDLE, &sp) == 0) {
+                std::fprintf(stderr, "[dsp-sim] %s -> core %d, SCHED_IDLE\n", name, core);
+                return;
+            }
+        }
+        const int nice_val = (tier == 1) ? 0 : (tier == 2 ? 10 : 19);
+        setpriority(PRIO_PROCESS, 0, nice_val);
+        std::fprintf(stderr, "[dsp-sim] %s -> core %d, SCHED_OTHER nice %+d\n", name, core, nice_val);
+    }
+}
+}  // namespace
+
+void System::set_dsp_sim_core(int core)
+{
+    dsp_sim_core_.store(core, std::memory_order_release);
+    if (core < 0) return;
+    apply_dsp_thread_sched(pthread_self(), true, core, 1, "Frontend(High)");
+    if (bg_thread_.joinable()) apply_dsp_thread_sched(bg_thread_.native_handle(), false, core, 2, "LocalBA(Mid)");
+    if (gba_thread_.joinable()) apply_dsp_thread_sched(gba_thread_.native_handle(), false, core, 3, "GlobalBA(Low)");
+}
 
 void System::run_kf_backend(KeyFrame *kf)
 {
@@ -64,6 +109,7 @@ void System::run_kf_backend(KeyFrame *kf)
 void System::bg_worker_loop()
 {
     Output::set_bg_thread(true);
+    int applied_core = -1;
     for (;;) {
         KeyFrame *kf = nullptr;
         {
@@ -71,6 +117,11 @@ void System::bg_worker_loop()
             bg_cv_.wait(lk, [&]() { return bg_stop_ || bg_kf_ != nullptr; });
             if (bg_stop_ && !bg_kf_) break;
             kf = bg_kf_;
+        }
+        const int c = dsp_sim_core_.load(std::memory_order_acquire);
+        if (c >= 0 && c != applied_core) {
+            apply_dsp_thread_sched(pthread_self(), true, c, 2, "LocalBA(Mid)");
+            applied_core = c;
         }
         const auto tb0 = std::chrono::steady_clock::now();
         bg_ctx_ = true;
@@ -192,6 +243,8 @@ void System::bg_handover(double t)
     for (MapPoint *p : klt_mps_)
         if (p && p->bad) n_cull++;
     klt_seed_n_ = std::max(0, klt_seed_n_ - n_cull);
+    if (bg_frame_change_) viz_force_full_map_ = true;
+    if (viz_) viz_emit_map();
 }
 
 void System::bg_sync()
@@ -217,6 +270,7 @@ void System::stop_bg()
 void System::gba_worker_loop()
 {
     Output::set_bg_thread(true);
+    int applied_core = -1;
     for (;;) {
         GbaSnapshot snap;
         {
@@ -226,6 +280,11 @@ void System::gba_worker_loop()
             snap = std::move(gba_job_snap_);
             gba_job_ready_ = false;
             gba_running_ = true;
+        }
+        const int c = dsp_sim_core_.load(std::memory_order_acquire);
+        if (c >= 0 && c != applied_core) {
+            apply_dsp_thread_sched(pthread_self(), true, c, 3, "GlobalBA(Low)");
+            applied_core = c;
         }
         const auto t0 = std::chrono::steady_clock::now();
         const BaStats st = solve_snapshot_gba(&snap, cam_, p_.ba.huber2, p_.loop_gba_iters,

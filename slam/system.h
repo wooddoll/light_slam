@@ -35,6 +35,7 @@
 #include "pnp4dof.h"
 #include "pose_graph.h"
 #include "vi_init.h"
+#include "viz_observer.h"
 
 namespace ls {
 
@@ -344,6 +345,9 @@ public:
     void set_lidar2d_scan(const Lidar2DScan *scan);
     void finish();  // final keyframe trajectory into kf_traj.txt
     void kernel_report();  // M7: own-kernel counters of the frame into timing.csv, then reset
+    void set_viz_observer(VizObserver *obs) { viz_ = obs; }
+    // FreeRTOS-style 1-core DSP simulation: pin Frontend(High) > LocalBA(Mid) > GBA(Low) to one CPU core
+    void set_dsp_sim_core(int core);
 
     static std::vector<std::string> timing_columns();
 
@@ -404,6 +408,17 @@ private:
     void discard_submap(Submap *sm);
     bool raw_imu_up_c(Vec3 *up_c) const;
     void write_state_row(TrackStatus st, double coast_s, const SE3 *T_wb, const Vec3 *sig_p, const Vec3 *sig_r);
+    void viz_emit_frame(bool ok, bool was_reloc, const SE3 &T_wb);
+    void viz_emit_map();
+    VizObserver *viz_ = nullptr;
+    long viz_last_kf_id_ = -1;
+    uint32_t viz_n_kfs_ = 0, viz_n_mps_ = 0;
+    double viz_last_revisit_t_ = -1e9;
+    bool viz_force_full_map_ = true;
+    uint32_t viz_map_seq_ = 0;
+    std::unordered_map<long, MapPoint *> viz_live_mps_;
+    std::vector<cv::Point2f> viz_klt_prev_;
+    std::atomic<int> dsp_sim_core_{-1};
     void loop_init_from_map();
     void loop_step(KeyFrame *kf);
     void loop_fuse_junction(KeyFrame *kf, KeyFrame *kb, const std::vector<std::pair<int, MapPoint *>> &inliers);

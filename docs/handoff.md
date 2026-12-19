@@ -261,6 +261,9 @@ docker/run.sh "cd /light_slam && build/apps/run_seq --seq /data/euroc/V1_01_easy
 - **UZH-FPV (참고용, `docs/datasets.md` 4b):** `tools/uzhfpv_to_asl.py`로 실내 정면 5개를 `vio_data/uzhfpv/uzh_indoor_forward_*`에 변환했다(로더 종류 `uzhfpv`, `--seqs uzh`). 제공 cam1 캘리브레이션이 0.3~0.4° 틀려 `tools/uzhfpv_fit_stereo.py`로 재보정한 `calib.yaml`을 모두에게 준다(원본 `calib_kalibr.yaml`). 실행은 전용 `config/m7_uzh.cfg`. 판정 세트에는 넣지 않는다.
 - **`kf.decouple` (M7 §8.28, `실험적`, 기본 0):** UZH `forward_7`이 KF 과다(비행 구간 프레임 46%)로 프레임당 1~2 s가 되는 문제에서 출발. KLT가 요구한 ORB 프레임은 BRIEF 재탐색·포즈·재시드만 하고 KF는 `need_keyframe_dc()`(inlier < 0.75×기준 / < 80 / `kf.max_frames`)로 정한다. 총 시간 −27~−82%지만 stereo 리셋 2→7·`ate6` ×1.62, 섭동 리셋 172→221, UZH stereo `forward_6` 2.4 m로 채택 못 함.
 
+- **2026-12-19 IMU 체인 끊김 버그 점검·수정 (`9186b66`):** `m7_clean.p`에서 `dt > vi.ba_max_dt` 이후 `ba_imu==0` 영구 단절(61/100 run, 24.0% KF, `MH_03` 85.3%·`MH_05` 64.2%) 확인. `vi chain break at ...` 이벤트 로그, `vi.gap_propagate=2`(시각 `Δp/Δt` 속도 재초기화), `vi.ba_acc_dt_k`(`acc_n *= 1 + k*dt`) 추가(기본 `0`, 바이트 동일). `gp2+dt5`는 클린 EuRoC 11 `ate6` −17.5%·섭동 25 `rpe1`/`rpe5` 개선이나, 저조도 `MH_04`/`MH_05` 클린 RPE 악화(`3.5~4.0%→6.4%`)·`V2_03` 섭동 리셋 `25→27`로 기본 `0` 유지.
+- **2026-12-19 시각화 옵저버(`VizObserver`) 및 DSP 단일 코어 모의(`set_dsp_sim_core`):** `slam/viz_observer.h` 및 `System` 콜백 연동 추가.
+
 **다음 세션 이어서 할 일 (우선순위 순):**
 1. **`kf.decouple` KF 조건 보강:** `slam/system_track.cpp` `need_keyframe_dc()`에 (a) 새 영역 커버리지(추적 맵포인트의 8×6 격자 점유율이 낮거나 빈 셀이 늘면 KF), (b) 시간 상한(예: 마지막 KF 뒤 0.3 s), (c) stereo일 때 더 엄격한 조건을 옵션으로 추가. 끌 때 바이트 동일은 `build_base_src/pilot_dc.sh`(스냅샷 이름만 바꿈)로 확인.
 2. **시험 순서:** UZH `forward_6/7/9` mono·stereo(`build_base_src/pilot_dc2.sh` 꼴) → 통과하면 `build_base_src/judge_dc.sh`(스냅샷 `g103`으로 복사, 157 jobs, `P=28`) → `python3 build_base_src/dc_cmp.py`(호스트 python, 기준 run 이름은 스크립트 안에 있음). 섭동 평가는 `--names '(dc_g103|rl2_g92)\.p/.*'`(`fullmatch`라 `.*` 필요).

@@ -147,6 +147,7 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
     std::vector<Vec3> surv_X;
     std::vector<uint8_t> surv_bo;
     std::vector<float> flow;
+    if (viz_) viz_klt_prev_.clear();
     const bool use_snap = bg_pending_ && klt_snap_X_.size() == p1.size();
     const float w = (float)cam_.width, h = (float)cam_.height;
     for (size_t i = 0; i < p1.size(); i++) {
@@ -158,6 +159,7 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
         if (p_.klt_fb > 0 && dx * dx + dy * dy > p_.klt_fb * p_.klt_fb) continue;
         f->kps.emplace_back(q, 7.f, -1.f, 0.f, 0);
         mps.push_back(p);
+        if (viz_) viz_klt_prev_.push_back(klt_pts_[i]);
         if (use_snap) surv_X.push_back(p ? klt_snap_X_[i] : Vec3::Zero()), surv_bo.push_back(p ? klt_snap_bo_[i] : 0);
         flow.push_back(std::hypot(q.x - klt_pts_[i].x, q.y - klt_pts_[i].y));
     }
@@ -219,6 +221,7 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
                 }
                 f->kps.emplace_back(q, 7.f, -1.f, 0.f, 0);
                 mps.push_back(rmps[j]);
+                if (viz_) viz_klt_prev_.push_back(r0[j]);
                 if (use_snap) surv_X.push_back(rX[j]), surv_bo.push_back(rbo[j]);
                 n_klt_revived_++;
             }

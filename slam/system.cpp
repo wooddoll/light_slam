@@ -433,6 +433,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                 }
                 write_state_row(TrackStatus::Reloc, 0.0, T_wb, &sp, &sr);
             }
+            if (viz_) viz_emit_frame(true, true, *T_wb);
             return true;
         }
         if (p_.reloc_prev > 0 && !prev_mih_.empty() && try_reloc_prev(false)) {
@@ -449,6 +450,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                 }
                 write_state_row(TrackStatus::Reloc, 0.0, T_wb, &sp, &sr);
             }
+            if (viz_) viz_emit_frame(true, true, *T_wb);
             return true;
         }
         if (stereo_on_) initialize_stereo();
@@ -480,11 +482,13 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                 write_state_row(TrackStatus::NotInit, 0.0, nullptr, nullptr, nullptr);
             }
         }
+        if (viz_) viz_emit_frame(ok, false, ok ? *T_wb : SE3());
         return ok;
     }
     if (p_.reloc_prev >= 2 && state_ == State::Ok && !vi_done_ && klt != 2 && !prev_mih_.empty() && try_reloc_prev(true)) {
         out_->value("track_ms", ms_since(t1));
         finish_reloc_prev(pyr, img, T_wb);
+        if (viz_) viz_emit_frame(true, true, *T_wb);
         return true;
     }
     bool tracked = false;
@@ -823,7 +827,241 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         write_state_row(was_reloc ? TrackStatus::Reloc : TrackStatus::Ok, 0.0, T_wb, &sp, &sr);
     }
     out_->value("n_kfs", (double)(bg_pending_ ? bg_n_kfs0_ : map_.n_keyframes()));
+    if (viz_) viz_emit_frame(ok, was_reloc, ok ? *T_wb : SE3());
     return ok;
+}
+
+void System::viz_emit_frame(bool ok, bool was_reloc, const SE3 &T_wb)
+{
+    VizFrame vf;
+    vf.t = cur_.t;
+    vf.frame_id = static_cast<uint32_t>(cur_.id);
+    if (state_ == State::NotInit) vf.track_status = 0;
+    else if (ok && was_reloc) vf.track_status = 3;
+    else if (ok && state_ == State::Lost) vf.track_status = 2;  // Coast
+    else if (ok) vf.track_status = 1;
+    else vf.track_status = 4;
+    vf.zupt_still = zupt_still_;
+    vf.vi_done = vi_done_;
+    vf.T_wb = T_wb;
+    if (!pg_.empty()) {
+        pg_.map_to_odom(static_cast<int>(pg_.size()) - 1, &vf.mo_t, &vf.mo_yaw);
+    }
+    if (fr_ok_) {
+        vf.vel = fr_v_;
+        vf.ba = fr_ba_;
+        vf.bg = fr_bg_;
+    } else if (last_kf_ && last_kf_->has_imu) {
+        vf.vel = last_kf_->v;
+        vf.ba = last_kf_->ba;
+        vf.bg = last_kf_->bg;
+    }
+    // Extract 2D features with age (obs count) & importance (maturity + reliability + multi-desc)
+    auto fill_mp_score = [](const MapPoint *mp, VizKp *kp) {
+        if (!mp || mp->bad) {
+            kp->age_obs = 0;
+            kp->importance = 20;
+            return;
+        }
+        const int obs = static_cast<int>(mp->obs.size());
+        const int nd = static_cast<int>(mp->descs.size());
+        const double fr = mp->n_visible > 0 ? std::min(1.0, static_cast<double>(mp->n_found) / mp->n_visible) : 0.5;
+        kp->age_obs = static_cast<uint8_t>(std::min(255, obs));
+        // Score in [0, 255]: obs maturity (up to 140) + found_ratio stability (up to 65) + multi-desc (up to 50)
+        double sc = std::min(140.0, obs * 11.5) + fr * 65.0 + std::min(50.0, (nd - 1) * 18.0);
+        if (mp->bearing_only) sc *= 0.6;
+        kp->importance = static_cast<uint8_t>(std::max(0.0, std::min(255.0, sc)));
+    };
+    if (cur_.f && !cur_.f->kps.empty()) {
+        const bool have_flow = (viz_klt_prev_.size() == cur_.f->size());
+        vf.kps.reserve(cur_.f->size());
+        for (size_t i = 0; i < cur_.f->size(); i++) {
+            VizKp kp;
+            kp.u = cur_.f->kps[i].pt.x;
+            kp.v = cur_.f->kps[i].pt.y;
+            kp.prev_u = have_flow ? viz_klt_prev_[i].x : kp.u;
+            kp.prev_v = have_flow ? viz_klt_prev_[i].y : kp.v;
+            const bool is_out = (i < cur_.outlier.size() && cur_.outlier[i]);
+            const MapPoint *mp = (i < cur_.mps.size()) ? cur_.mps[i] : nullptr;
+            if (is_out) kp.type = 3;
+            else if (have_flow && mp) kp.type = 2;
+            else if (mp) kp.type = 1;
+            else kp.type = 0;
+            fill_mp_score(mp, &kp);
+            vf.kps.push_back(kp);
+        }
+    } else if (!klt_pts_.empty()) {
+        vf.kps.reserve(klt_pts_.size());
+        for (size_t i = 0; i < klt_pts_.size(); i++) {
+            VizKp kp;
+            kp.u = klt_pts_[i].x;
+            kp.v = klt_pts_[i].y;
+            kp.prev_u = kp.u;
+            kp.prev_v = kp.v;
+            const MapPoint *mp = (i < klt_mps_.size()) ? klt_mps_[i] : nullptr;
+            kp.type = mp ? 2 : 0;
+            fill_mp_score(mp, &kp);
+            vf.kps.push_back(kp);
+        }
+    }
+    viz_klt_prev_.clear();
+    const bool new_kf = (last_kf_ && last_kf_->id != viz_last_kf_id_);
+    vf.is_kf = new_kf;
+    vf.n_total_kfs = bg_pending_ ? viz_n_kfs_ : static_cast<uint32_t>(map_.n_keyframes());
+    vf.n_total_mps = viz_n_mps_;
+    vf.n_loops = static_cast<uint32_t>(n_loop_accepted_);
+    vf.bg_last_ms = static_cast<float>(bg_last_ms_);
+    vf.gba_running = gba_running_;
+    vf.gba_last_ms = static_cast<float>(gba_res_ms_);
+    viz_->on_frame(vf);
+
+    // Emit relocalization revisit highlight
+    if (ok && was_reloc) {
+        VizRevisitEvent re;
+        re.t = cur_.t;
+        re.cur_kf_id = last_kf_ ? static_cast<uint32_t>(last_kf_->id) : 0;
+        re.mih_votes = static_cast<uint32_t>(n_inliers_);
+        re.is_reloc = true;
+        if (ref_kf_) re.match_kfs.push_back(static_cast<uint32_t>(ref_kf_->id));
+        viz_->on_revisit(re);
+    }
+
+    if (new_kf && !bg_pending_) viz_emit_map();
+}
+
+void System::viz_emit_map()
+{
+    if (!viz_ || bg_pending_ || !last_kf_ || last_kf_->bad) return;
+    viz_last_kf_id_ = last_kf_->id;
+
+    // Check passive revisit: current KF observing >= 15 mature landmarks from older KFs (gap >= 20)
+    if (cur_.t - viz_last_revisit_t_ >= 3.0) {
+        std::map<uint32_t, int> old_kf_hits;
+        std::vector<uint32_t> old_mps;
+        for (MapPoint *mp : last_kf_->mps) {
+            if (!mp || mp->bad) continue;
+            if (last_kf_->id - mp->first_kf >= 20) {
+                old_kf_hits[static_cast<uint32_t>(mp->first_kf)]++;
+                if (old_mps.size() < 48) old_mps.push_back(static_cast<uint32_t>(mp->id));
+            }
+        }
+        if (old_mps.size() >= 15) {
+            viz_last_revisit_t_ = cur_.t;
+            VizRevisitEvent re;
+            re.t = cur_.t;
+            re.cur_kf_id = static_cast<uint32_t>(last_kf_->id);
+            re.mih_votes = static_cast<uint32_t>(old_mps.size());
+            re.is_reloc = false;
+            for (const auto &kv : old_kf_hits) {
+                if (kv.second >= 3 && re.match_kfs.size() < 6) re.match_kfs.push_back(kv.first);
+            }
+            re.match_mps = std::move(old_mps);
+            viz_->on_revisit(re);
+        }
+    }
+
+    VizMap vm;
+    vm.map_epoch = static_cast<uint32_t>(map_no_);
+    const auto kfs = map_.keyframes();
+    vm.kfs.reserve(kfs.size());
+    const long ref_id = ref_kf_ ? ref_kf_->id : -1;
+    const long ba_tag = last_kf_->id;
+    for (KeyFrame *k : kfs) {
+        if (!k || k->bad) continue;
+        VizKf vk;
+        vk.id = static_cast<uint32_t>(k->id);
+        vk.T_wb = k->T_cw.inv() * cam_.T_bc.inv();
+        if (k->id == ref_id) vk.role = 3;
+        else if (k->local_ba_for == ba_tag) vk.role = 1;
+        else if (k->fixed_ba_for == ba_tag) vk.role = 2;
+        else vk.role = 0;
+        vm.kfs.push_back(vk);
+    }
+
+    // Current live covisibility cluster around last_kf_ (top-12 neighbors, <= 27 edges)
+    const std::vector<KeyFrame *> top = last_kf_->best_covis(12);
+    {
+        std::unordered_set<long> top6;
+        for (size_t i = 0; i < top.size(); i++) {
+            KeyFrame *nb = top[i];
+            if (!nb || nb->bad) continue;
+            auto it = last_kf_->covis.find(nb);
+            if (it == last_kf_->covis.end() || it->second < 15) continue;
+            vm.covis.push_back({static_cast<uint32_t>(last_kf_->id), static_cast<uint32_t>(nb->id),
+                                static_cast<uint32_t>(it->second)});
+            if (i < 6) top6.insert(nb->id);
+        }
+        for (size_t i = 0; i < std::min<size_t>(6, top.size()); i++) {
+            KeyFrame *ka = top[i];
+            if (!ka || ka->bad) continue;
+            for (const auto &cv : ka->covis) {
+                if (!cv.first || cv.first->bad || cv.second < 15) continue;
+                if (cv.first->id > ka->id && top6.count(cv.first->id)) {
+                    vm.covis.push_back({static_cast<uint32_t>(ka->id), static_cast<uint32_t>(cv.first->id),
+                                        static_cast<uint32_t>(cv.second)});
+                }
+            }
+        }
+    }
+
+    // Incremental MapDelta: keep ALL living landmarks (!mp->bad) on screen, remove ONLY culled ones!
+    std::unordered_set<const MapPoint *> active_set;
+    active_set.reserve(512);
+    for (const MapPoint *mp : cur_.mps)
+        if (mp && !mp->bad) active_set.insert(mp);
+    for (const MapPoint *mp : klt_mps_)
+        if (mp && !mp->bad) active_set.insert(mp);
+
+    const bool do_full = viz_force_full_map_ || ((viz_map_seq_++ % 25) == 0);
+    viz_force_full_map_ = false;
+    std::unordered_set<const MapPoint *> emitted;
+    auto push_mp = [&](MapPoint *mp) {
+        if (!mp || mp->bad || !emitted.insert(mp).second) return;
+        VizMp vmp;
+        vmp.id = static_cast<uint32_t>(mp->id);
+        vmp.x = static_cast<float>(mp->X.x());
+        vmp.y = static_cast<float>(mp->X.y());
+        vmp.z = static_cast<float>(mp->X.z());
+        vmp.n_desc = static_cast<uint8_t>(std::min<size_t>(255, mp->descs.size()));
+        vmp.n_obs = static_cast<uint8_t>(std::min<size_t>(255, mp->obs.size()));
+        vmp.flags = (active_set.count(mp) ? 1u : 0u) | (mp->bearing_only ? 2u : 0u);
+        const double fr = mp->n_visible > 0 ? std::min(1.0, static_cast<double>(mp->n_found) / mp->n_visible) : 0.5;
+        double sc = std::min(140.0, static_cast<double>(mp->obs.size()) * 11.5) + fr * 65.0 +
+                    std::min(50.0, std::max(0, static_cast<int>(mp->descs.size()) - 1) * 18.0);
+        if (mp->bearing_only) sc *= 0.6;
+        vmp.importance = static_cast<uint8_t>(std::max(0.0, std::min(255.0, sc)));
+        vm.mps.push_back(vmp);
+        viz_live_mps_[mp->id] = mp;
+    };
+
+    if (do_full) {
+        viz_live_mps_.clear();
+        const auto pts = map_.points();
+        vm.mps.reserve(pts.size());
+        for (MapPoint *mp : pts) push_mp(mp);
+    } else {
+        vm.mps.reserve(1500);
+        for (MapPoint *mp : cur_.mps) push_mp(mp);
+        for (MapPoint *mp : klt_mps_) push_mp(mp);
+        for (MapPoint *mp : last_kf_->mps) push_mp(mp);
+        for (KeyFrame *nb : top) {
+            if (!nb || nb->bad) continue;
+            for (MapPoint *mp : nb->mps) push_mp(mp);
+        }
+        // Remove ONLY landmarks that were genuinely culled (mp->bad)
+        for (auto it = viz_live_mps_.begin(); it != viz_live_mps_.end();) {
+            if (!it->second || it->second->bad) {
+                vm.mp_remove.push_back(static_cast<uint32_t>(it->first));
+                it = viz_live_mps_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    viz_n_kfs_ = static_cast<uint32_t>(vm.kfs.size());
+    viz_n_mps_ = static_cast<uint32_t>(viz_live_mps_.size());
+    viz_->on_map(vm, do_full);
 }
 
 void System::reset(const std::string &reason)
@@ -924,6 +1162,10 @@ void System::reset(const std::string &reason)
         }
     }
     map_no_++;
+    viz_last_kf_id_ = -1;
+    viz_force_full_map_ = true;
+    viz_live_mps_.clear();
+    if (viz_) viz_->on_reset(static_cast<uint32_t>(map_no_));
     if (gba_pending_) {
         gba_pending_ = false;
         n_gba_discarded_++;

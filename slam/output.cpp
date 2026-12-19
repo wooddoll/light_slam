@@ -97,6 +97,13 @@ void Output::value(const std::string &col, double v)
     row_[it->second] += v;
 }
 
+double Output::last_value(const std::string &col) const
+{
+    auto it = col_idx_.find(col);
+    if (it == col_idx_.end() || it->second >= row_.size()) return 0.0;
+    return row_[it->second];
+}
+
 void Output::end_frame()
 {
     if (!in_row_) return;

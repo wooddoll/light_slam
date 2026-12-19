@@ -497,6 +497,7 @@ void System::vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs,
     const Mat3 Rg = r.R_gw;
     auto pose = [&](SE3 &T) { T = SE3(T.R * Rg.transpose(), s * T.t); };
     for (KeyFrame *k : map_.keyframes()) pose(k->T_cw);
+    viz_force_full_map_ = true;
     for (MapPoint *p : map_.points()) {
         p->X = p->bearing_only ? Vec3((Rg * p->X).normalized()) : Vec3(s * (Rg * p->X));
         p->normal = Rg * p->normal;
