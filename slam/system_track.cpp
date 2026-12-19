@@ -641,6 +641,21 @@ bool System::need_keyframe() const
 bool System::need_keyframe_dc() const
 {
     if (cur_.id - last_kf_frame_ >= p_.kf_max_frames || n_inliers_ < p_.kf_dc_min) return true;
+    if (p_.kf_dc_max_s > 0.0 && last_kf_ && !last_kf_->bad && cur_.t - last_kf_->t >= p_.kf_dc_max_s) return true;
+    if (p_.kf_dc_min_cells > 0 && cur_.f) {
+        uint64_t occ = 0;
+        int n_occ = 0;
+        for (size_t i = 0; i < cur_.mps.size(); i++) {
+            const MapPoint *p = cur_.mps[i];
+            if (!p || p->bad || cur_.outlier[i]) continue;
+            const uint64_t bit = uint64_t(1) << dyn_cell(cur_.f->kps[i].pt);
+            if (!(occ & bit)) {
+                occ |= bit;
+                n_occ++;
+            }
+        }
+        if (n_occ < p_.kf_dc_min_cells) return true;
+    }
     const int min_obs = map_.n_keyframes() <= 2 ? 2 : 3;
     const int ref_n = ref_kf_ ? ref_kf_->n_tracked(min_obs) : 0;
     return n_inliers_ < p_.kf_dc_ratio * ref_n;

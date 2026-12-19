@@ -195,6 +195,8 @@ void SystemParams::declare(Config *c)
     c->declare("kf.decouple", "0", "KLT-due frames re-find map points by descriptor (pose + KLT re-seed) without forcing a keyframe; keyframe by kf.dc_ratio / kf.dc_min / kf.max_frames (1 = on, after VI init)");
     c->declare("kf.dc_ratio", "0.75", "kf.decouple: keyframe when local map inliers < ratio x reference keyframe points");
     c->declare("kf.dc_min", "80", "kf.decouple: keyframe when local map inliers fall below this");
+    c->declare("kf.dc_max_s", "0", "kf.decouple: keyframe when elapsed time since last keyframe >= this (s; 0 = off)");
+    c->declare("kf.dc_min_cells", "0", "kf.decouple: keyframe when occupied 8x6 grid cells of tracked inliers < this (0 = off)");
     c->declare("tri.neighbors", "20", "covisible keyframes searched for new points");
     c->declare("fuse.max_targets", "0", "cap on the keyframes fused with a new keyframe (first-order neighbors first, then second-order); 0 = no cap");
     c->declare("fuse.second_nbrs", "5", "2nd-order covisibility neighbors per 1st-order neighbor in fuse_neighbors (5 = default)");
@@ -424,6 +426,8 @@ SystemParams SystemParams::from(const Config &c)
     p.kf_decouple = c.integer("kf.decouple") != 0;
     p.kf_dc_ratio = c.num("kf.dc_ratio");
     p.kf_dc_min = c.integer("kf.dc_min");
+    p.kf_dc_max_s = c.num("kf.dc_max_s");
+    p.kf_dc_min_cells = c.integer("kf.dc_min_cells");
     p.tri_neighbors = c.integer("tri.neighbors");
     p.tri_min_parallax_deg = c.num("tri.min_parallax_deg");
     p.tri_min_baseline = c.num("tri.min_baseline");

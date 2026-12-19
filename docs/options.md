@@ -6,8 +6,8 @@
 
 ## 1. 개요 및 범례
 
-- **총 선언 옵션 수:** **302개** (섹션 4에서 `#001`–`#302` 고유 인덱스로 전수 수록)
-  - `slam/system_params.cpp` (`SystemParams::declare`): **295개** (`kf.decouple`·`kf.dc_*` 3개, HW 구성 키 `hw.*` 5개, `loop.gba*` 8개, `klt.revive` 1개, `stereo.klt_gate*` 3개, `lidar2d.*` 11개, `fuse.second_nbrs`/`asym`/`min_cos` 3개, `vi.check_max_kfs` 1개, `vi.ba_acc_dt_k` 1개 포함; `Config::requires()`/`ignored_when()` 선언적 검증 연동)
+- **총 선언 옵션 수:** **304개** (섹션 4에서 `#001`–`#304` 고유 인덱스로 전수 수록)
+  - `slam/system_params.cpp` (`SystemParams::declare`): **297개** (`kf.decouple`·`kf.dc_*` 5개, HW 구성 키 `hw.*` 5개, `loop.gba*` 8개, `klt.revive` 1개, `stereo.klt_gate*` 3개, `lidar2d.*` 11개, `fuse.second_nbrs`/`asym`/`min_cos` 3개, `vi.check_max_kfs` 1개, `vi.ba_acc_dt_k` 1개 포함; `Config::requires()`/`ignored_when()` 선언적 검증 연동)
   - `apps/run_seq.cpp` (`declare_options`): **7개** (`run.mode`, `run.max_frames`, `run.load_images`, `run.cv_threads`, `gt.scale`, `gt.kf_every`, `imu.td`)
 - **M7 프리셋 상속 구조:** 상위 프리셋이 하위 마일스톤 프리셋을 `include` 체인으로 상속하며, 동일 키는 가장 마지막에 선언된 값이 최종 적용됩니다.
   - **`config/m7_euroc.cfg`** (드론/고동적 VIO + 100% 자체 커널):
@@ -248,9 +248,11 @@
 | `114` | `kf.weak_ratio` | `0` | `0` / `0` / `0` | `기각` | 인라이어가 기준 KF 점 × 비율 미만이면 `kf.min_frames` 우회 (`0`=off) | `slam/system_track.cpp`: `System::need_keyframe` | **M1 §5.4**: `0.5`로 `kf.min_frames`와 병행 시험 후 기각. |
 | `115` | `kf.max_frames` | `20` | `20` / `20` / `20` | `기본(인프라)` | 키프레임 생성 간 최대 허용 프레임 간격 | `slam/system_track.cpp`: `klt_track`, `need_keyframe` | 정적/안정 구간에서의 기본 KF 최대 간격(`20` 프레임). |
 | `116` | `kf.ref_ratio` | `0.9` | `0.9` / `0.9` / `0.9` | `기본(인프라)` | 인라이어가 기준 KF 점 × 비율 미만일 때 새 키프레임 생성 | `slam/system_track.cpp`: `System::need_keyframe` | ORB-SLAM 계열 표준 키프레임 삽입 비율(`0.9`). |
-| `117` | `kf.decouple` | `0` | `0` / `0` / `0` | `실험적` | KLT가 요구한 ORB 프레임이 BRIEF 재탐색(포즈 + KLT 재시드)에 성공하면 KF를 강제하지 않고 `kf.dc_*`·`kf.max_frames`로 KF 결정 (VI 정렬 뒤, `1`=on) | `slam/system.cpp`: `System::track`; `slam/system_track.cpp`: `need_keyframe_dc` | **M7 §8.28** (`g102`): 총 처리 시간 −27~−82%, KF −8~−67%. 클린 mono `ate6` ×0.82·UZH mono `rpe1` ×0.76이지만 stereo 리셋 2→7·`ate6` ×1.62, 섭동 리셋 172→221, OpenLORIS ×1.11, UZH stereo ×2.52로 기본 off. KF 조건(새 영역 커버리지·시차) 보강 후 재판정 대상. |
+| `117` | `kf.decouple` | `0` | `0` / `0` / `0` | `opt-in` | KLT가 요구한 ORB 프레임이 BRIEF 재탐색(포즈 + KLT 재시드)에 성공하면 KF를 강제하지 않고 `kf.dc_*`·`kf.max_frames`로 KF 결정 (VI 정렬 뒤, `1`=on) | `slam/system.cpp`: `System::track`; `slam/system_track.cpp`: `need_keyframe_dc` | **M7 §8.28** (`g102`): 총 처리 시간 −27~−82%, KF −8~−67%. **2026-12-19 보강 (`kf.dc_max_s=0.3, kf.dc_min_cells=20`):** 클린 EuRoC 11 총 KF **`7,994→5,473` (−31.5%)**·`ate6` **`0.0868→0.0724 m` (−16.6%)**·`rpe1 3.20→3.12%`·리셋 **`10→10`**·붕괴 0. `UZH indoor_forward_6`에서 `dc_old`의 리셋(`1→0`) 해소, KF `546→349`(−36.1%)·총 시간 **`141.9→71.6 s` (−49.5%, 2.0×↑)**. (섭동 세트 재판정 전 기본 `0` 유지) |
 | `118` | `kf.dc_ratio` | `0.75` | `0.75` / `0.75` / `0.75` | `기본(인프라)` | `kf.decouple`: 지역 지도 inlier < 비율 × 기준 KF 추적 점이면 KF | `slam/system_track.cpp`: `need_keyframe_dc` | M7 §8.28 시험: `0.60`은 UZH stereo `f7` 스케일 0.54로 붕괴. |
 | `119` | `kf.dc_min` | `80` | `80` / `80` / `80` | `기본(인프라)` | `kf.decouple`: 지역 지도 inlier가 이 값 미만이면 KF | `slam/system_track.cpp`: `need_keyframe_dc` | M7 §8.28 시험: `150`은 UZH `f7` mono `ate6` 1.05 m로 악화. |
+| `303` | `kf.dc_max_s` | `0` | `0` / `0` / `0` | `opt-in` | `kf.decouple`: 마지막 KF 이후 경과 시간이 이 값(s) 이상이면 KF (`0`=off) | `slam/system_track.cpp`: `need_keyframe_dc` | **2026-12-19**: `0.3 s` + `kf.dc_min_cells=20` 조합으로 클린 EuRoC 11 KF −31.5%·`ate6` −16.6%·리셋 동일(`10→10`), `UZH indoor_forward_6` 리셋 `1→0`·시간 2.0× 단축. |
+| `304` | `kf.dc_min_cells` | `0` | `0` / `0` / `0` | `opt-in` | `kf.decouple`: 추적 인라이어의 8×6 격자 점유 셀 수가 이 값 미만이면 KF (`0`=off, `uint64_t` 비트마스크) | `slam/system_track.cpp`: `need_keyframe_dc` | **2026-12-19**: `20` + `kf.dc_max_s=0.3` 조합으로 전진 비행·회전 시 점 군집을 감지해 `V2_03` 리셋 `5→4`·`UZH forward_6` 리셋 `1→0` 해소. |
 | `120` | `tri.neighbors` | `20` | `20` / `20` / `20` | `기본(인프라)` | 신규 점 삼각측량 및 융합 시 탐색할 공시성 이웃 KF 수 | `slam/system_mapping.cpp`: `create_points`, `fuse_neighbors` | 로컬 매핑 표준 공시성 탐색 개수 `20`. |
 | `121` | `fuse.max_targets` | `0` | `0` / `0` / `0` | `기각` | 새 KF와 맵점 융합할 이웃 KF 최대 수 (`0`=무제한) | `slam/system_mapping.cpp`: `System::fuse_neighbors` | **M2 §6.3, M5 §3.5**: `20`에서 clean `V2_03` 붕괴(62%); `30`에서 섭동 1건 붕괴·`m5_concat` 리셋 2배 증가로 기각. |
 | `122` | `fuse.second_nbrs` | `5` | `5` / `5` / `5` | `opt-in` | `fuse_neighbors`에서 1차 공시 이웃당 탐색할 2차 공시 이웃 수 (`5`=기본) | `slam/system_mapping.cpp`: `System::fuse_neighbors` | **2026-12-18 (UZH-FPV/EuRoC A/B)**: `second_nbrs=3 + asym=1 + min_cos=0.0` 조합이 `indoor_forward_5`에서 `fuse_ms` −34%(57.6→37.9 ms)·`ATE_SE3` 0.546→0.477 m 개선했으나 EuRoC `V1_03_difficult`에서 `cov` 0.91→0.36·`rpe1` 7.03→16.23% 저하로 기본 `5` 유지(고속 밀집 FPV 전용 opt-in). |

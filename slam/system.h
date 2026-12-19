@@ -117,6 +117,8 @@ struct SystemParams {
     bool kf_decouple = false;
     double kf_dc_ratio = 0.75;
     int kf_dc_min = 80;
+    double kf_dc_max_s = 0.0;    // kf.decouple: max time between keyframes (s; 0 = off)
+    int kf_dc_min_cells = 0;     // kf.decouple: min occupied 8x6 grid cells of tracked inliers (0 = off)
     int tri_neighbors = 20;
     double tri_min_parallax_deg = 1.0;
     double tri_min_baseline = 0.03, tri_min_baseline_starved = 0.01;
