@@ -43,7 +43,7 @@ struct VizFrame {
 struct VizKf {
     uint32_t id = 0;
     SE3 T_wb;
-    uint8_t role = 0;  // 0:Normal, 1:LocalBA, 2:FixedBA, 3:Ref
+    uint8_t role = 0;  // 0:Normal, 1:LocalBA, 2:FixedBA, 3:Current(Ref)KF, 4:LastKF
 };
 
 struct VizCovis {

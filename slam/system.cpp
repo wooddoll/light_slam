@@ -964,14 +964,15 @@ void System::viz_emit_map()
     vm.map_epoch = static_cast<uint32_t>(map_no_);
     const auto kfs = map_.keyframes();
     vm.kfs.reserve(kfs.size());
-    const long ref_id = ref_kf_ ? ref_kf_->id : -1;
+    const long cur_id = ref_kf_ ? ref_kf_->id : last_kf_->id;
     const long ba_tag = last_kf_->id;
     for (KeyFrame *k : kfs) {
         if (!k || k->bad) continue;
         VizKf vk;
         vk.id = static_cast<uint32_t>(k->id);
         vk.T_wb = k->T_cw.inv() * cam_.T_bc.inv();
-        if (k->id == ref_id) vk.role = 3;
+        if (k->id == cur_id) vk.role = 3;
+        else if (k->id == ba_tag) vk.role = 4;
         else if (k->local_ba_for == ba_tag) vk.role = 1;
         else if (k->fixed_ba_for == ba_tag) vk.role = 2;
         else vk.role = 0;
