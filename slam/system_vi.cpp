@@ -258,6 +258,7 @@ void System::vi_step()
         }
         if (p_.vi_realign && vi_reset_.empty() && vi_last_check_ > 0 && prev_raw > 0 &&
             std::abs(std::log(vi_last_check_ / prev_raw)) < p_.vi_realign_agree && std::abs(std::log(r.scale)) > p_.vi_realign_min) {
+            bool applied = false;
             if (p_.vi_realign_keep_g) {
                 // the check's scale follows the GT local scale, its gravity does not (3c): the
                 // re-alignment keeps the current world gravity (+z) and solves velocities and scale
@@ -267,10 +268,15 @@ void System::vi_step()
                 out_->event("vi realign keep gravity: status %d, scale %.4f (check %.4f)\n", rg.status, rg.scale, r.scale);
                 // 2: the gravity-fixed scale must agree with the check scale (vi.realign_agree)
                 const bool agree = p_.vi_realign_keep_g < 2 || (rg.scale > 0 && std::abs(std::log(rg.scale / r.scale)) < p_.vi_realign_agree);
-                if (rg.status == 0 && agree) vi_apply(rg, kfs, "vi realign");
-            } else
+                if (rg.status == 0 && agree) {
+                    vi_apply(rg, kfs, "vi realign");
+                    applied = true;
+                }
+            } else {
                 vi_apply(r, kfs, "vi realign");
-            vi_last_check_ = 0, vi_prev_check_ = 0;  // later checks are in the new frame
+                applied = true;
+            }
+            if (applied) vi_last_check_ = 0, vi_prev_check_ = 0;  // later checks are in the new frame
         } else if (vi_reset_.empty() && p_.lidar2d_enable && p_.lidar2d_init_scale && has_lidar2d_ && !lidar_realigned_) {
             // Delayed metric scale realignment from 2D LiDAR when initial vi_init had too little motion
             std::vector<std::pair<double, double>> lpath;
