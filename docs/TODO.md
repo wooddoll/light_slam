@@ -57,7 +57,7 @@
 | 높음 | `ba.max_pts`, `cull.max_miss` | M5 concat (`V2_01_03` 1개) | BA 80%+가 IDM 128 KB 초과(8.18절). 창 크기 상한이 DSP에 필요하고, 그때는 `ba.max_pts_grid`·스트리밍 Schur가 없었다 |
 | ~~높음~~ 완료 | `ba.dogleg` | M7 §8.7 → **§8.20** | 버그 3개 수정 + 전체 공간 정석 구현(`ba.dogleg=2`) + 같은 문제 shadow 비교: LM(BA당 3~4회, 거절 ~20%)보다 이득 없음 → 기각 유지 |
 | ~~높음~~ 해당 없음 | `kf.min_frames`, `kf.min_baseline`, `kf.young_kfs`, `kf.weak_ratio` | M1 (IMU 없는 ORB) | GFTT+KLT 구성에서 죽은 경로(아래 1단계). DSP용 KF 비율 조절은 `klt_track` 쪽 옵션으로 새로 |
-| 높음 | `fuse.max_targets` | M2 / M5 concat | KF 경로 비용 상한(DSP). 판정은 GFTT 초기·IMU 없음 |
+| ~~높음~~ 완료 | `fuse.max_targets` | M2 / M5 concat → **2026-12-19** | `m7_euroc.cfg` 클린 11 재판정: 붕괴 0이나 `30` 악화(`rst 10→11`, `ate6 +10%`), `20`도 `ate6 +3.9%`·`se3 +5.2%`로 기본 `0` 기각 유지 |
 | 중간 | `track.jump_ratio`, `track.gyro_gate_deg`, `track.vel_dt` | M1~M2 (IMU 없음) | 지금은 IMU 예측·VI 건강 게이트가 있다. 일부는 대체됐을 수 있음 |
 | 중간 | `tri.starve_points`, `init.min_tri`, `init.min_parallax_deg`, `init.gyro_gate_deg`, `init.reuse_s` | M2 (단안) | VI 초기화·`init.*` 변경 이후 미검증 |
 | ~~중간~~ 완료 | `vi.ba_fixed_max` | M5 → **M7 §8.21** | 코드 버그 없음. M5 기각은 ZUPT·휠 없음 조건이었음. 휠 프리셋 `1`/`5` 재판정: robot 리셋 +12, 비용 이득 없음 → 기각 유지 |
