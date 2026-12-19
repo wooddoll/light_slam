@@ -54,7 +54,7 @@
 
 | 우선 | 옵션 | 판정 시점 | 다시 볼 이유 |
 |---|---|---|---|
-| 높음 | `ba.max_pts`, `cull.max_miss` | M5 concat (`V2_01_03` 1개) | BA 80%+가 IDM 128 KB 초과(8.18절). 창 크기 상한이 DSP에 필요하고, 그때는 `ba.max_pts_grid`·스트리밍 Schur가 없었다 |
+| ~~높음~~ 완료 | `ba.max_pts`, `cull.max_miss` | M5 concat → **2026-12-19** | `ba.max_pts`는 `ba.max_pts_grid`로 대체(`if/else if` 중복 주의). `m7_euroc.cfg` 클린 11: `cull.max_miss=30`은 무회귀(`rst 10→10`, `ate6 0.072→0.071`, `kf -4.8%`)로 `opt-in` 승격, `ba.max_pts_grid=800`은 `arena -30.9%`이나 `rst 10→11`·`ate6 +16%`로 `opt-in` 유지 |
 | ~~높음~~ 완료 | `ba.dogleg` | M7 §8.7 → **§8.20** | 버그 3개 수정 + 전체 공간 정석 구현(`ba.dogleg=2`) + 같은 문제 shadow 비교: LM(BA당 3~4회, 거절 ~20%)보다 이득 없음 → 기각 유지 |
 | ~~높음~~ 해당 없음 | `kf.min_frames`, `kf.min_baseline`, `kf.young_kfs`, `kf.weak_ratio` | M1 (IMU 없는 ORB) | GFTT+KLT 구성에서 죽은 경로(아래 1단계). DSP용 KF 비율 조절은 `klt_track` 쪽 옵션으로 새로 |
 | ~~높음~~ 완료 | `fuse.max_targets` | M2 / M5 concat → **2026-12-19** | `m7_euroc.cfg` 클린 11 재판정: 붕괴 0이나 `30` 악화(`rst 10→11`, `ate6 +10%`), `20`도 `ate6 +3.9%`·`se3 +5.2%`로 기본 `0` 기각 유지 |
