@@ -84,6 +84,7 @@ void System::local_mapping(KeyFrame *kf)
             ib.T_bc = cam_.T_bc;
             ib.noise = imu_noise_default();
             ib.noise.acc_n = 2.0e-3 * p_.vi_ba_acc_k, ib.noise.gyr_n = 1.6968e-4 * p_.vi_ba_gyr_k;
+            ib.acc_dt_k = p_.vi_ba_acc_dt_k;
             ib.max_dt = p_.vi_ba_max_dt;
             ib.max_fixed = p_.vi_ba_fixed_max;
             if (p_.vi_zupt) {

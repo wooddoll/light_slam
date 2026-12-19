@@ -205,9 +205,12 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
             auto pi = pred.find(kj);
             if (!kj->has_imu || kj->imu_break || pi == pred.end()) continue;
             KeyFrame *ki = pi->second;
-            if (!ki->has_imu || kj->t - ki->t > imu->max_dt) continue;
+            const double idt = kj->t - ki->t;
+            if (!ki->has_imu || idt > imu->max_dt) continue;
+            ImuNoise n_eff = imu->noise;
+            if (imu->acc_dt_k > 0.0 && idt > 0.0) n_eff.acc_n *= (1.0 + imu->acc_dt_k * idt);
             ImuPreint pre;
-            if (!preintegrate(*imu->imu, ki->t, kj->t, ki->ba, ki->bg, imu->noise, &pre)) continue;
+            if (!preintegrate(*imu->imu, ki->t, kj->t, ki->ba, ki->bg, n_eff, &pre)) continue;
             if (!poses.count(ki)) {  // predecessor outside the window: fixed
                 poses[ki].reset(new PoseBlock), poses[ki]->set(ki->T_cw), is_free[ki] = false;
                 prob.AddParameterBlock(poses[ki]->x, 7, &pman);
@@ -492,9 +495,12 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             auto pi = pred.find(kj);
             if (!kj->has_imu || kj->imu_break || pi == pred.end()) continue;
             KeyFrame *ki = pi->second;
-            if (!ki->has_imu || kj->t - ki->t > imu->max_dt) continue;
+            const double idt = kj->t - ki->t;
+            if (!ki->has_imu || idt > imu->max_dt) continue;
+            ImuNoise n_eff = imu->noise;
+            if (imu->acc_dt_k > 0.0 && idt > 0.0) n_eff.acc_n *= (1.0 + imu->acc_dt_k * idt);
             ImuPreint pre;
-            if (!preintegrate(*imu->imu, ki->t, kj->t, ki->ba, ki->bg, imu->noise, &pre)) continue;
+            if (!preintegrate(*imu->imu, ki->t, kj->t, ki->ba, ki->bg, n_eff, &pre)) continue;
             if (!ci.count(ki)) add_cam(ki, false);  // predecessor outside the window: fixed
             const bool fi = !is_free[ki];
             kern::KImu f;

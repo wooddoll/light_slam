@@ -457,11 +457,29 @@ void System::vi_propagate(KeyFrame *prev, KeyFrame *kf)
     // and the VI BA stays off. vi.gap_propagate=1 keeps propagating (no IMU factor across the
     // gap) but hurt mono perturb (M7 8.27), so it is off by default
     const double dt = kf->t - prev->t;
-    if (dt > p_.vi_ba_max_dt && !p_.vi_gap_propagate) return;
-    if (dt > p_.vi_ba_max_dt && out_) out_->event("vi propagate gap at %.3f: %.2f s\n", kf->t, dt);
+    if (dt > p_.vi_ba_max_dt) {
+        if (p_.vi_gap_propagate <= 0) {
+            if (out_) out_->event("vi chain break at %.3f: dt %.2f s > vi.ba_max_dt %.2f s\n", kf->t, dt, p_.vi_ba_max_dt);
+            return;
+        }
+        if (out_) out_->event("vi propagate gap at %.3f: %.2f s (mode %d)\n", kf->t, dt, p_.vi_gap_propagate);
+        if (p_.vi_gap_propagate == 2) {
+            const SE3 T_prev = prev->T_cw.inv() * cam_.T_bc.inv();
+            const SE3 T_cur = kf->T_cw.inv() * cam_.T_bc.inv();
+            const Vec3 v = (T_cur.t - T_prev.t) / dt;
+            if (!v.allFinite()) return;
+            kf->v = v;
+            kf->ba = prev->ba, kf->bg = prev->bg;
+            kf->has_imu = true;
+            return;
+        }
+    }
     const std::vector<ImuSample> imu = vi_imu_to(kf->t);
     ImuPreint pre;
-    if (!preintegrate(imu, prev->t, kf->t, prev->ba, prev->bg, imu_noise_default(), &pre)) return;
+    if (!preintegrate(imu, prev->t, kf->t, prev->ba, prev->bg, imu_noise_default(), &pre)) {
+        if (out_) out_->event("vi chain break at %.3f: preintegrate failed (dt %.2f s)\n", kf->t, dt);
+        return;
+    }
     const Mat3 R_wb = (prev->T_cw.inv() * cam_.T_bc.inv()).R;
     kf->v = prev->v - Vec3(0, 0, 9.81) * pre.dt + R_wb * pre.dv;
     kf->ba = prev->ba, kf->bg = prev->bg;
