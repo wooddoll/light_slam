@@ -263,7 +263,7 @@ docker/run.sh "cd /light_slam && build/apps/run_seq --seq /data/euroc/V1_01_easy
 
 - **2026-12-19 IMU 체인 끊김 버그 점검·수정 (`9186b66`):** `m7_clean.p`에서 `dt > vi.ba_max_dt` 이후 `ba_imu==0` 영구 단절(61/100 run, 24.0% KF, `MH_03` 85.3%·`MH_05` 64.2%) 확인. `vi chain break at ...` 이벤트 로그, `vi.gap_propagate=2`(시각 `Δp/Δt` 속도 재초기화), `vi.ba_acc_dt_k`(`acc_n *= 1 + k*dt`) 추가(기본 `0`, 바이트 동일). `gp2+dt5`는 클린 EuRoC 11 `ate6` −17.5%·섭동 25 `rpe1`/`rpe5` 개선이나, 저조도 `MH_04`/`MH_05` 클린 RPE 악화(`3.5~4.0%→6.4%`)·`V2_03` 섭동 리셋 `25→27`로 기본 `0` 유지.
 - **2026-12-19 시각화 옵저버(`VizObserver`) 및 DSP 단일 코어 모의(`set_dsp_sim_core`):** `slam/viz_observer.h` 및 `System` 콜백 연동 추가.
-- **2026-12-19 `kf.decouple` 조건 보강 (`kf.dc_max_s`, `kf.dc_min_cells`):** 기본 `0`, 바이트 동일. `kf.dc_max_s=0.3, kf.dc_min_cells=20` 조합으로 클린 EuRoC 11 총 KF −31.5%(`7,994→5,473`)·`ate6` −16.6%(`0.0868→0.0724 m`)·리셋 `10→10`, `UZH indoor_forward_6` `dc_old` 리셋 `1→0` 해소 및 총 시간 2.0× 단축(`141.9→71.6 s`).
+- **2026-12-19 `kf.decouple` 조건 보강 (`kf.dc_max_s`, `kf.dc_min_cells`) → `m7_euroc.cfg` 채택:** 코드 기본값 `0`, `m7_euroc.cfg`(및 `m7_uzh.cfg`)에 `kf.decouple=1, kf.dc_max_s=0.3, kf.dc_min_cells=20` 적용. 클린 EuRoC 11 총 KF −31.5%(`7,994→5,473`)·`ate6` −16.6%(`0.0868→0.0724 m`)·리셋 `10→10`, 섭동 25회 총 KF −28.5%(`20,842→14,899`)·리셋 `40→38`(run `18→16`)·붕괴 0·`rpe1`/`rpe5` 개선, `UZH indoor_forward_6` 리셋 `1→0`·총 시간 2.0× 단축(`141.9→71.6 s`).
 
 **다음 세션 이어서 할 일 (우선순위 순):**
 1. **`kf.decouple` KF 조건 보강:** `slam/system_track.cpp` `need_keyframe_dc()`에 (a) 새 영역 커버리지(추적 맵포인트의 8×6 격자 점유율이 낮거나 빈 셀이 늘면 KF), (b) 시간 상한(예: 마지막 KF 뒤 0.3 s), (c) stereo일 때 더 엄격한 조건을 옵션으로 추가. 끌 때 바이트 동일은 `build_base_src/pilot_dc.sh`(스냅샷 이름만 바꿈)로 확인.
