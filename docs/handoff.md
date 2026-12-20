@@ -25,11 +25,13 @@
 | M7 자체 커널·DSP & 후속 확장 | **완료 (2026-12-13)** | 핫패스 Ceres·OpenCV 호출 **0** 달성(`slam/kernel/`: `ba_kernel`, `klt_kernel`, `feat_kernel`, `pnp_kernel`, `slam/camera.cpp`). 풀스택 27개: EuRoC 11 붕괴 0 · `sim3 ate6 −12.0%`, 로봇 16 16/16 완주 · `sim3 ate6 −16.6%`, `pyr 8×`/`orb 1.8–1.9×`/`ba 2.2–2.6×` 단축, 전체 연산 `1,319 MOPS` (**채택 → `config/m7_*.cfg`**). M7-11 무손실 Streaming Schur(`ba_idm_kb` max **`202.3 KB` < 256 KB IDM**) + `ba.max_pts_grid`, §8.1–8.11 후속 최적화/확장 전수 A/B 완료(권장 opt-in: `kfcull.cell_m=0.5`, `loop.mih_bits=14`, `cam.kb4_lut=1`, `init.sfm+vi.init_guard`, `track.dyn_mask`, `map.two_tier`, `tri.bearing_only` — 상세는 [`docs/options.md`](options.md)), §8.12 데이터셋별 opt-in 조합 전체 A/B, §8.13 `sys.async` 백엔드 hand-over 수정·150 ms 지연 모의 판정(`실험적`, 기본 `0` 유지, `sys.async_defer` 기각). `reports/M7.md` |
 
 - **최신 스냅샷:** `build_snap/run_seq_g76` (§8.13 판정은 `g75`). g76 이후 커밋(`Map::load` 검증, `Config` 엄격 파싱, `search_keyframe` 회전 히스토그램, GFTT 행 버퍼 초기화)은 리뷰 수정이며 판정 세트·대표 시퀀스에서 바이트 동일을 확인했다.
-- **현재 공식 프리셋 (2026-12-14 기준):**
-  - `config/m7_euroc.cfg` (드론/고동적 VIO, 100% 자체 커널)
-  - `config/m7_robot.cfg` (지상 로봇 VIO + 정지 시작 + ZUPT, 100% 자체 커널)
-  - `config/m7_robot_wheel.cfg` (지상 로봇 VIO + 휠 오도메트리 약결합, 100% 자체 커널)
-  - 이전 `m2_gftt.cfg`~`m6_*.cfg`는 상속 체인 및 과거 기준선 재현용으로 유지한다(`m6_clean` `V1_01_easy` 바이트 동일성 기준).
+- **현재 공식 테스트 기준선 프리셋 (2026-12-20 기준, standalone):**
+  - **UAV 기본 기준선:** `config/uav_imu_mono.cfg` (고동적 UAV/FPV: IMU + Mono + `kf.decouple` + `klt.revive` + `svo_align` + `ba.max_pts_grid=800` + `ba.grid_depth_bal=1` + `loop.gba` + 3스레드 비동기)
+    - 파생 센서 구성: `config/uav_imu_stereo.cfg` (+ Sparse Stereo), `config/uav_imu_mono_tof.cfg` (+ ToF 예약)
+  - **UGV 기본 기준선:** `config/ugv_wheel_imu_mono.cfg` (지상 휠 로봇: Wheel + IMU + Mono + ZUPT + `track.dyn_mask` + `kfcull.cell_m` + `ba.max_pts_grid=800` + `ba.grid_depth_bal=1` + `loop.gba` + 3스레드 비동기)
+    - 파생 센서 구성: `config/ugv_wheel_imu_stereo.cfg` (+ Sparse Stereo), `config/ugv_wheel_imu_tof.cfg` (+ ToF 예약), `config/ugv_wheel_imu_lidar.cfg` (+ 10 Hz 2D LiDAR)
+  - **향후 모든 A/B 판정은 `config/uav_imu_mono.cfg`(UAV)와 `config/ugv_wheel_imu_mono.cfg`(UGV)를 기준으로 수행한다** (단일 스레드 결정성 확인 시 `--set sys.async=0`).
+  - 이전 `m2_gftt.cfg`~`m7_{euroc,robot,robot_wheel}.cfg`는 상속 체인 및 과거 마일스톤 기준선 재현용으로 유지한다(`m6_clean` `V1_01_easy` 바이트 동일성 기준).
   - 운용 조건별 opt-in 조합(장기 주행 `kfcull.cell_m`, 256 KB IDM `ba.max_pts_grid`, 저RAM MIH `loop.mih_bits=14`, 동적 로봇 `track.dyn_mask`, 연산 제약 로봇 `map.two_tier` 등)은 [`docs/options.md`](options.md) 2절 참조.
 
 ## 3. 규칙 (사용자 합의, 바꾸지 않는다)
@@ -108,7 +110,7 @@
 | `tools/loop_check.py` | 루프 GT 오수락 집계(0.3 m / 5°) |
 | `tools/m6_summary.py`, `m7_profile.py`, `zupt_check.py`, `check_m0.py`, `orb_final_to_tum.py` | M6 시나리오 요약, M7 단계별 시간·연산 프로파일, ZUPT 진단, M0 자체 점검, ORB-SLAM3 결과 변환 |
 | `tests/test_m0`, `test_m1`, `test_m3` ~ `test_m7` | 단위 테스트 7개(`ctest`). `test_m3`는 사전적분, 정렬, `ImuCost`·`PosePriorCost` 야코비안(수치 미분 대조), EuRoC 실데이터 일관성(`LS_DATA` 필요). `test_m5`는 지도 저장·로드와 손상 파일 거부, `test_m7`은 자체 커널 |
-| `config/` | 공식 프리셋 `m7_euroc.cfg`, `m7_robot.cfg`, `m7_robot_wheel.cfg`(현재 기본). `m2_gftt.cfg`, `m3{,p}_{euroc,robot}.cfg`, `m4_{euroc,robot}.cfg`, `m5_robot{,_wheel}.cfg`, `m6_*.cfg`는 상속 체인·과거 기준선용. `seg_init.txt` |
+| `config/` | 공식 테스트 기준선 `uav_imu_mono.cfg` · `ugv_wheel_imu_mono.cfg` 및 센서 파생 `uav_imu_{stereo,mono_tof}.cfg` · `ugv_wheel_imu_{stereo,tof,lidar}.cfg`. 과거 마일스톤 기준선·상속 체인용 `m2_gftt.cfg`~`m7_{euroc,robot,robot_wheel}.cfg`, `seg_init.txt` |
 | `results/M<n>/` | 커밋되는 평가 표·CSV. `results/runs/`의 원시 실행은 커밋하지 않는다 |
 
 ### 5.3 `System` 처리 흐름 (`slam/system*.cpp`)
@@ -149,7 +151,8 @@ docker/run.sh "cmake -S . -B build -G Ninja && cmake --build build && ctest --te
 ```
 
 ```bash
-docker/run.sh "scripts/run_set.sh NAME --seqs euroc -j 4 -- --config /light_slam/config/m7_euroc.cfg --set KEY=VALUE"
+docker/run.sh "scripts/run_set.sh NAME --seqs euroc -j 4 -- --config /light_slam/config/uav_imu_mono.cfg --set KEY=VALUE"
+docker/run.sh "scripts/run_set.sh NAME --seqs openloris -j 4 -- --config /light_slam/config/ugv_wheel_imu_mono.cfg --set KEY=VALUE"
 ```
 
 - `--seqs`: `euroc`(11개), `openloris`(14개), `cid`(2개), 또는 `"SEQ SEQ ..."`.
@@ -267,6 +270,7 @@ docker/run.sh "cd /light_slam && build/apps/run_seq --seq /data/euroc/V1_01_easy
 - **2026-12-19 `vi.init_ba_prior`·`vi.realign_keep_g` 재판정 (둘 다 기본 `0` 유지):** `vi.init_ba_prior`는 `MH_02` `ate6` 3~4.7× 악화(`01dd6ed`). `vi.realign_keep_g`는 거부 시 점검 이력 초기화 버그(`if (applied)`)를 수정했으나 섭동 25회에서 `MH_05` `ate6 0.219→0.332 m` 악화로 기각.
 - **2026-12-20 IMU 체인 끊김 2차 정교화 (`vi.gap_propagate=3`, `vi.ba_acc_gap_k`):** `m7_euroc.cfg`(`kf.dc_max_s=0.3`) 기준 클린 11 단절 0건, 섭동 25회 16/25 run(23건) 확인 후, 갭 뒤 첫 정상 구간 `(kf, kf_next)` 포즈·사전적분 역산 초기 속도(`gp3`)와 갭 직후 국소 공분산 완화(`ba_acc_gap_k`) 구현·검증(`ctest` 7/7, 기본값 바이트 동일). `gp3`는 클린 11 바이트 동일(저조도 회귀 0)·섭동 25 리셋 `38→36`·최악 `max_ate6 0.656→0.420 m`(−36%)·`V1_02 −13.7%`이나 MH `rpe1` 상승(`3.88→4.37%`, `acc_k=5` 과신)으로 기본 `0` opt-in 유지(`gp3+gap_k=5`는 `MH_05` 최악 `1.038 m` 상승으로 기본 `0`).
 - **2026-12-20 거리 대역별 점 역할 분리 (`map.close_ratio`, `map.close_m`, `ba.grid_depth_bal`):** `ba.grid_depth_bal=1`은 `ba.max_pts_grid=800` EuRoC 4종에서 리셋 `9→8`·`V1_03` `ate6 −9.7%`/`rev_t90 −27.6%`·`V2_03` `ate6 −14.1%`/`rev_t90 −33.9%` 전면 개선(`max_pts_grid` 권장 동반 opt-in). `map.close_ratio=0.5, map.close_m=0.8`은 로봇 4종 리셋 `43→36`(−16.3%)·`frame_ms` p50 −27~−41% 개선(EuRoC는 악화 → 로봇 전용 opt-in, 기본 `0`).
+- **2026-12-20 UAV / UGV 공식 프리셋 체계 정비:** `config/mav_imu_*.cfg` → `config/uav_imu_{mono,stereo,mono_tof}.cfg`로 개명하고, 대응하는 지상 휠 로봇 프리셋 `config/ugv_wheel_imu_{mono,stereo,tof,lidar}.cfg` 4종 신설(전체 7종 `run_seq` 검증 통과). 향후 기본 테스트 기준선은 **`config/uav_imu_mono.cfg`**(UAV)와 **`config/ugv_wheel_imu_mono.cfg`**(UGV)로 통일.
 
 **다음 세션 이어서 할 일 (우선순위 순):**
 1. **`kf.decouple` KF 조건 보강:** `slam/system_track.cpp` `need_keyframe_dc()`에 (a) 새 영역 커버리지(추적 맵포인트의 8×6 격자 점유율이 낮거나 빈 셀이 늘면 KF), (b) 시간 상한(예: 마지막 KF 뒤 0.3 s), (c) stereo일 때 더 엄격한 조건을 옵션으로 추가. 끌 때 바이트 동일은 `build_base_src/pilot_dc.sh`(스냅샷 이름만 바꿈)로 확인.

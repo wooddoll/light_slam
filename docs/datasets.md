@@ -224,7 +224,7 @@ light_slam이 개발·판정에 쓰는 데이터셋의 특징, 바꾼 것, 주�
 
   - `ate6`이 `uzh_mo`/`uzh_st2`보다 커 보이는 시퀀스는 예전 실행이 리셋으로 어려운 구간을 평가에서 빼서다(cov 0.2~0.7 → 1.00).
   - **처리 시간이 문제다:** `forward_7`은 비행 구간 프레임의 46%가 KF가 되고(KLT `klt.kf_ratio` 트리거 → ORB 프레임 → 무조건 KF), 지역 KF 350개·`fuse_ms` KF당 1.3~2.2 s로 mono 2520 s·stereo 2309 s(실시간 106 s). `klt.kf_ratio` 0.5/0.6은 빠르지만 정확도가 무너졌고(`results/M7/uzh_kr.csv`), KF만 분리한 `kf.decouple=1`은 총 시간 4204→1162 s(mono)·4527→813 s(stereo)지만 stereo `forward_6` `ate6` 2.4 m로 아직 실험적이다(`reports/M7.md` §8.28).
-- **고속·밀집 실내 백엔드 병목 분석 및 최적화 (2026-12-18, `indoor_forward_5` / `mav_imu_mono.cfg`):**
+- **고속·밀집 실내 백엔드 병목 분석 및 최적화 (2026-12-18, `indoor_forward_5` / `uav_imu_mono.cfg`):**
   - **원인 재진단 (`sys.async=0` 프로파일링):** Local BA(`ba_ms`) 자체는 `ba.max_free=15`·`max_fixed=20`·`max_pts_grid=800`으로 상한 고정되어 후반에도 ~65–72 ms/KF로 폭증하지 않는다. 실제 백엔드 과부하의 주범은 3가지였다:
     1. **`fuse_ms` 폭증 (1.3 → 434.8 ms/KF):** `fuse_neighbors()`가 1차 20 + 2차 5씩(최대 ~120 KF) 전체에 `Map::update_covis(t)`를 호출하고, `update_covis`가 매 호출마다 모든 이웃의 `ordered`를 `std::map::at` 비교자로 재정렬해 $O(T \cdot D^2 \log D)$로 폭증.
     2. **`vi_ms` 5초 주기 스파이크 (최대 1,793 ms):** 일반 `vi_check`가 서브샘플링 없이 최근 10초 창 전체 KF(고속 비행 시 70~105개)를 `vi_init_align` 밀집 `JacobiSVD`($O(n^3)$)에 투입.
