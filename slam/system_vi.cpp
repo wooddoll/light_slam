@@ -469,7 +469,7 @@ void System::vi_propagate(KeyFrame *prev, KeyFrame *kf)
             return;
         }
         if (out_) out_->event("vi propagate gap at %.3f: %.2f s (mode %d)\n", kf->t, dt, p_.vi_gap_propagate);
-        if (p_.vi_gap_propagate == 2) {
+        if (p_.vi_gap_propagate == 2 || p_.vi_gap_propagate == 3) {
             const SE3 T_prev = prev->T_cw.inv() * cam_.T_bc.inv();
             const SE3 T_cur = kf->T_cw.inv() * cam_.T_bc.inv();
             const Vec3 v = (T_cur.t - T_prev.t) / dt;
@@ -477,14 +477,34 @@ void System::vi_propagate(KeyFrame *prev, KeyFrame *kf)
             kf->v = v;
             kf->ba = prev->ba, kf->bg = prev->bg;
             kf->has_imu = true;
+            kf->imu_gap = true;
             return;
         }
+        kf->imu_gap = true;
     }
     const std::vector<ImuSample> imu = vi_imu_to(kf->t);
     ImuPreint pre;
     if (!preintegrate(imu, prev->t, kf->t, prev->ba, prev->bg, imu_noise_default(), &pre)) {
         if (out_) out_->event("vi chain break at %.3f: preintegrate failed (dt %.2f s)\n", kf->t, dt);
         return;
+    }
+    if (prev->imu_gap && dt <= p_.vi_ba_max_dt) {
+        prev->imu_gap = false;
+        kf->imu_after_gap = true;
+        if (p_.vi_gap_propagate == 3 && pre.dt > 1e-3) {
+            const SE3 T_prev = prev->T_cw.inv() * cam_.T_bc.inv();
+            const SE3 T_cur = kf->T_cw.inv() * cam_.T_bc.inv();
+            const Vec3 G(0, 0, -9.81);
+            const Vec3 v_i = (T_cur.t - T_prev.t - 0.5 * G * pre.dt * pre.dt - T_prev.R * pre.dp) / pre.dt;
+            const Vec3 v_j = v_i + G * pre.dt + T_prev.R * pre.dv;
+            if (v_i.allFinite() && v_j.allFinite() && v_i.norm() < 20.0 && v_j.norm() < 20.0) {
+                prev->v = v_i;
+                kf->v = v_j;
+                kf->ba = prev->ba, kf->bg = prev->bg;
+                kf->has_imu = true;
+                return;
+            }
+        }
     }
     const Mat3 R_wb = (prev->T_cw.inv() * cam_.T_bc.inv()).R;
     kf->v = prev->v - Vec3(0, 0, 9.81) * pre.dt + R_wb * pre.dv;

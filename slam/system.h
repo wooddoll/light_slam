@@ -146,7 +146,7 @@ struct SystemParams {
     // checks (|log ratio| > vi_gate_jump, check gravity < vi_gate_grav) or turns non-positive is reset
     bool vi_ba = false;           // IMU factors in the local BA after the alignment (M3 step 4)
     double vi_ba_max_dt = 1.0;    // longest keyframe gap with an IMU factor (s)
-    int vi_gap_propagate = 0;          // 0 = chain stops, 1 = preintegrate across gap, 2 = visual delta v
+    int vi_gap_propagate = 0;          // 0 = chain stops, 1 = preintegrate across gap, 2 = visual delta v, 3 = short-interval exact v init
     bool track_vi_pred_stale = false;  // no keyframe IMU state: stop the frame prediction
     double vi_imu_keep_s = 15;    // IMU kept after the alignment (local BA reach)
     // delayed refinement (M3 step 4b): a stable, trusted check (two consecutive scales within
@@ -162,6 +162,7 @@ struct SystemParams {
     double vi_static_px = 2.0, vi_static_min_s = 0.5;
     double vi_ba_acc_k = 15, vi_ba_gyr_k = 7;  // vi.ba noise inflation (imu_noise_default)
     double vi_ba_acc_dt_k = 0.0;               // > 0: scale acc_n by (1 + k * dt) per IMU factor
+    double vi_ba_acc_gap_k = 0.0;              // > 0: scale acc_n by (1 + k) only on first IMU factor after a gap
     int vi_ba_fixed_max = -1;                  // >= 0: cap fixed_kfs in local_ba when vi.ba is active
     double vi_init_ba_prior = 0.0;             // > 0: MAP prior sigma on ba in vi_init_align (when estimate_ba)
     double vi_zupt_q = 0.5;                    // vi.zupt flow quantile

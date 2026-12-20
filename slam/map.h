@@ -79,6 +79,8 @@ public:
     // visual-inertial state (vi.init, M3): world velocity (m/s), biases; valid after the alignment
     bool has_imu = false;
     bool imu_break = false;  // do not link an IMU factor to the temporal predecessor (e.g. after relocalization)
+    bool imu_gap = false;    // created right after a gap > vi.ba_max_dt (pending short-interval velocity init)
+    bool imu_after_gap = false;  // first normal KF after an imu_gap KF (for optional local covariance relaxation)
     bool still = false;  // created while the camera was still (vi.zupt): zero-velocity prior
     bool has_wheel = false;
     double wheel_vx = 0.0, wheel_wz = 0.0;

@@ -209,6 +209,7 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
             if (!ki->has_imu || idt > imu->max_dt) continue;
             ImuNoise n_eff = imu->noise;
             if (imu->acc_dt_k > 0.0 && idt > 0.0) n_eff.acc_n *= (1.0 + imu->acc_dt_k * idt);
+            if (imu->acc_gap_k > 0.0 && kj->imu_after_gap) n_eff.acc_n *= (1.0 + imu->acc_gap_k);
             ImuPreint pre;
             if (!preintegrate(*imu->imu, ki->t, kj->t, ki->ba, ki->bg, n_eff, &pre)) continue;
             if (!poses.count(ki)) {  // predecessor outside the window: fixed
@@ -499,6 +500,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             if (!ki->has_imu || idt > imu->max_dt) continue;
             ImuNoise n_eff = imu->noise;
             if (imu->acc_dt_k > 0.0 && idt > 0.0) n_eff.acc_n *= (1.0 + imu->acc_dt_k * idt);
+            if (imu->acc_gap_k > 0.0 && kj->imu_after_gap) n_eff.acc_n *= (1.0 + imu->acc_gap_k);
             ImuPreint pre;
             if (!preintegrate(*imu->imu, ki->t, kj->t, ki->ba, ki->bg, n_eff, &pre)) continue;
             if (!ci.count(ki)) add_cam(ki, false);  // predecessor outside the window: fixed

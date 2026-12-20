@@ -122,7 +122,7 @@ void SystemParams::declare(Config *c)
     c->declare("vi.check_max_kfs", "30", "vi.check_s: evenly subsample non-provisional check window to at most this many keyframes (0 = no cap)");
     c->declare("vi.ba", "0", "IMU factors (velocity, shared-rate biases) in the local BA after vi.init (1 = on)");
     c->declare("vi.ba_max_dt", "1.0", "vi.ba: longest keyframe gap with an IMU factor (s)");
-    c->declare("vi.gap_propagate", "0", "vi.ba: keyframe after a gap > vi.ba_max_dt still keeps has_imu (no IMU factor across the gap); 0 = chain stops there, 1 = preintegrate across gap, 2 = re-init velocity from visual pose delta");
+    c->declare("vi.gap_propagate", "0", "vi.ba: keyframe after a gap > vi.ba_max_dt still keeps has_imu (no IMU factor across the gap); 0 = chain stops there, 1 = preintegrate across gap, 2 = re-init velocity from visual pose delta, 3 = invert exact velocity on next short KF interval");
     c->declare("track.vi_pred_stale", "0", "track.vi_pred: a VI keyframe without an IMU state stops the frame prediction until the next one (0 = keep integrating; M7 8.27: neutral)");
     c->declare("vi.imu_keep_s", "15", "IMU samples kept after the alignment (s)");
     c->declare("vi.realign", "0", "apply a stable, trusted vi.check_s alignment to the whole map (scale, gravity, velocities, biases; 1 = on)");
@@ -135,6 +135,7 @@ void SystemParams::declare(Config *c)
     c->declare("vi.static_min_s", "0.5", "vi.static: shortest still interval used");
     c->declare("vi.ba_acc_k", "15", "vi.ba: accelerometer white noise inflation over the EuRoC datasheet 2.0e-3 (imu_noise_default: 15)");
     c->declare("vi.ba_acc_dt_k", "0", "vi.ba: scale acc_n by (1 + k * dt) per IMU factor (0 = off)");
+    c->declare("vi.ba_acc_gap_k", "0", "vi.ba: scale acc_n by (1 + k) only on first IMU factor after a gap > vi.ba_max_dt (0 = off)");
     c->declare("vi.ba_gyr_k", "7", "vi.ba: gyro white noise inflation over the EuRoC datasheet 1.6968e-4 (imu_noise_default: 7)");
     c->declare("vi.ba_fixed_max", "-1", "M5: cap fixed_kfs in local_ba when vi.ba is active (-1 = default ba.fixed, 1 = gauge anchor only)");
     c->declare("vi.init_ba_prior", "0", "M5: MAP prior sigma on ba in vi_init_align when estimate_ba is true (0 = off)");
@@ -619,6 +620,7 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_gate = c.integer("vi.gate") != 0;
     p.vi_ba_acc_k = c.num("vi.ba_acc_k");
     p.vi_ba_acc_dt_k = c.num("vi.ba_acc_dt_k");
+    p.vi_ba_acc_gap_k = c.num("vi.ba_acc_gap_k");
     p.vi_ba_gyr_k = c.num("vi.ba_gyr_k");
     p.vi_ba_fixed_max = c.integer("vi.ba_fixed_max");
     p.vi_init_ba_prior = c.num("vi.init_ba_prior");
