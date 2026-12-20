@@ -7,6 +7,8 @@ OPENLORIS_SEQS=(office1-1 office1-2 office1-3 office1-4 office1-5 office1-6 offi
                 home1-1 home1-2 home1-3 home1-4 home1-5 cafe1-1 cafe1-2)
 CID_SEQS=(cid_apartment1_3 cid_office_3)  # CID-SIMS (tools/cidsims_to_asl.py), docs/datasets.md
 UZH_SEQS=(uzh_indoor_forward_5 uzh_indoor_forward_6 uzh_indoor_forward_7 uzh_indoor_forward_9 uzh_indoor_forward_10)  # UZH-FPV (tools/uzhfpv_to_asl.py)
+UAV_SEQS=("${EUROC_SEQS[@]}" "${UZH_SEQS[@]}")       # Official UAV test set (16 seqs: EuRoC 11 + UZH-FPV 5)
+UGV_SEQS=("${OPENLORIS_SEQS[@]}" "${CID_SEQS[@]}")   # Official UGV test set (16 seqs: OpenLORIS 14 + CID-SIMS 2)
 # stability set (dev_plan 1.3): start offset 0..4 s x drop seed 1,2 at 5 % frame drop
 PERTURB_OFFSETS=(0 1 2 3 4)
 PERTURB_SEEDS=(${LS_PERTURB_SEEDS:-1 2})  # override: LS_PERTURB_SEEDS="3 4"

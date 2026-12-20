@@ -94,7 +94,7 @@
 | `apps/run_seq.cpp` | 시퀀스 1개를 결정적으로 1회 실행(`sys.async=0`이면 단일 스레드). `run_seq --seq DIR --out DIR [--config F] [--set k=v ...] [--start-offset S] [--drop-seed K --drop-prob P] [--gap T,D] [--blackout T,D ...] [--commit H]`. 인자 없이 실행하면 모든 옵션과 설명을 출력한다 |
 | `apps/vi_init_eval.cpp` | 기존 실행의 KF 창으로 정렬을 오프라인 평가(`results/M3/vi_init.md`) |
 | `scripts/run_set.sh` | 설정 하나를 시퀀스 세트로 실행(6.1절) |
-| `scripts/lib.sh` | 시퀀스 목록(`EUROC_SEQS`, `OPENLORIS_SEQS`, `CID_SEQS`), 섭동 정의, 데이터 경로 |
+| `scripts/lib.sh` | 시퀀스 목록(`UAV_SEQS` = EuRoC 11 + UZH-FPV 5, `UGV_SEQS` = OpenLORIS 14 + CID 2; 개별 `EUROC_SEQS`, `UZH_SEQS`, `OPENLORIS_SEQS`, `CID_SEQS`), 섭동 정의, 데이터 경로 |
 | `scripts/run_seg.sh` | 초기화 구간 단위 테스트(`config/seg_init.txt`, `tools/seg_summary.py`, M2 6.2절) |
 | `scripts/m0.sh`, `import_baselines.sh`, `run_orbslam3_mono.sh` | M0 하네스, vio_test 기준선 가져오기, ORB-SLAM3 단안 기준선 |
 | `scripts/run_m6_scenarios.sh` | M6 암전(`--blackout`)·kidnapped(`--gap`) 시나리오 |
@@ -151,11 +151,11 @@ docker/run.sh "cmake -S . -B build -G Ninja && cmake --build build && ctest --te
 ```
 
 ```bash
-docker/run.sh "scripts/run_set.sh NAME --seqs euroc -j 4 -- --config /light_slam/config/uav_imu_mono.cfg --set KEY=VALUE"
-docker/run.sh "scripts/run_set.sh NAME --seqs openloris -j 4 -- --config /light_slam/config/ugv_wheel_imu_mono.cfg --set KEY=VALUE"
+docker/run.sh "scripts/run_set.sh NAME --seqs uav -j 4 -- --config /light_slam/config/uav_imu_mono.cfg --set KEY=VALUE"
+docker/run.sh "scripts/run_set.sh NAME --seqs ugv -j 4 -- --config /light_slam/config/ugv_wheel_imu_mono.cfg --set KEY=VALUE"
 ```
 
-- `--seqs`: `euroc`(11개), `openloris`(14개), `cid`(2개), 또는 `"SEQ SEQ ..."`.
+- `--seqs`: **`uav`**(EuRoC 11 + UZH-FPV 5 = 16개), **`ugv`**(OpenLORIS 14 + CID 2 = 16개), 또는 개별 `euroc`(11개), `uzh`(5개), `openloris`(14개), `cid`(2개), `"SEQ SEQ ..."`.
 - `--perturb`: 섭동 세트. 결과는 `results/runs/NAME.p/o<오프셋>_s<시드>/<seq>/`. NAME에 `.p`를 붙이지 않는다.
 - `LS_BIN=/light_slam/build_snap/run_seq_gNN`: 고정 바이너리로 실행(6.5절). 지정하지 않으면 `build/apps/run_seq`.
 - `LS_PERTURB_SEEDS="1 2 3 4"`: 판정용 섭동 100회(기본은 시드 1, 2로 50회).
@@ -193,13 +193,15 @@ python3 tools/eval.py --root results/runs --names '(asj_sync|NAME)' --csv out.cs
   - `frame_ms50/90/max`, `kf_ms50/90`, `n_kf`
 - **붕괴(collapse):** `--sim3` 평가에서 `sdrift90 > 30%`. 침묵 발산이며 대원칙 1 위반이다.
 
-### 6.4 판정 세트와 절차
+### 6.4 판정 세트와 절차 (2026-12-20 기준: UAV / UGV 분리)
 
-| 세트 | 명령 | 기준 실행 |
+| 세트 | 명령 | 구성 |
 |---|---|---|
-| 깨끗한 EuRoC 11 | `run_set.sh NAME --seqs euroc -j N -- --config .../m7_euroc.cfg ...` | `asj_sync` (g75, M7 §8.13; 이전 `m7_full_euroc`, `m4l3`) |
-| 로봇 16 | `--seqs openloris`와 `--seqs cid`를 `m7_robot.cfg`로 | `asj_sync` (이전 `m7_full_robot`, `m4l3`) |
-| 섭동 100 | `LS_PERTURB_SEEDS='1 2 3 4' run_set.sh NAME --perturb --seqs "V1_02_medium V1_03_difficult V2_03_difficult MH_03_medium MH_05_difficult" -j N -- --config .../m7_euroc.cfg ...` | `asj_sync.p` (리셋 199, 리셋 난 실행 68, 붕괴 0; 이전 `m4l3.p` 147/70/0) |
+| **UAV 클린 16** | `run_set.sh NAME --seqs uav -j N -- --config /light_slam/config/uav_imu_mono.cfg ...` | EuRoC 11 + UZH-FPV 5 (`uav_imu_mono.cfg` 기준) |
+| **UAV 섭동 100** | `LS_PERTURB_SEEDS='1 2 3 4' run_set.sh NAME --perturb --seqs "V1_02_medium V1_03_difficult V2_03_difficult MH_03_medium MH_05_difficult" -j N -- --config /light_slam/config/uav_imu_mono.cfg ...` | EuRoC 대표 5종 × 5 오프셋 × 4 시드 |
+| **UGV 클린 16** | `run_set.sh NAME --seqs ugv -j N -- --config /light_slam/config/ugv_wheel_imu_mono.cfg ...` | OpenLORIS 14 + CID-SIMS 2 (`ugv_wheel_imu_mono.cfg` 기준) |
+
+*(과거 마일스톤 M7 기준선: `asj_sync` / `m7_euroc.cfg` / `m7_robot_wheel.cfg`)*
 
 여러 세트를 한 번에 돌릴 때는 `run_set.sh`를 세트별로 잇달아 돌리지 않고, 모든 실행을 한 큐에 긴 시퀀스부터 넣어 `xargs -P N`으로 돌린다(예: M7 §8.13 `asj_*`). 긴 실행은 `docker/run.sh`가 `-i`로 표준입력을 연결하므로 `setsid nohup ... > LOG 2>&1 < /dev/null &`로 백그라운드 실행한다.
 
@@ -270,7 +272,7 @@ docker/run.sh "cd /light_slam && build/apps/run_seq --seq /data/euroc/V1_01_easy
 - **2026-12-19 `vi.init_ba_prior`·`vi.realign_keep_g` 재판정 (둘 다 기본 `0` 유지):** `vi.init_ba_prior`는 `MH_02` `ate6` 3~4.7× 악화(`01dd6ed`). `vi.realign_keep_g`는 거부 시 점검 이력 초기화 버그(`if (applied)`)를 수정했으나 섭동 25회에서 `MH_05` `ate6 0.219→0.332 m` 악화로 기각.
 - **2026-12-20 IMU 체인 끊김 2차 정교화 (`vi.gap_propagate=3`, `vi.ba_acc_gap_k`):** `m7_euroc.cfg`(`kf.dc_max_s=0.3`) 기준 클린 11 단절 0건, 섭동 25회 16/25 run(23건) 확인 후, 갭 뒤 첫 정상 구간 `(kf, kf_next)` 포즈·사전적분 역산 초기 속도(`gp3`)와 갭 직후 국소 공분산 완화(`ba_acc_gap_k`) 구현·검증(`ctest` 7/7, 기본값 바이트 동일). `gp3`는 클린 11 바이트 동일(저조도 회귀 0)·섭동 25 리셋 `38→36`·최악 `max_ate6 0.656→0.420 m`(−36%)·`V1_02 −13.7%`이나 MH `rpe1` 상승(`3.88→4.37%`, `acc_k=5` 과신)으로 기본 `0` opt-in 유지(`gp3+gap_k=5`는 `MH_05` 최악 `1.038 m` 상승으로 기본 `0`).
 - **2026-12-20 거리 대역별 점 역할 분리 (`map.close_ratio`, `map.close_m`, `ba.grid_depth_bal`):** `ba.grid_depth_bal=1`은 `ba.max_pts_grid=800` EuRoC 4종에서 리셋 `9→8`·`V1_03` `ate6 −9.7%`/`rev_t90 −27.6%`·`V2_03` `ate6 −14.1%`/`rev_t90 −33.9%` 전면 개선(`max_pts_grid` 권장 동반 opt-in). `map.close_ratio=0.5, map.close_m=0.8`은 로봇 4종 리셋 `43→36`(−16.3%)·`frame_ms` p50 −27~−41% 개선(EuRoC는 악화 → 로봇 전용 opt-in, 기본 `0`).
-- **2026-12-20 UAV / UGV 공식 프리셋 체계 정비:** `config/mav_imu_*.cfg` → `config/uav_imu_{mono,stereo,mono_tof}.cfg`로 개명하고, 대응하는 지상 휠 로봇 프리셋 `config/ugv_wheel_imu_{mono,stereo,tof,lidar}.cfg` 4종 신설(전체 7종 `run_seq` 검증 통과). 향후 기본 테스트 기준선은 **`config/uav_imu_mono.cfg`**(UAV)와 **`config/ugv_wheel_imu_mono.cfg`**(UGV)로 통일.
+- **2026-12-20 UAV / UGV 공식 프리셋 및 테스트셋 분리:** `config/mav_imu_*.cfg` → `config/uav_imu_{mono,stereo,mono_tof}.cfg` 개명 + `config/ugv_wheel_imu_{mono,stereo,tof,lidar}.cfg` 신설(`include` 구조, 전체 7종 검증 통과). `scripts/lib.sh`·`scripts/run_set.sh`에 `--seqs uav`(EuRoC 11 + UZH-FPV 5 = 16종)와 `--seqs ugv`(OpenLORIS 14 + CID-SIMS 2 = 16종) 추가. 향후 기본 테스트는 **UAV(`uav_imu_mono.cfg` + `--seqs uav`)**와 **UGV(`ugv_wheel_imu_mono.cfg` + `--seqs ugv`)**로 분리 수행.
 
 **다음 세션 이어서 할 일 (우선순위 순):**
 1. **`kf.decouple` KF 조건 보강:** `slam/system_track.cpp` `need_keyframe_dc()`에 (a) 새 영역 커버리지(추적 맵포인트의 8×6 격자 점유율이 낮거나 빈 셀이 늘면 KF), (b) 시간 상한(예: 마지막 KF 뒤 0.3 s), (c) stereo일 때 더 엄격한 조건을 옵션으로 추가. 끌 때 바이트 동일은 `build_base_src/pilot_dc.sh`(스냅샷 이름만 바꿈)로 확인.
