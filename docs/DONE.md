@@ -1,0 +1,162 @@
+# DONE (`light_slam` 완료 아카이브)
+
+`docs/TODO.md`에서 완료(`✅` / `[x]`)된 마일스톤(M0~M7), 후속 최적화/확장, Ablation, 기각 판정 기록을 옮겨 보관한다.
+진행 중인 할 일과 완료 항목 중 버그 의심·개선 여지 재검증 대상은 [`docs/TODO.md`](TODO.md)에서 관리한다.
+
+---
+
+## M7 후속 완료 과제 (2026-12-13 ~ 2026-12-19)
+
+### 실시간 · DSP · 프론트엔드 · 백엔드
+- [x] **KB4 왜곡 LUT** (`cam.kb4_lut`, `reports/M7.md` 8.7절): 4 KB float32 `theta(td)` LUT + 1-step branchless Newton 보정 (`test_m7` `kb4_lut_err=1.66e-8 px`). `office1-4` 정확도 동일(`ate6 0.041 m`), `total_ms` p50 −4.4% / p90 −9.8% (**PASS**, 기본 `0` opt-in 유지)
+- [x] **BA Powell Dogleg** (`ba.dogleg`, `reports/M7.md` 8.7절·8.20절): 버그 3개 수정 + 전체 공간 정석 구현(`ba.dogleg=2`) + shadow 비교 완료. LM 대비 이득 없음 → **기각(기본 `0` LM 유지)**
+- [x] **추적·매핑 경로 비동기 분리 1차 및 hand-over 수정** (`sys.async`, `run_seq_g75`, `reports/M7.md` 8.7절·8.13절): `thread_local` Arena + 스냅샷 KLT + 백그라운드 KF 스레드 + 상대포즈 hand-over 수정. `sim_ms=150`에서 Robot 16 `sim3` 악화(`0.073→0.185`)로 **기본 `0` 동기 유지** (`sys.async_defer` 기각; 실기 20 Hz 페이싱 재검증은 `TODO.md` 이관)
+- [x] **VI 초기화 움직임 게이트 및 잠정 스케일** (`vi.init_excite`, `vi.scale_prov`, `run_seq_g77`~`g79`, `reports/M7.md` 8.14절·8.22절): `vi.init_excite` 결함 2개 수정 후 EuRoC 이득·robot 악화로 `실험적`(기본 `0`). `vi.scale_prov`도 `실험적`(기본 `0`)
+- [x] **휠-자이로 상대 위치 제약 + 추적 예측 1차** (`wheel.rel`, `track.wheel_pred`, `run_seq_g80w`, `reports/M7.md` 8.16절): Robot 16 리셋 `50→45`·`rpe5` `5.47→5.17%`, `rpe1`/`home1-4` 악화로 `실험적`(기본 `0`, 강도·슬립 후속은 `TODO.md` 이관)
+- [x] **휠 스케일 보정 진단** (`LS_WHEEL_DEBUG`, `tools/wheel_check.py`, `run_seq_g82`, `reports/M7.md` 8.17절): 미끄러짐 2% 이하 확인. `wheel.calib_scale`이 시각 스케일 드리프트를 따라가는 현상 확인 → `m7_robot_wheel.cfg`에서 `0`으로 변경(Robot 16 `rpe5` `5.47→4.99%`, 리셋 `50→32`)
+- [x] **`ba.point` / `track.svo_align` 같은 바이너리 재판정** (`run_seq_g82`, `reports/M7.md` 8.18~8.19절): `ba.point`는 IDM 비슷하나 robot 리셋 `32→56`으로 `xyz` 유지. `svo_align=2`는 EuRoC `rpe5` ×0.92만 → opt-in 유지
+- [x] **자체 `float32` Full Global BA** (`loop.gba=1`, `slam/kernel/gba_kernel.{h,cpp}`, `fb2e63c`, 2026-12-17): Matrix-Free Streaming Schur + 6×6 Schur-Jacobi PCG, Ceres 대비 4.1–6.2× 고속화, 무점프 4-DoF commit (`기본 0 opt-in`)
+- [x] **KLT 탈락 랜드마크 부활** (`klt.revive=1`, `4b57c16`, 2026-12-17): `last-KF` 피라미드 예측 부활(부활률 24–80%), KF −5~−14%, `V1_03` 3.7× 고속화 (`기본 0 opt-in`, `cid_office_3` 표류 개선은 `TODO.md` 이관)
+- [x] **`Config` 선언적 의존성 · `hw.*` HW 구성 키** (`8753d55`, 2026-12-17): `hw.{camera,imu,wheel,depth,lidar}` + `requires()`/`ignored_when()`/`validate()`
+- [x] **`kf.decouple` 조건 보강 및 `m7_euroc.cfg`/`m7_uzh.cfg` 채택** (`kf.dc_max_s=0.3`, `kf.dc_min_cells=20`, 2026-12-19): 클린 EuRoC 11 총 KF −31.5%·`ate6` −16.6%, 섭동 25 리셋 `40→38`, UZH `forward_6` 2.0× 고속화 (전 프리셋 확대 판정은 `TODO.md` 이관)
+- [x] **시각화 옵저버(`VizObserver`) 및 DSP 단일 코어 모의** (`slam/viz_observer.h`, 2026-12-19)
+
+### 로봇 · 정확도 · 다중 센서 확장
+- [x] **중력 정렬 BRIEF 패치** (`front.grav_brief`, `reports/M7.md` 8.8절): EuRoC 루프 −68%(`197→63`)·2 FA, 로봇 리셋 증가 → **기각(기본 `0`)**
+- [x] **경량 동적 물체 마스킹** (`track.dyn_mask`, `reports/M7.md` 8.8절): 로봇 `office1-4` `cov 0.83→0.99`·`cid_office_3` `sdrift90 18.4→4.4%`, EuRoC 고속 블러 리셋 `4→9` → **로봇 opt-in(기본 `0`)**
+- [x] **회전 보상 시차 기반 KF 판단** (`tri.rot_comp_px`, `reports/M7.md` 8.8절): 기존 `tri.min_baseline`+`min_parallax_deg`와 중복(5/6 비트 동일) → **기각(기본 `0`)**
+- [x] **불확실도 기반 탐색 반경** (`track.cov_radius`, `reports/M7.md` 8.8절): EuRoC/로봇 모두 악화 → **기각(기본 `0`)**
+- [x] **원거리 저시차 점 bearing-only 처리** (`tri.bearing_only`, `reports/M7.md` 8.10절, `run_seq_g73`): 평면 로봇 정확도 개선, EuRoC `sim3` 악화·리셋 증가 → **로봇 opt-in(기본 `0`)**
+- [x] **2계층 점 승격** (`map.two_tier`, `reports/M7.md` 8.11절, `run_seq_g74`): `ba_ms` p50 −41~−71%·로봇 0리셋, 고속 EuRoC 리셋 증가 → **연산/메모리 제약 로봇 opt-in(기본 `0`)**
+- [x] **면적 기준 KF 예산** (`kfcull.cell_m=0.5`, `cell_yaw_deg=60`, `cell_max=2`, `reports/M7.md` 8.9절, `run_seq_g72`): 장기 반복 KF −62.6~−83.8%·`total_ms` −40~−54%·`O(Area)` 포화 (**PASS**, 기본 `0` opt-in; `cid_office_3` 리셋/FA 트레이드오프 점검은 `TODO.md` 이관)
+- [x] **Sparse Stereo 1차 구현 및 검증** (`stereo.enable=1`, `stereo.klt_gate=1`, M7 §8.26–8.27, 2026-12-17): mono 대비 EuRoC `ate6` gm ×0.36·리셋 `9→2`, OpenLORIS ×0.43·리셋 `7→0`, 섭동 리셋 `172→57` (잔여 과제는 `TODO.md` 이관)
+- [x] **2D LiDAR 10 Hz 이종결합 1~3차** (`hw.lidar=2d`, `lidar2d.enable=1`, 2026-12-17): OpenLORIS 14종 붕괴 `1→0`, `home1-3` `kf_ate6` −66%, 4-DoF PG 2D 루프 (`기본 0 opt-in`; `office1-2/3/4` 초기 정지 노이즈 점검은 `TODO.md` 이관)
+- [x] **기각 옵션 재검토 완료 항목 (2026-12-15 ~ 12-19):**
+  - `ba.max_pts`/`cull.max_miss` (`ba.max_pts_grid` 대체, `cull.max_miss` opt-in), `ba.dogleg` (기각 유지), `kf.min_frames`/`min_baseline`/`young_kfs`/`weak_ratio` (GFTT+KLT 죽은 경로 확인), `fuse.max_targets` (기각 유지), `vi.ba_fixed_max` (기각 유지), `vi.init_excite` (실험적), `reloc.lost=2` (EuRoC 채택, 로봇 병합 후 realign 과제는 `TODO.md` 이관), `vi.init_ba_prior`·`vi.realign_keep_g` (기각 유지)
+
+---
+
+## 시작 전 결정·확인 (2026-12-05)
+
+- [x] `vio_test` 자산 재사용 방식: **필요할 때 소스 복사**(출처 파일·커밋 hash 기록). 후보: `core/`(`imu`, `ransac2pt`, `hamming`, `pose_only`, `triangulate`, `arena`, `opcount`), `pipeline/posegraph.cpp`
+- [x] 평가 도구: `tools/eval_rpe.py` → `tools/eval.py` 복사·수정 (`reports/M0.md` 3절)
+- [x] 의존성: Eigen 3.4, OpenCV 4.5.4, Ceres 2.2.0 (`vio-ros2:humble` 이미지)
+- [x] 기준선 고정: `vio_test` `7c6288e` E8 runs → `scripts/import_baselines.sh`, `results/M0/baseline_table.md`
+
+---
+
+## M0. 프로젝트 골격 · 기준선 · 평가 하네스 ✅ (`reports/M0.md`)
+
+- [x] CMake 골격 (`slam/`, `apps/`, `tests/`, `tools/`, `scripts/`, `docker/`)
+- [x] 결정적 오프라인 실행기 `run_seq` (단일 스레드, 섭동 옵션), 결정성 바이트 일치 확인
+- [x] 로더: EuRoC(`gt_openvins.csv`), OpenLORIS(`calib.yaml`, `gt_imu.csv`)
+- [x] 출력 규약: `traj.txt`, `kf_traj.txt`, `map_odom.txt`, `events.log`, `timing.csv`, `run.txt`
+- [x] 평가: ATE, RPE 1/5/10 m, 재방문, 리셋, coverage, 시간 (`tools/eval.py`, `summarize.py`, `check_m0.py`)
+- [x] 섭동 세트: 오프셋 0~4 s × 시드 1,2 × 드롭 5% (110회)
+- [x] 기준선 표: E8 VIO / E8 PG(인과적·최종) / ORB-SLAM3 stereo(인과적·최종·루프 끔)
+- [x] OpenLORIS 시간 동기 확인 — M3 완료 (`results/M3/td_check.md`, t265 `td = 7.1 ms`, `imu.td=auto`)
+- [x] 이어 붙인 시퀀스 실행기 — M5 완료 (`Sequence::open_concat()`, `reports/M5.md` 3.1절)
+
+---
+
+## M1. 순수 시각 ORB-SLAM MVP (IMU 없음) ✅ 완화 조건으로 종료 (`reports/M1.md`)
+
+- [x] `Map` / `Keyframe` / `MapPoint` 자료구조 (점당 descriptor `K ≤ 4` + 관측 방향 `n_k` + 거리 범위)
+- [x] 다중 descriptor 추가 규칙 (관측 각도 `> 25–30°` 또는 해밍 `> 35`), 시선 근접 1~2개 비교, 점 간 ratio test
+- [x] 공시 그래프 (가중치 = 공유 MapPoint 수), 1·2차 이웃 조회
+- [x] `SearchLocalPoints`: 투영 + 시야각·거리 필터 + 좁은 반경 매칭
+- [x] 공시 삼각측량: 에피폴라·시차·재투영 검사, 최소 깊이·시차 하한, 다중 뷰 일관성, 생성 점 깊이 분포 진단(`new_depth_ratio`, `tools/depth_check.py`)
+- [x] Ceres 6-DoF 공시 Local BA: 자유 KF + 고정 고리 전체 관측, Huber, 2-pass 3 px drop, BA 후 `R` 정규직교화, `1/d` vs XYZ 옵션
+- [x] MapPoint Culling (3 KF 내 관측 `< 3`, `found/visible < 0.25`), KF Culling (90% 중복)
+- [x] BA 발산 가드 및 `1/d` NaN 결함 수정 (`reports/M1.md` 4절)
+- [x] 스케일 수축 1차: `tri.min_baseline 0.03` + `tri.starve_points 150` 채택 (섭동 붕괴 `11→6`)
+- [x] ORB-SLAM3 순수 단안 기준선 11개 (`reports/M1.md` 7절)
+- [x] 판정: `1/d` vs XYZ — 기본 XYZ 유지 (`reports/M1.md` 6절, M7-2 최종 기각)
+- [x] 기각: `kf.min_frames`, `track.reloc_kfs`, `kf.young_kfs`, `kf.min_baseline`, `track.vel_dt`, `track.jump_ratio`
+
+---
+
+## M2. 비키프레임 KLT 브리지 & 3종 특징점 ✅ (`reports/M2.md`)
+
+- [x] 결정성 결함 수정: 포인터 키 map 순회 → id 순서 (`f7e77b6`)
+- [x] 특징점 설계 1~2단계 GT 매칭 비교: upright = oriented, GFTT 점당 1.3~1.6배 (`reports/M2.md` 4절)
+- [x] 통합 검출기 (`front.detector=gftt`): 3레벨 + 반경 2배에서 깨끗한 11개 ATE −43%, RPE 1 m −42%; KF에서 새 검출 좌표 사용(`gftt.keep_tracks=0`)
+- [x] KLT 실패 후 모션 모델 투영 탐색 `klt.motion_map` (`f7353fb`)
+- [x] `config/m2_gftt.cfg`: 섭동 5×10 붕괴 0, 깨끗한 11개 ATE −51% (`reports/M2.md` 6.1절)
+- [x] 비용 정밀 측정 및 M7-7 자체 GFTT+BRIEF 커널로 `orb_ms` 3.0–4.9× 단축 해소
+- [x] M2 종료 전 점검 (2026-12-07):
+  - 초기화 직후 손실 분석 (`scripts/run_seg.sh`, `reports/M2.md` 6.2절)
+  - 코드 리뷰 잠재 버그 처리: `kf.sync_mps` 기각, `match.level_win` 기각, `search_local` `Xc.z()<=0` 수정, `pyr_` 범위 검증 추가, `map.replace_clean` 옵션화, `RotHist::add` 클램핑 수정
+  - `track.gyro_pred=1` 재판정 유지, `fuse.max_targets` 기각
+  - 영상 밝기 전처리: `img.eq` 기각, `klt.gain=1` 채택 (`reports/M2.md` 6.4절), `klt.gain_max=0.3` 기각
+  - `track.pose_passes` (`4` 기각, 기본 `2` 유지)
+  - 섭동 100회 붕괴 0/100 해소 (M3/M6/M7 건강 게이트 + `coast_output` 가드)
+
+---
+
+## M3. IMU 통합 & 2단계 초기화 ✅ (`reports/M3.md`)
+
+- [x] 오프라인 IMU 신뢰도·적분 신뢰도 GT 평가 (`results/M3/imu_check.md`, `tools/imu_check.py`)
+- [x] OpenLORIS 시간 오프셋 확인 (`results/M3/td_check.md`, `imu.td=auto` = 7.1 ms)
+- [x] 사전적분 이식 (`vio_test` `7c6288e`, `double` 복사, 단위 테스트)
+- [x] 2단계 초기화(`vi_init`), 건강 게이트(`vi.gate`), Local BA IMU 인자(`vi.ba`), 지연 재정렬(`vi.realign`)
+- [x] 정지 시작 IMU 초기화 + 플랫폼별 설정 분리 (`config/m3_robot.cfg`, `config/m3_euroc.cfg`)
+- [x] `track.vi_bg` (중립 기각), `track.vi_pred=2` + `track.vi_prior_weak=50` + `track.vi_coast_s=0.5` 결합 판정 → **채택 (`config/m3p_*.cfg`, 섭동 리셋 `263→189`, 붕괴 0)**
+- [x] 다중 프레임 초기화 (`init.multi`, `init.sfm` + `vi.init_guard`, `reports/M7.md` 8.5~8.6절, 기본 `0` opt-in)
+
+---
+
+## M4. MIH 루프 클로저 & 4-DoF Pose Graph ✅ (`reports/M4.md`, 2026-12-11)
+
+- [x] 시작 게이트: 실제 지도 재방문 매칭 재현율 확인 (`tools/revisit_recall.py`, 통과)
+- [x] 리셋 시 직전 지도 재위치 (`slam/mih.{h,cpp}`, `reloc.prev=1`, 섭동 리셋 `189→149`)
+- [x] 증분 MIH + 2-point 4-DoF PnP + 2회 연속 일치 + yaw 2° 게이트 + 경쟁 가설 검사 (`slam/pnp4dof.{h,cpp}`)
+- [x] `loop.fuse=1` A/B 판정 → **기각(기본 off 유지)**
+- [x] 4-DoF Pose Graph + `map → odom` 분리 출력 (`slam/pose_graph.{h,cpp}`, `loop.enable=1` 채택 → `config/m4_*.cfg`)
+- [x] GT 오수락 검사 및 ZYX Euler 짐벌락 수정(world-+z twist yaw): EuRoC 11 `0/261`, 섭동 100 `0/2,755`
+- [x] 비용 최적화: 하드웨어 `popcnt` + 연령 게이트 + 대표 descriptor 색인으로 idle `loop_ms` p50 `46.2–51.0 → 1.66–6.72 ms`
+
+---
+
+## M5. 장기 주행 & 다중 세션 ✅ (`reports/M5.md`, 2026-12-11)
+
+- [x] 이어 붙인 시퀀스 실행기 (`Sequence::open_concat()`, `MH_01→05`, `V1_01→03`, `V2_01→03` 붕괴 0)
+- [x] 지도 직렬화 (`Map::save`/`load`, `LSMAP001`) 및 재세션 재위치 (교차 루프 GT 오수락 `0/41`)
+- [x] OpenLORIS + CID 로봇 16개 평가 및 ZUPT 재설계 (**채택 → `config/m5_robot.cfg`**)
+- [x] `cid_office_3` 고정 KF 스케일 구속 검증(`vi.ba_fixed_max=1` 기각), 어안 KLT 예측(`klt.pred_distort` 기각), `cull.max_miss`/`ba.max_pts` 검증
+- [x] 휠 오도메트리 약결합 (`wheel.init`, `WheelVelCost`, 슬립 감지 `wheel.slip_w`/`slip_v`, **채택 → `config/m5_robot_wheel.cfg`**, 루프 오수락 `0/275`)
+- [x] 바닥 높이 반사점 필터 (`tri.floor_z`, 광택 바닥 전용 opt-in)
+- [x] 메모리·KF당 시간 O(1) 확인 (M7-11 Streaming Schur DMA 작업셋 피크 `202.3 KB < 256 KB IDM`)
+
+---
+
+## M6. 추적 실패 복구 ✅ (`reports/M6.md`, 2026-12-12)
+
+- [x] Health Gate (`health.max_ba_reject`, `max_vel`, `max_dp`, `max_ba`, `max_bg`, `scale_hard`)
+- [x] IMU-only coast-through(`track.vi_coast_s=0.6`) + 출력 상태·6-DoF 포즈 공분산(`out.state=1`, `state.csv`, `track.coast_output=1`)
+- [x] 원시 IMU `up_c` 2-point 4-DoF PnP 재위치 (`reloc.pnp4=1`, `bo30` 5/5 100% 복구)
+- [x] Atlas식 서브맵 분할·병합 (`submap.max_count=4`, `submap.max_kfs=400`, `submap.merge=1`)
+- [x] 암전(`0.5 s`/`3.0 s`)·kidnapped(`8 s`/`15 s`) 24회 붕괴 **0**, 클린 27개 루프 GT 오수락 **0/473** (**채택 → `config/m6_*.cfg`**)
+
+---
+
+## M7. 자체 커널 치환 & DSP 프로파일링 ✅ (`reports/M7.md`, 2026-12-12 ~ 12-13)
+
+- [x] **M7-1 ~ M7-5 (1차 BA/Pose-only 치환):** `slam/kernel/ba_kernel.{h,cpp}` (`float32` + Arena, hot path 동적 할당 0), `ba.point=xyz` 주력 채택, `[vb, poses]` + `ldlt_factor_env`, `ba.model_stop=2e-4`, 1 GOPS DSP p90 점유율 55.4%
+- [x] **M7-6 (자체 KLT + 광도 보정):** `slam/kernel/klt_kernel.{h,cpp}`, `klt.photo=mean_norm` 채택 (`pyr_ms` 8×, `lk_ms` 13–23% 단축)
+- [x] **M7-7 (자체 GFTT + upright BRIEF):** `slam/kernel/feat_kernel.{h,cpp}` (`orb_ms` 3.0–4.9× 단축)
+- [x] **M7-8 (자체 카메라 왜곡·P3P):** `slam/camera.{h,cpp}` (`cam.kernel=own`), `slam/kernel/pnp_kernel.{h,cpp}` (Lambda Twist P3P + MSAC), hot path Ceres/OpenCV 호출 **0** 달성
+- [x] **M7-9 (`ba.cull_sigma` 기각 & `coast_output` 속도 가드 수정):** `MH_05` 섭동 2건 해소 → 섭동 100회 붕괴 **0/100**
+- [x] **M7-10 (풀스택 27개 통합 판정):** `config/m7_{euroc,robot,robot_wheel}.cfg` 채택, 전체 연산 `1,319 MOPS`
+- [x] **M7-11 (256 KB IDM 최적화):** Streaming Schur + Packed `S` (DMA 작업셋 `202.3 KB`), `ba.max_pts_grid` (`grid=600+free=12` 전체 Arena `205.4 KB`)
+
+---
+
+## 완료된 Ablation 및 `considerations` 기각 아카이브
+
+- [x] MIH 조각 비트 수 (`loop.mih_bits` 12/14/16): 16-bit 기본, 14-bit(`2.25 MB`) 저메모리 파레토
+- [x] 점당 descriptor 수 (`map.max_desc` 1/2/4): EuRoC 기본 `4`, 평면 로봇 `1` opt-in
+- [x] 고정 고리 크기 (`ba.max_fixed` 8/15/20): 기본 `20` 유지
+- [x] `vio_test` 이식 재확인: `ba_marginalize` 미사용, BA/Pose-only 후 `SE3::orthonormalize()` 적용 완료
+- 기각 (`considerations` `dd66c53` 2.1-12): MSCKF식 비키프레임 갱신 (현재 pose-only + KF BA 구조와 부합하지 않음)
+- 보류(자체 커널 필요/효과 미미, `dd66c53`): host-KF 패치 정합(2.1-2, KF 새 검출로 연쇄 드리프트 영향 작음), ZNCC KLT(2.1-4, `klt.photo=mean_norm` 채택), 확률적 depth filter(2.1-9), edgelet(2.1-10)
