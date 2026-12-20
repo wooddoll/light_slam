@@ -77,7 +77,8 @@ def gt_path(seq):
     for p, gap in ((os.path.join(DATA, "euroc", seq, "gt_openvins.csv"), 0.06),
                    (os.path.join(DATA, "openloris", "t265", seq, "gt_imu.csv"), 0.3),
                    (os.path.join(DATA, "cid_sims", seq, "gt_imu.csv"), 0.1),
-                   (os.path.join(DATA, "uzhfpv", seq, "gt_imu.csv"), 0.06)):
+                   (os.path.join(DATA, "uzhfpv", seq, "gt_imu.csv"), 0.06),
+                   (os.path.join(DATA, "uzhfpv", seq, "gt.txt"), 0.06)):
         if os.path.exists(p):
             return p, gap
     return None, None
@@ -101,13 +102,20 @@ def read_gt(seq):
         GT_CACHE[seq] = None
         return None
     t, P, Q = [], [], []
+    is_tum = p.endswith(".txt")
     for line in open(p):
         if line.startswith("#") or not line.strip():
             continue
-        v = line.split(",")
-        t.append(float(v[0]) * 1e-9)
-        P.append([float(x) for x in v[1:4]])
-        q = np.array([float(x) for x in v[4:8]])  # w x y z
+        if is_tum:
+            v = line.split()
+            t.append(float(v[0]))
+            P.append([float(x) for x in v[1:4]])
+            q = np.array([float(v[7]), float(v[4]), float(v[5]), float(v[6])])  # TUM qx qy qz qw -> w x y z
+        else:
+            v = line.split(",")
+            t.append(float(v[0]) * 1e-9)
+            P.append([float(x) for x in v[1:4]])
+            q = np.array([float(x) for x in v[4:8]])  # w x y z
         Q.append(q / np.linalg.norm(q))
     GT_CACHE[seq] = (np.array(t), np.array(P), np.array(Q), gap)
     return GT_CACHE[seq]

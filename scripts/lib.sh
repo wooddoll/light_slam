@@ -6,7 +6,7 @@ EUROC_SEQS=(MH_01_easy MH_02_easy MH_03_medium MH_04_difficult MH_05_difficult
 OPENLORIS_SEQS=(office1-1 office1-2 office1-3 office1-4 office1-5 office1-6 office1-7
                 home1-1 home1-2 home1-3 home1-4 home1-5 cafe1-1 cafe1-2)
 CID_SEQS=(cid_apartment1_3 cid_office_3)  # CID-SIMS (tools/cidsims_to_asl.py), docs/datasets.md
-UZH_SEQS=(uzh_indoor_forward_5 uzh_indoor_forward_6 uzh_indoor_forward_7 uzh_indoor_forward_9 uzh_indoor_forward_10)  # UZH-FPV (tools/uzhfpv_to_asl.py)
+UZH_SEQS=(indoor_forward_5 indoor_forward_6 indoor_forward_7 indoor_forward_9 indoor_forward_10)  # UZH-FPV (tools/uzhfpv_to_asl.py)
 UAV_SEQS=("${EUROC_SEQS[@]}" "${UZH_SEQS[@]}")       # Official UAV test set (16 seqs: EuRoC 11 + UZH-FPV 5)
 UGV_SEQS=("${OPENLORIS_SEQS[@]}" "${CID_SEQS[@]}")   # Official UGV test set (16 seqs: OpenLORIS 14 + CID-SIMS 2)
 # stability set (dev_plan 1.3): start offset 0..4 s x drop seed 1,2 at 5 % frame drop
@@ -18,7 +18,8 @@ seq_dir() {
     case "$1" in
         MH_*|V1_*|V2_*) echo "$LS_DATA/euroc/$1" ;;
         cid_*) echo "$LS_DATA/cid_sims/$1" ;;
-        uzh_*) echo "$LS_DATA/uzhfpv/$1" ;;
+        indoor_forward_*) echo "$LS_DATA/uzhfpv/$1" ;;
+        uzh_*) echo "$LS_DATA/uzhfpv/${1#uzh_}" ;;
         office*|home*|cafe*|market*|corridor*) echo "$LS_DATA/openloris/t265/$1" ;;
         *) echo "unknown sequence $1" >&2; return 1 ;;
     esac
