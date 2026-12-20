@@ -20,6 +20,7 @@
 - [x] **`Config` 선언적 의존성 · `hw.*` HW 구성 키** (`8753d55`, 2026-12-17): `hw.{camera,imu,wheel,depth,lidar}` + `requires()`/`ignored_when()`/`validate()`
 - [x] **`kf.decouple` 조건 보강 및 `m7_euroc.cfg`/`m7_uzh.cfg` 채택** (`kf.dc_max_s=0.3`, `kf.dc_min_cells=20`, 2026-12-19): 클린 EuRoC 11 총 KF −31.5%·`ate6` −16.6%, 섭동 25 리셋 `40→38`, UZH `forward_6` 2.0× 고속화 (전 프리셋 확대 판정은 `TODO.md` 이관)
 - [x] **IMU 체인 끊김 1차 점검·복구 옵션 구현 및 2차 정교화 판정** (`vi.gap_propagate=2/3`, `vi.ba_acc_dt_k`, `vi.ba_acc_gap_k`, `9186b66` · 2026-12-20): `m7_euroc.cfg`(`kf.dc_max_s=0.3`) 기준 클린 EuRoC 11 체인 단절 0건, 섭동 25회 16/25 run(23건) 확인. 갭 뒤 첫 정상 구간 포즈·사전적분 기반 정확한 초기 속도 역산(`vi.gap_propagate=3`) 및 갭 직후 국소 완화(`vi.ba_acc_gap_k`) 구현·검증 완료(`ctest` 7/7, 기본값 바이트 동일). `gp3`는 클린 11 바이트 동일(저조도 회귀 0), 섭동 25회 붕괴 0·리셋 `38→36`·최악 `max_ate6` `0.656→0.420 m`(−36%)·`V1_02` −13.7% 달성(단 MH에서 `vi.ba` 복구로 `acc_k=5` 과신 `rpe1 3.88→4.37%` 소폭 상승해 기본 `0` opt-in 유지; `gp3+gap_k=5`는 `MH_03` `rpe1` 개선이나 `MH_05` 최악 `1.038 m` 상승으로 기본 `0` 유지)
+- [x] **15-DoF IMU 인자 Huber loss 검증** (`vi.ba_imu_huber`, 2026-12-20): Ceres·`ba_kernel` 양쪽 구현(`ctest` 7/7, 기본 `0` 바이트 동일). `MH_03` 클린 및 `gp3` 섭동 파일럿에서 `5.0`/`3.0` 모두 L2 대비 단조 악화(클린 `rpe1 4.83→5.31/5.76%`, 섭동 `4.74→4.88/8.33%`, 스케일 표류) → **기각(기본 `0` L2 유지)**
 - [x] **시각화 옵저버(`VizObserver`) 및 DSP 단일 코어 모의** (`slam/viz_observer.h`, 2026-12-19)
 
 ### 로봇 · 정확도 · 다중 센서 확장

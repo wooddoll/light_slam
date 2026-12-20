@@ -163,6 +163,7 @@ struct SystemParams {
     double vi_ba_acc_k = 15, vi_ba_gyr_k = 7;  // vi.ba noise inflation (imu_noise_default)
     double vi_ba_acc_dt_k = 0.0;               // > 0: scale acc_n by (1 + k * dt) per IMU factor
     double vi_ba_acc_gap_k = 0.0;              // > 0: scale acc_n by (1 + k) only on first IMU factor after a gap
+    double vi_ba_imu_huber = 0.0;              // > 0: Huber delta on 15-DoF IMU factors in local BA (0 = L2)
     int vi_ba_fixed_max = -1;                  // >= 0: cap fixed_kfs in local_ba when vi.ba is active
     double vi_init_ba_prior = 0.0;             // > 0: MAP prior sigma on ba in vi_init_align (when estimate_ba)
     double vi_zupt_q = 0.5;                    // vi.zupt flow quantile

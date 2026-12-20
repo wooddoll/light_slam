@@ -466,7 +466,7 @@ struct Ba {
             imu(s, f, r, nullptr, nullptr, nullptr, nullptr);
             T q = T(0.0);
             for (int k = 0; k < 15; k++) q += r[k] * r[k];
-            total += q;
+            total += f.huber > 0.0 ? huber_rho(q, T(f.huber)) : q;
         }
         for (const KZupt &z : P.zupts) {
             const T *v = s.vb + 9 * z.vb;
@@ -600,6 +600,16 @@ struct Ba {
             for (const KImu &f : P.imus) {
                 T r[15], Jpi[90], Jvi[135], Jpj[90], Jvj[135];
                 imu(cur, f, r, Jpi, Jvi, Jpj, Jvj);
+                if (f.huber > 0.0) {
+                    T q = T(0.0);
+                    for (int k = 0; k < 15; k++) q += r[k] * r[k];
+                    const T sw = huber_sqrt_w(q, T(f.huber));
+                    if (to_d(sw) < 1.0) {
+                        for (int k = 0; k < 15; k++) r[k] = r[k] * sw;
+                        for (int k = 0; k < 90; k++) Jpi[k] = Jpi[k] * sw, Jpj[k] = Jpj[k] * sw;
+                        for (int k = 0; k < 135; k++) Jvi[k] = Jvi[k] * sw, Jvj[k] = Jvj[k] * sw;
+                    }
+                }
                 const int cols[4] = {pose_col[f.ci], vb_col[f.vi], pose_col[f.cj], vb_col[f.vj]};
                 const int dims[4] = {6, 9, 6, 9};
                 const T *Js[4] = {Jpi, Jvi, Jpj, Jvj};
@@ -832,6 +842,16 @@ struct Ba {
             for (const KImu &f : P.imus) {
                 T r[15], Jpi[90], Jvi[135], Jpj[90], Jvj[135];
                 imu(cur, f, r, Jpi, Jvi, Jpj, Jvj);
+                if (f.huber > 0.0) {
+                    T q = T(0.0);
+                    for (int k = 0; k < 15; k++) q += r[k] * r[k];
+                    const T sw = huber_sqrt_w(q, T(f.huber));
+                    if (to_d(sw) < 1.0) {
+                        for (int k = 0; k < 15; k++) r[k] = r[k] * sw;
+                        for (int k = 0; k < 90; k++) Jpi[k] = Jpi[k] * sw, Jpj[k] = Jpj[k] * sw;
+                        for (int k = 0; k < 135; k++) Jvi[k] = Jvi[k] * sw, Jvj[k] = Jvj[k] * sw;
+                    }
+                }
                 const int cols[4] = {pose_col[f.ci], vb_col[f.vi], pose_col[f.cj], vb_col[f.vj]};
                 const int dims[4] = {6, 9, 6, 9};
                 const T *Js[4] = {Jpi, Jvi, Jpj, Jvj};
@@ -1107,6 +1127,12 @@ struct Ba {
             for (const KImu &f : P.imus) {
                 T r[15], Jpi[90], Jvi[135], Jpj[90], Jvj[135];
                 imu(cur, f, r, Jpi, Jvi, Jpj, Jvj);
+                T sw = T(1.0);
+                if (f.huber > 0.0) {
+                    T q = T(0.0);
+                    for (int k = 0; k < 15; k++) q += r[k] * r[k];
+                    sw = huber_sqrt_w(q, T(f.huber));
+                }
                 const int cols[4] = {pose_col[f.ci], vb_col[f.vi], pose_col[f.cj], vb_col[f.vj]};
                 const int dims[4] = {6, 9, 6, 9};
                 const T *Js[4] = {Jpi, Jvi, Jpj, Jvj};
@@ -1115,6 +1141,7 @@ struct Ba {
                     for (int b = 0; b < 4; b++)
                         if (cols[b] >= 0)
                             for (int k = 0; k < dims[b]; k++) u += Js[b][i * dims[b] + k] * vv(cols[b], k);
+                    if (f.huber > 0.0) u = u * sw;
                     jv2 += u * u;
                 }
             }

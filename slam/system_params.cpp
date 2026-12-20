@@ -136,6 +136,7 @@ void SystemParams::declare(Config *c)
     c->declare("vi.ba_acc_k", "15", "vi.ba: accelerometer white noise inflation over the EuRoC datasheet 2.0e-3 (imu_noise_default: 15)");
     c->declare("vi.ba_acc_dt_k", "0", "vi.ba: scale acc_n by (1 + k * dt) per IMU factor (0 = off)");
     c->declare("vi.ba_acc_gap_k", "0", "vi.ba: scale acc_n by (1 + k) only on first IMU factor after a gap > vi.ba_max_dt (0 = off)");
+    c->declare("vi.ba_imu_huber", "0", "vi.ba: Huber loss delta on 15-DoF IMU factors (0 = L2; chi2_15 95% = 5.0)");
     c->declare("vi.ba_gyr_k", "7", "vi.ba: gyro white noise inflation over the EuRoC datasheet 1.6968e-4 (imu_noise_default: 7)");
     c->declare("vi.ba_fixed_max", "-1", "M5: cap fixed_kfs in local_ba when vi.ba is active (-1 = default ba.fixed, 1 = gauge anchor only)");
     c->declare("vi.init_ba_prior", "0", "M5: MAP prior sigma on ba in vi_init_align when estimate_ba is true (0 = off)");
@@ -621,6 +622,7 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_ba_acc_k = c.num("vi.ba_acc_k");
     p.vi_ba_acc_dt_k = c.num("vi.ba_acc_dt_k");
     p.vi_ba_acc_gap_k = c.num("vi.ba_acc_gap_k");
+    p.vi_ba_imu_huber = c.num("vi.ba_imu_huber");
     p.vi_ba_gyr_k = c.num("vi.ba_gyr_k");
     p.vi_ba_fixed_max = c.integer("vi.ba_fixed_max");
     p.vi_init_ba_prior = c.num("vi.init_ba_prior");

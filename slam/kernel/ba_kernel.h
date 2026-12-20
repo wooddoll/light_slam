@@ -56,6 +56,7 @@ struct KObs {
 struct KImu {
     int ci, cj, vi, vj;
     double dt, dR[9], dv[3], dp[3], JRbg[9], Jvba[9], Jvbg[9], Jpba[9], Jpbg[9], Linv[81], ba[3], bg[3], wa, wg;
+    double huber = 0.0;  // <= 0: plain least squares
 };
 struct KZupt {
     int vb;

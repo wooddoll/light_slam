@@ -66,6 +66,7 @@ struct ImuBa {
     ImuNoise noise;
     double acc_dt_k = 0.0;    // > 0: scale acc_n by (1 + acc_dt_k * dt) per IMU factor
     double acc_gap_k = 0.0;   // > 0: scale acc_n by (1 + acc_gap_k) only on first IMU factor after a gap
+    double imu_huber = 0.0;   // > 0: Huber loss delta on 15-DoF IMU preintegration factors (0 = L2)
     double max_dt = 1.0;
     double zupt_sigma = 0;    // > 0: zero-velocity prior (m/s) on free keyframes marked still
     double zupt_huber = 0.0;  // > 0: Huber loss on ZeroVelCost

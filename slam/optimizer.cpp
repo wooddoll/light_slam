@@ -218,7 +218,8 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
             }
             const bool fi = !is_free[ki];
             double *vi = vb_of(ki, fi), *vj = vb_of(kj, false);
-            prob.AddResidualBlock(new ImuCost(pre, imu->T_bc, imu->G), nullptr, poses[ki]->x, vi, poses[kj]->x, vj);
+            ceres::LossFunction *iloss = imu->imu_huber > 0.0 ? new ceres::HuberLoss(imu->imu_huber) : nullptr;
+            prob.AddResidualBlock(new ImuCost(pre, imu->T_bc, imu->G), iloss, poses[ki]->x, vi, poses[kj]->x, vj);
             st.n_imu++;
         }
         if (imu->zupt_sigma > 0)
@@ -516,6 +517,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
                 for (int c = 0; c < 9; c++) f.Linv[9 * r + c] = pre.Linv(r, c);
             f.wa = 1.0 / (pre.noise.acc_w * std::sqrt(pre.dt));
             f.wg = 1.0 / (pre.noise.gyr_w * std::sqrt(pre.dt));
+            f.huber = imu->imu_huber;
             P.imus.push_back(f);
             st.n_imu++;
             if (imu->wheel_rel && imu->odom) {
