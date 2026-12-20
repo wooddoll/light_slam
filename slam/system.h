@@ -252,6 +252,8 @@ struct SystemParams {
     bool track_dyn_mask = false;        // 8x6 grid clustered-outlier dynamic object masking (0 = off)
     double tri_rot_comp_px = 0.0;       // min rotation-compensated parallax (px) for triangulation (0 = off)
     bool tri_bearing_only = false;      // far/low-parallax points as bearing-only rotation constraints until promoted (0 = off)
+    double map_close_ratio = 0.0;       // dev_plan 2.10: z < ratio * median_depth -> is_close (exclude MIH/multi-desc/revive)
+    double map_close_m = 0.0;           // dev_plan 2.10: metric z < close_m (after VI) -> is_close
     bool map_two_tier = false;          // 2-tier point promotion: hold 2-view triangulations as candidates until >= tier_min_obs KFs
     int map_tier_min_obs = 3;           // 2-tier: minimum KF observations to promote to permanent MapPoint
     int map_tier_max_age = 3;           // 2-tier: maximum KF age before discarding unpromoted candidate

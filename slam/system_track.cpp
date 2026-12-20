@@ -179,9 +179,11 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
             if (!use_snap && mp->bad) continue;
             const bool bo = use_snap ? (i < klt_kf_bo_.size() && klt_kf_bo_[i] != 0) : mp->bearing_only;
             if (bo) continue;
+            if ((p_.map_close_ratio > 0.0 || p_.map_close_m > 0.0) && !use_snap && mp->is_close) continue;
             const Vec3 &Xp = (use_snap && i < klt_kf_X_.size()) ? klt_kf_X_[i] : mp->X;
             const Vec3 Xc = Tp * Xp;
             if (Xc.z() <= 1e-3) continue;
+            if (p_.map_close_m > 0.0 && vi_done_fg() && Xc.z() < p_.map_close_m) continue;
             const Vec2 up = cam_.project_distorted(Xc);
             if (up.x() < 4.0 || up.y() < 4.0 || up.x() >= w - 4.0 || up.y() >= h - 4.0) continue;
             r0.push_back(klt_kf_pts_[i]);

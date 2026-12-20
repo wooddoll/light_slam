@@ -31,6 +31,8 @@ void SystemParams::declare(Config *c)
     c->declare("orb.fast_th", "20", "FAST threshold (retried with orb.fast_min if too few)");
     c->declare("orb.fast_min", "7", "fallback FAST threshold");
     c->declare("map.max_desc", "4", "descriptors per map point (dev_plan 2.2)");
+    c->declare("map.close_ratio", "0", "dev_plan 2.10: mark points with z < ratio * kf_median_depth as close-only (excluded from MIH, multi-desc, klt.revive; 0 = off)");
+    c->declare("map.close_m", "0", "dev_plan 2.10: mark points with metric z < close_m (after VI) as close-only (0 = off)");
     c->declare("map.desc_angle_deg", "30", "new descriptor if the viewing direction differs more");
     c->declare("map.desc_hamming", "35", "new descriptor if farther than this from all stored");
     c->declare("map.replace_clean", "0", "TODO L94: enforce descriptor diversity & recompute normal/depth in Map::replace (1 = on)");
@@ -50,6 +52,7 @@ void SystemParams::declare(Config *c)
     c->declare("ba.max_ops", "0", "M7-4 own kernel op budget per BA pass (0 = off)");
     c->declare("ba.cull_sigma", "0", "M7-9 own kernel: cull <=3-obs points with Schur sigma = sqrt(tr(Hpp^-1)) > this (m, 0 = off)");
     c->declare("ba.max_pts_grid", "0", "M7-11b: spatially balanced 8x6 grid cap on local BA points (0 = off)");
+    c->declare("ba.grid_depth_bal", "0", "dev_plan 2.10: interleave Middle & Far before Close in each ba.max_pts_grid 8x6 cell (1 = on)");
     c->declare("ba.dogleg", "0", "Powell Dogleg trust-region BA solver (0 = LM, 1 = camera-space radius, 2 = full-space radius incl. points)");
     c->declare("track.pose_kernel", "ceres", "M7 pose-only solver: ceres | f64 | f32 | f32c (own kernel)");
     c->declare("track.pose_passes", "2", "pose-only outlier reclassification passes (default 2, ORB-SLAM3 = 4)");
@@ -360,6 +363,8 @@ SystemParams SystemParams::from(const Config &c)
     p.orb.fast_th = c.integer("orb.fast_th");
     p.orb.fast_min = c.integer("orb.fast_min");
     p.map.max_desc = c.integer("map.max_desc");
+    p.map_close_ratio = c.num("map.close_ratio");
+    p.map_close_m = c.num("map.close_m");
     p.map.desc_angle_deg = c.num("map.desc_angle_deg");
     p.map.desc_hamming = c.integer("map.desc_hamming");
     p.map.replace_clean = c.integer("map.replace_clean") != 0;
@@ -379,6 +384,7 @@ SystemParams SystemParams::from(const Config &c)
     p.ba.max_ops = (long long)c.integer("ba.max_ops");
     p.ba.cull_sigma = c.num("ba.cull_sigma");
     p.ba.max_pts_grid = c.integer("ba.max_pts_grid");
+    p.ba.grid_depth_bal = c.integer("ba.grid_depth_bal") != 0;
     p.ba.dogleg = c.integer("ba.dogleg");
     p.pose_kernel = c.str("track.pose_kernel");
     p.track_pose_passes = std::max(1, c.integer("track.pose_passes"));

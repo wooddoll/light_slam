@@ -46,10 +46,6 @@
 ## 2. `dev_plan.md` 기반 신규 · 미구현 핵심 과제
 
 ### 2.1 거리 대역별 점 관리 · 다중 Descriptor · 바닥 필터 · 휠 슬립 (`dev_plan.md` 2.10절)
-- [ ] **거리 대역별(Far / Middle / Close) 점 역할 분리 (공통: MAV + 로봇):**
-  - 상대 깊이(`d / d_med`, 휠 탑재 시 미터 스케일 병행) 기반 Close 점 분류 → 단기 KLT/pose-only 전용 격리, MIH 색인·다중 descriptor 저장 제외.
-  - `ba.max_pts_grid` / KLT 예산 배분에서 Far–Middle 균형 비율 보호(MAV `V1`/`V2`·`UZH` Far 보호, `MH` Middle 보호).
-  - `klt.revive` 시 Far·Middle 우선 부활.
 - [ ] **점당 다중 Descriptor 각도 + 거리 다양성 & `LOST` 쿼리 피라미드 확대 (공통: MAV + 로봇):**
   - `map.max_desc=4` 유지, `Map::add_descriptor()` 교체 규칙 및 `MapPoint::distance()` 선택 기준에 로그 거리 비(`|log(d_i / d_j)|`) 추가.
   - Kidnap Recovery(`LOST` 상태) 쿼리 프레임 전용 6~8레벨 피라미드 추출(`~3.6×` 커버, `reloc.pnp4=1` 연동).

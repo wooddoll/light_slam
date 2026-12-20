@@ -51,6 +51,7 @@ public:
     int n_visible = 1, n_found = 1, n_consec_miss = 0;
     bool bad = false;
     bool bearing_only = false;  // far/low-parallax unit world bearing in X (rotation-only until promoted)
+    bool is_close = false;      // close-range point: short-term tracking only, excluded from MIH & multi-desc (dev_plan 2.10)
     MapPoint *replaced = nullptr;
     // viewing statistics (ORB-SLAM: scale invariance range and mean normal)
     Vec3 normal = Vec3::UnitZ();

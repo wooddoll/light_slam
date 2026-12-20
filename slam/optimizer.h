@@ -49,6 +49,8 @@ struct BaParams {
     double cull_sigma = 0.0;
     // M7-11b: spatially balanced 8x6 grid cap on BA points (0 = off)
     int max_pts_grid = 0;
+    // dev_plan 2.10: interleave Middle & Far before Close within each 8x6 grid cell (needs ba.max_pts_grid > 0)
+    bool grid_depth_bal = false;
     // Powell Dogleg trust-region solver (reuses Schur/LDLT on rejected steps; default off = LM)
     int dogleg = 0;  // 1 = camera-space trust region, 2 = full-space (points inside the radius)
 };

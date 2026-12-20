@@ -193,6 +193,7 @@ void Map::add_descriptor(MapPoint *p, KeyFrame *k, int idx, const Pyramid &pyr) 
         p->descs.push_back(d);
         return;
     }
+    if (p->is_close) return;
     const double cmin = std::cos(params.desc_angle_deg * M_PI / 180.0);
     bool new_view = true;
     int dmin = 256;

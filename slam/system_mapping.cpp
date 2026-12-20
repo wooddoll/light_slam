@@ -169,6 +169,20 @@ void System::local_mapping(KeyFrame *kf)
         // the tracked frame pose follows its keyframe (async: at the hand-over)
         if (!bg_ctx_) cur_.T_cw = kf->T_cw;
     }
+    if (p_.map_close_ratio > 0.0 || (vi_done_ && p_.map_close_m > 0.0)) {
+        const double d_med = kf->median_depth();
+        const double thr_rel = p_.map_close_ratio > 0.0 ? p_.map_close_ratio * d_med : 0.0;
+        const double thr_abs = (vi_done_ && p_.map_close_m > 0.0) ? p_.map_close_m : 0.0;
+        const double thr = std::max(thr_rel, thr_abs);
+        for (MapPoint *mp : kf->mps) {
+            if (!mp || mp->bad || mp->bearing_only) continue;
+            const double z = (kf->T_cw * mp->X).z();
+            if (z > 0.0 && z < thr) {
+                mp->is_close = true;
+                if (mp->descs.size() > 1) mp->descs.resize(1);
+            }
+        }
+    }
     ta = std::chrono::steady_clock::now();
     cull_keyframes(kf);
     out_->value("kfcull_ms", ms_since(ta));

@@ -1011,6 +1011,34 @@ BaStats local_ba(Map &map, KeyFrame *kf, const PinholeCamera &cam, const Pyramid
             std::sort(c.begin(), c.end(), [](const auto &a, const auto &b) {
                 return a.first != b.first ? a.first > b.first : a.second->id > b.second->id;
             });
+        if (p.grid_depth_bal) {
+            const double d_med = kf->median_depth();
+            const double z_near = 0.5 * d_med, z_far = 1.8 * d_med;
+            for (int ci = 0; ci < NC; ci++) {
+                if (cells[ci].size() <= 1) continue;
+                std::vector<std::pair<int, MapPoint *>> mid, far, near;
+                for (const auto &e : cells[ci]) {
+                    MapPoint *mp = e.second;
+                    if (mp->bearing_only) {
+                        far.push_back(e);
+                    } else {
+                        const double z = (kf->T_cw * mp->X).z();
+                        if (z > z_far) far.push_back(e);
+                        else if (z < z_near) near.push_back(e);
+                        else mid.push_back(e);
+                    }
+                }
+                std::vector<std::pair<int, MapPoint *>> reord;
+                reord.reserve(cells[ci].size());
+                const size_t n_mf = std::max(mid.size(), far.size());
+                for (size_t k = 0; k < n_mf; k++) {
+                    if (k < mid.size()) reord.push_back(mid[k]);
+                    if (k < far.size()) reord.push_back(far[k]);
+                }
+                for (const auto &e : near) reord.push_back(e);
+                cells[ci] = std::move(reord);
+            }
+        }
         std::vector<MapPoint *> sel;
         sel.reserve((size_t)p.max_pts_grid);
         // Reserve ~65% of budget for spatially uniform cur-KF cells (round-robin), rest for best covis points

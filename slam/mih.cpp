@@ -115,7 +115,7 @@ void MihIndex::clear()
 
 void MihIndex::add_point(MapPoint *p)
 {
-    if (!p || p->bad || p->bearing_only || p->descs.empty()) return;
+    if (!p || p->bad || p->bearing_only || p->is_close || p->descs.empty()) return;
     if (head_.empty()) {
         head_.assign(num_buckets_, -1);
         bucket_sz_.assign(num_buckets_, 0);
