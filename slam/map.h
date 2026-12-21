@@ -44,6 +44,7 @@ public:
     };
 
     long id = 0;
+    int lineage = 0;  // submap lineage id (0 = active map; incremented for merged submaps in Map::merge_from)
     Vec3 X = Vec3::Zero();
     std::vector<Desc> descs;
     IdMap<KeyFrame, int> obs;  // keyframe -> keypoint index (id order)
@@ -71,6 +72,7 @@ public:
 class KeyFrame {
 public:
     long id = 0, frame_id = 0;
+    int lineage = 0;  // submap lineage id (0 = active map; incremented for merged submaps in Map::merge_from)
     double t = 0;
     SE3 T_cw;
     std::shared_ptr<const Features> f;

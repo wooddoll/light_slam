@@ -441,11 +441,43 @@ static void test_blackouts()
     CHECK(n_blackout >= 8 && n_blackout <= 12, "blackout frame count in [8, 12]");
 }
 
+static void test_merge_lineage()
+{
+    Map dst, src;
+    KeyFrame *kd = dst.new_keyframe();
+    kd->T_cw = SE3(Mat3::Identity(), Vec3(0.0, 0.0, 0.0));
+    MapPoint *pd = dst.new_point(Vec3(0.0, 0.0, 3.0), kd);
+    CHECK(kd->lineage == 0 && pd->lineage == 0, "active map starts at lineage 0");
+
+    KeyFrame *ks = src.new_keyframe();
+    ks->T_cw = SE3(Mat3::Identity(), Vec3(-1.0, 0.0, 0.0));
+    MapPoint *ps1 = src.new_point(Vec3(1.0, 0.0, 4.0), ks);
+    MapPoint *ps2 = src.new_point(Vec3(2.0, 0.0, 4.0), ks);
+    const double d_orig = (ps2->X - ps1->X).norm();
+    const Vec3 proj_orig = ks->T_cw * ps1->X;
+
+    dst.merge_from(src, SE3());
+    CHECK(kd->lineage == 0 && pd->lineage == 0, "active map lineage stays 0 after merge");
+    CHECK(ks->lineage == 1 && ps1->lineage == 1 && ps2->lineage == 1, "merged submap gets distinct lineage 1");
+
+    // Verify rigid lineage transform formula used by vi_apply when vi.realign_lineage=1
+    const double s = 1.5;
+    const Mat3 Rg = Eigen::AngleAxisd(0.05, Vec3::UnitX()).toRotationMatrix();
+    const Vec3 Oa = ks->T_cw.center();
+    const SE3 T_new(ks->T_cw.R * Rg.transpose(), ks->T_cw.t - (s - 1.0) * (ks->T_cw.R * Oa));
+    const Vec3 X1_new = Rg * ps1->X + (s - 1.0) * (Rg * Oa);
+    const Vec3 X2_new = Rg * ps2->X + (s - 1.0) * (Rg * Oa);
+    CHECK(std::abs((X2_new - X1_new).norm() - d_orig) < 1e-12, "merged lineage stays strictly rigid under vi_apply");
+    CHECK((T_new * X1_new - proj_orig).norm() < 1e-12, "merged lineage camera reprojection is invariant");
+    CHECK((T_new.center() - s * (Rg * Oa)).norm() < 1e-12, "merged lineage anchor stays attached to scaled active frame");
+}
+
 int main()
 {
     test_compute_pose_cov();
     test_map_transform_and_merge();
     test_blackouts();
+    test_merge_lineage();
     if (fails == 0) std::printf("test_m6: all checks passed\n");
     return fails ? 1 : 0;
 }

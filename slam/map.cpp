@@ -98,6 +98,7 @@ MapPoint *Map::new_point(const Vec3 &X, KeyFrame *ref)
     p->X = X;
     p->ref = ref;
     p->first_kf = ref ? ref->id : 0;
+    p->lineage = ref ? ref->lineage : 0;
     return p;
 }
 
@@ -412,11 +413,16 @@ void Map::transform(const SE3 &T_dst_src)
 void Map::merge_from(Map &src, const SE3 &T_dst_src)
 {
     src.transform(T_dst_src);
+    int max_lin = 0;
+    for (const auto &k : kfs_) max_lin = std::max(max_lin, k->lineage);
+    for (const auto &p : mps_) max_lin = std::max(max_lin, p->lineage);
+    const int lin_off = max_lin + 1;
     const long kf_off = next_kf_;
     const long mp_off = next_mp_;
     kfs_.reserve(kfs_.size() + src.kfs_.size());
     for (auto &k : src.kfs_) {
         k->id += kf_off;
+        k->lineage += lin_off;
         k->local_ba_for = k->fixed_ba_for = k->local_track_for = k->fuse_for = -1;
         next_kf_ = std::max(next_kf_, k->id + 1);
         kfs_.push_back(std::move(k));
@@ -424,6 +430,7 @@ void Map::merge_from(Map &src, const SE3 &T_dst_src)
     mps_.reserve(mps_.size() + src.mps_.size());
     for (auto &p : src.mps_) {
         p->id += mp_off;
+        p->lineage += lin_off;
         if (p->first_kf >= 0) p->first_kf += kf_off;
         p->track_frame = p->last_frame_seen = -1;
         next_mp_ = std::max(next_mp_, p->id + 1);

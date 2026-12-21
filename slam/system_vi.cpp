@@ -522,13 +522,41 @@ void System::vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs,
     const double s = r.scale;
     const Mat3 Rg = r.R_gw;
     auto pose = [&](SE3 &T) { T = SE3(T.R * Rg.transpose(), s * T.t); };
-    for (KeyFrame *k : map_.keyframes()) pose(k->T_cw);
+    const bool scope_lin = p_.vi_realign_lineage && !kfs.empty();
+    const int active_lin = scope_lin ? kfs.back()->lineage : 0;
+    std::map<int, Vec3> lin_anchor;
+    if (scope_lin) {
+        const Vec3 ref_c = kfs.back()->T_cw.center();
+        std::map<int, double> best_d2;
+        for (KeyFrame *k : map_.keyframes()) {
+            if (k->lineage == active_lin) continue;
+            const Vec3 c = k->T_cw.center();
+            const double d2 = (c - ref_c).squaredNorm();
+            auto it = best_d2.find(k->lineage);
+            if (it == best_d2.end() || d2 < it->second) best_d2[k->lineage] = d2, lin_anchor[k->lineage] = c;
+        }
+    }
+    for (KeyFrame *k : map_.keyframes()) {
+        if (scope_lin && k->lineage != active_lin) {
+            const Vec3 Oa = lin_anchor.count(k->lineage) ? lin_anchor[k->lineage] : Vec3::Zero();
+            k->T_cw = SE3(k->T_cw.R * Rg.transpose(), k->T_cw.t - (s - 1.0) * (k->T_cw.R * Oa));
+        } else {
+            pose(k->T_cw);
+        }
+    }
     viz_force_full_map_ = true;
     for (MapPoint *p : map_.points()) {
-        p->X = p->bearing_only ? Vec3((Rg * p->X).normalized()) : Vec3(s * (Rg * p->X));
-        p->normal = Rg * p->normal;
-        if (!p->bearing_only) p->min_dist *= s, p->max_dist *= s;
-        for (auto &d : p->descs) d.n = Rg * d.n, d.dist = p->bearing_only ? 1.0 : d.dist * s;
+        if (scope_lin && p->lineage != active_lin) {
+            const Vec3 Oa = lin_anchor.count(p->lineage) ? lin_anchor[p->lineage] : Vec3::Zero();
+            p->X = p->bearing_only ? Vec3((Rg * p->X).normalized()) : Vec3(Rg * p->X + (s - 1.0) * (Rg * Oa));
+            p->normal = Rg * p->normal;
+            for (auto &d : p->descs) d.n = Rg * d.n;
+        } else {
+            p->X = p->bearing_only ? Vec3((Rg * p->X).normalized()) : Vec3(s * (Rg * p->X));
+            p->normal = Rg * p->normal;
+            if (!p->bearing_only) p->min_dist *= s, p->max_dist *= s;
+            for (auto &d : p->descs) d.n = Rg * d.n, d.dist = p->bearing_only ? 1.0 : d.dist * s;
+        }
     }
     for (auto &c : cands_) {
         c.X = s * (Rg * c.X);
@@ -536,8 +564,12 @@ void System::vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs,
         c.min_dist *= s;
         c.max_dist *= s;
     }
-    for (KeyFrame *k : map_.keyframes())
-        if (k->has_imu) k->v = s * (Rg * k->v);  // re-alignment: keyframes outside the window
+    for (KeyFrame *k : map_.keyframes()) {
+        if (k->has_imu) {
+            if (scope_lin && k->lineage != active_lin) k->v = Rg * k->v;
+            else k->v = s * (Rg * k->v);  // re-alignment: keyframes outside the window
+        }
+    }
     for (size_t i = 0; i < kfs.size(); i++) {
         kfs[i]->has_imu = true;
         kfs[i]->v = Rg * r.v[i];

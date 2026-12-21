@@ -12,9 +12,9 @@
 
 이미 구현·완료(`DONE.md`)됐으나 알려진 결함이 남아 있거나, 기대와 다르게 결과가 나와 구현 버그 점검 또는 개선이 필요한 항목이다.
 
-- [ ] **`[버그 확인 / 원인 규명]` `reloc.lost=2` 서브맵 병합 후 `vi realign` 스케일 붕괴 (`cid_apartment1_3` 0.248):**
-  - **현상:** `reloc.lost=2`는 EuRoC 섭동 리셋 −14%로 채택됐으나 로봇 `cid_apartment1_3`에서 병합 후 `vi realign`이 병합된 옛 KF까지 스케일해 `0.248`로 축소(`reports/M7.md` §8.24–8.25).
-  - **확인/개선:** `vi realign` 적용 범위를 현재 맵 계보로 한정(a)해 로봇 회귀 해소 여부 검증.
+- [x] **`[원인 규명 · 기각]` `reloc.lost=2` 서브맵 병합 후 `vi realign` 스케일 붕괴 (`vi.realign_lineage`, 2026-12-21):**
+  - **검증 결과:** 계보별 강체 유지(`vi.realign_lineage=1`, `ctest` 7/7·바이트 동일)를 구현해 `cid_apartment1_3`에서 판정. `m7_robot_wheel.cfg`에서는 525 s 재위치 뒤 스케일 붕괴가 `0.248→0.579`로 완화됐으나 리셋(48회)을 막지 못했고, `ugv_wheel_imu_mono.cfg`에서는 리셋 `36→34`·cov `0.72→0.78` 개선 대신 두 계보 경계의 스케일 이음매가 GBA/루프에서 왜곡돼 `ate6 0.154→0.582 m`·FA `4→13` 악화 → **기본 `0` 유지(기각)**.
+  - **추가 확인:** 최신 `ugv_wheel_imu_mono.cfg`에서는 `reloc.lost=2` 단독(`vi.realign_lineage=0`) 시 `cid_apartment1_3` 회귀가 발생하지 않음(`ugv_base`와 완전 동일: 리셋 36, `ate6 0.154 m`, FA `4/165`). 근본 해결은 7-DoF/Sim3 병합(`wip/merge-rigid-loop-correct`)으로 이관.
 - [ ] **`[개선 여지]` `klt.revive=1`의 `cid_office_3` mono 스케일 표류:**
   - **현상:** 부활률 24–80%, `V1_03` 3.7× 고속화, `office1-4` `ate6` −41%로 큰 이득이나 `cid_office_3` mono에서 스케일 표류가 발생해 opt-in 유지(`4b57c16`).
   - **확인/개선:** 근거리(Close) 오부활 여부 점검 및 Far·Middle 우선 부활 적용(`dev_plan.md` 2.10절 연계).

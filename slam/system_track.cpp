@@ -667,6 +667,7 @@ KeyFrame *System::create_keyframe()
 {
     KeyFrame *kf = map_.new_keyframe();
     kf->frame_id = cur_.id, kf->t = cur_.t, kf->T_cw = cur_.T_cw, kf->f = cur_.f;
+    kf->lineage = ref_kf_ ? ref_kf_->lineage : 0;
     kf->mps.assign(cur_.f->size(), nullptr);
     for (size_t i = 0; i < cur_.mps.size(); i++) {
         MapPoint *p = cur_.mps[i];
