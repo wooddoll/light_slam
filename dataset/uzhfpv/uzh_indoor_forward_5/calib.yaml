@@ -1,0 +1,26 @@
+# cam1 rotation refit by tools/uzhfpv_fit_stereo.py (GT temporal triangulation): [-0.022, -0.26, 0.083] deg about cam1 x y z; Kalibr original in calib_kalibr.yaml
+# UZH-FPV indoor_forward_5_snapdragon_with_gt.bag, Snapdragon stereo, from /home/wooddoll/Workspace/open_vins/config/uzhfpv_indoor (tools/uzhfpv_to_asl.py). T_a_b maps b to a.
+dataset: uzhfpv
+imu_td: [-0.016684572]  # Kalibr timeshift_cam_imu cam0 (t_imu = t_cam + shift)
+cam0:
+  resolution: [640, 480]
+  distortion_model: "Kannala Brandt4"
+  intrinsics: [278.667230661, 278.489914097, 319.752212006, 241.968589104]  # fx fy cx cy
+  distortion: [-0.0137218082475, 0.0207274256694, -0.0127864767027, 0.00252422673207]
+  T_imu_cam0: [
+    [-0.028228787, 0.014401252, 0.999497744, 0.001102121],
+    [-0.999601488, -0.000418871, -0.028225682, 0.021701419],
+    [0.000012175, -0.999896209, 0.014407337, -0.000059279],
+    [0.000000000, 0.000000000, 0.000000000, 1.000000000]]
+cam1:
+  resolution: [640, 480]
+  distortion_model: "Kannala Brandt4"
+  intrinsics: [277.616406298, 277.637496957, 314.894470335, 236.043100505]  # fx fy cx cy
+  distortion: [-0.00845692929562, 0.0114075909386, -0.00695178832576, 0.00153681270928]
+  T_imu_cam1: [
+    [-0.016383553, 0.011918560, 0.999794743, -0.000653605],
+    [-0.999820149, 0.009357667, -0.016495522, -0.057899870],
+    [-0.009552348, -0.999885185, 0.011763105, -0.000080744],
+    [0.000000000, 0.000000000, 0.000000000, 1.000000000]]
+imu:
+  rate_hz: 500
