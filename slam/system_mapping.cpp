@@ -113,6 +113,10 @@ void System::local_mapping(KeyFrame *kf)
                     ib.wheel_rel = true;
                     ib.wheel_rel_sigma0 = p_.wheel_rel_sigma0;
                     ib.wheel_rel_sigma_k = p_.wheel_rel_sigma_k;
+                    ib.wheel_rel_adapt = p_.wheel_rel_adapt;
+                    ib.wheel_rel_rot_k = p_.wheel_rel_rot_k;
+                    ib.wheel_slip_w = p_.wheel_slip_w;
+                    ib.wheel_rel_span = p_.wheel_rel_span;
                 }
             }
             if (p_.lidar2d_enable && p_.lidar2d_ba && has_lidar2d_) {

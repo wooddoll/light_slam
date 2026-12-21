@@ -493,6 +493,40 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             P.vbs.push_back(v);
             return vbi[k];
         };
+        std::unordered_set<const KeyFrame *> wrel_adj_ok;
+        auto try_add_wrel = [&](KeyFrame *ki, KeyFrame *kj, int ci_i, int ci_j, double min_dist) -> bool {
+            Mat3 dRw;
+            Vec3 dpw;
+            double dist = 0.0, mdw = 0.0, sdw = 0.0;
+            if (!wheel_gyro_delta(*imu->imu, *imu->odom, ki->t, kj->t, ki->bg, imu->T_bi, imu->wheel_scale,
+                                  &dRw, &dpw, &dist, &mdw, &sdw))
+                return false;
+            if (dist < min_dist) return false;
+            double sig = imu->wheel_rel_sigma0 + imu->wheel_rel_sigma_k * dist;
+            if (imu->wheel_rel_adapt) {
+                const double slip_lim = imu->wheel_slip_w > 0.0 ? imu->wheel_slip_w : 0.3;
+                if (mdw > slip_lim || sdw > 0.5 * std::max(0.2, slip_lim)) return false;
+                const SE3 Ti = ki->T_cw.inv() * imu->T_bc.inv();
+                const SE3 Tj = kj->T_cw.inv() * imu->T_bc.inv();
+                const Vec3 dp_vis = Ti.R.transpose() * (Tj.t - Ti.t);
+                const double nw = dpw.norm(), nv = dp_vis.norm();
+                if (nw > 0.08 && nv > 0.08) {
+                    if (dp_vis.dot(dpw) < 0.0) return false;
+                    if (std::abs(std::log(nv / nw)) > 0.7) return false;
+                }
+                const double c = std::max(-1.0, std::min(1.0, 0.5 * (dRw.trace() - 1.0)));
+                const double rot_rad = std::acos(c);
+                const double dt = std::max(0.0, kj->t - ki->t);
+                sig += imu->wheel_rel_rot_k * rot_rad + 0.5 * sdw * dt;
+            }
+            kern::KWheelRel wr;
+            wr.ci = ci_i, wr.cj = ci_j;
+            for (int c = 0; c < 3; c++) wr.dp[c] = dpw[c];
+            wr.w = 1.0 / sig;
+            wr.huber = imu->wheel_huber;
+            P.wrels.push_back(wr);
+            return true;
+        };
         for (KeyFrame *kj : free_kfs) {
             auto pi = pred.find(kj);
             if (!kj->has_imu || kj->imu_break || pi == pred.end()) continue;
@@ -521,17 +555,25 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             P.imus.push_back(f);
             st.n_imu++;
             if (imu->wheel_rel && imu->odom) {
-                Mat3 dRw;
-                Vec3 dpw;
-                double dist;
-                if (wheel_gyro_delta(*imu->imu, *imu->odom, ki->t, kj->t, ki->bg, imu->T_bi, imu->wheel_scale, &dRw, &dpw, &dist)) {
-                    kern::KWheelRel wr;
-                    wr.ci = f.ci, wr.cj = f.cj;
-                    for (int c = 0; c < 3; c++) wr.dp[c] = dpw[c];
-                    wr.w = 1.0 / (imu->wheel_rel_sigma0 + imu->wheel_rel_sigma_k * dist);
-                    wr.huber = imu->wheel_huber;
-                    P.wrels.push_back(wr);
+                if (try_add_wrel(ki, kj, f.ci, f.cj, 0.0)) wrel_adj_ok.insert(kj);
+            }
+        }
+        if (imu->wheel_rel && imu->odom && imu->wheel_rel_span > 1) {
+            for (KeyFrame *kj : free_kfs) {
+                if (!kj->has_imu || !ci.count(kj) || !wrel_adj_ok.count(kj)) continue;
+                KeyFrame *cur = kj;
+                KeyFrame *best_i = nullptr;
+                for (int step = 1; step <= imu->wheel_rel_span; step++) {
+                    if (cur->imu_break || !wrel_adj_ok.count(cur)) break;
+                    auto pi = pred.find(cur);
+                    if (pi == pred.end()) break;
+                    KeyFrame *prev = pi->second;
+                    if (!prev || prev->bad || !ci.count(prev)) break;
+                    if (kj->t - prev->t > 3.0) break;
+                    cur = prev;
+                    if (step >= 2) best_i = cur;
                 }
+                if (best_i) try_add_wrel(best_i, kj, ci[best_i], ci[kj], 0.25);
             }
         }
         if (imu->use_lidar2d_ba && imu->lidar2d_ba_sigma > 0.0) {

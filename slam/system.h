@@ -288,6 +288,9 @@ struct SystemParams {
     bool wheel_rel = false;           // wheel-gyro relative position factor in the local BA (kernel BA)
     double wheel_rel_sigma0 = 0.02;   // m
     double wheel_rel_sigma_k = 0.03;  // x path length
+    bool wheel_rel_adapt = false;     // dev_plan 2.10: slip gate + rotation/slip-adaptive sigma on wheel.rel
+    double wheel_rel_rot_k = 0.08;    // m/rad extra sigma during rotation
+    int wheel_rel_span = 0;           // > 1: multi-hop slip-free wheel.rel span in local BA window
     bool track_wheel_pred = false;    // after vi.init: motion model = wheel-gyro dead reckoning
     // M6: tracking failure recovery (state/cov output, health gate, 4-DoF PnP reloc, submap split/merge)
     bool out_state = false;

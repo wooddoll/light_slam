@@ -246,6 +246,9 @@ void SystemParams::declare(Config *c)
     c->declare("wheel.rel", "0", "wheel.enable + vi.ba: wheel-gyro dead-reckoned relative position between IMU-linked keyframes as a local BA factor (1 = on; ba.kernel f32/f64 only)");
     c->declare("wheel.rel_sigma0", "0.02", "wheel.rel: position sigma constant part (m)");
     c->declare("wheel.rel_sigma_k", "0.03", "wheel.rel: position sigma per travelled distance (fraction of the path length)");
+    c->declare("wheel.rel_adapt", "0", "dev_plan 2.10: dynamic slip gate + rotation/slip-adaptive sigma on wheel.rel (1 = on)");
+    c->declare("wheel.rel_rot_k", "0.08", "wheel.rel_adapt: extra position sigma per radian of rotation (m/rad)");
+    c->declare("wheel.rel_span", "0", "wheel.rel: add 1 slip-free multi-hop wheel displacement factor per free KF up to this span in local BA (0 = adjacent only)");
     c->declare("track.wheel_pred", "0", "wheel.enable, after vi.init: motion model = wheel-gyro dead reckoning from the last frame (1 = on; falls back to the constant-velocity model)");
     c->declare("reloc.prev", "0", "M4: freeze the last good map on reset and relocalize into it with MIH + PnP (0 = off, 1 = during NotInit, 2 = also on keyframe frames before vi.init)");
     c->declare("reloc.lost", "0", "M4: MIH + PnP relocalization against the current map during State::Lost before reset (1 = on, 2 = only after vi.init)");
@@ -536,6 +539,9 @@ SystemParams SystemParams::from(const Config &c)
     p.wheel_rel = c.integer("wheel.rel") != 0;
     p.wheel_rel_sigma0 = c.num("wheel.rel_sigma0");
     p.wheel_rel_sigma_k = c.num("wheel.rel_sigma_k");
+    p.wheel_rel_adapt = c.integer("wheel.rel_adapt") != 0;
+    p.wheel_rel_rot_k = c.num("wheel.rel_rot_k");
+    p.wheel_rel_span = std::max(0, c.integer("wheel.rel_span"));
     p.track_wheel_pred = c.integer("track.wheel_pred") != 0;
     if ((p.wheel_rel || p.track_wheel_pred) && !p.wheel_enable) throw std::runtime_error("wheel.rel / track.wheel_pred need wheel.enable");
     if (p.wheel_rel && p.ba.kernel == "ceres") throw std::runtime_error("wheel.rel needs ba.kernel f32 | f64 | f32c");

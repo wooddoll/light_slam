@@ -32,9 +32,9 @@
 - [ ] **`[개선 여지]` `sys.async` 비동기 백엔드 지연 시 정확도 하락 (`sim_ms=150`):**
   - **현상:** hand-over 수정 후에도 150 ms 지연 모의에서 Robot 16 `sim3` `0.073→0.185` 악화(`reports/M7.md` 8.13절).
   - **확인/개선:** 백엔드 연산 추가 단축 후, 실기 20 Hz 페이싱 + 비블로킹 KF 큐 환경에서 재판정.
-- [ ] **`[개선 여지]` `wheel.rel` 결합 강도 및 휠 스케일 전역 구속 (`reports/M7.md` 8.16~8.17절):**
-  - **현상:** `wheel.calib_scale=0` 상태에서 `wheel.rel`이 BA/GT를 거의 못 당기고(`0.86~0.90`), 강하게 걸면 `home1-3`/`home1-4` 악화.
-  - **확인/개선:** 휠 슬립 동적 가중치(`dev_plan.md` 2.10절) 및 스케일(또는 7-DoF) 상태를 가진 휠 거리 그래프 검토.
+- [x] **`[개선 완료 · opt-in]` `wheel.rel` 동적 슬립·회전 분산 (`wheel.rel_adapt`) 및 창 내 multi-hop (`wheel.rel_span`, 2026-12-21):**
+  - `optimizer.cpp` `KWheelRel`에 `wheel_gyro_delta` `max_dw`/`mean_dw` 슬립 하드 게이트 + 시각-휠 극단 불일치 차단 + 회전량/슬립 비례 동적 분산(`wheel.rel_rot_k`) + 슬립 없는 연속 구간 `wheel.rel_span` multi-hop 팩터 추가(`ctest` 7/7, 바이트 동일).
+  - UGV 4종 파일럿(`sys.async=0`): `w_span4`(`sigma0=0.015, sigma_k=0.02, span=4`)에서 `vi realign` `8→3`(−63%), **`cid_office_3` 리셋 `1→0`·`rpe10 −33%`·루프 FA `10/143→0/147`**, `home1-3` `ate6 0.199→0.159 m`·`scale 1.193→1.079` 달성(단 `home1-3` 리셋 `0→3`·`cafe1-2` `sdrift90 27.8→32.8%` → `span=2`/sigma 튜닝 및 UGV 16종 전체 판정 후속).
 - [ ] **`[개선 여지]` 보류 브랜치 `wip/merge-rigid-loop-correct` 재검토 (`handoff.md` §8):**
   - `merge_rigid`·`loop.correct` 작업 — stereo/휠로 스케일이 고정된 구성에서 재평가.
 - [ ] **`[예상 외 결과 / 버그 의심 · 낮은 우선순위]` 이론과 어긋난 기각 옵션 원인 점검:**
@@ -50,8 +50,8 @@
   - 검증: `ctest` 7/7 통과, `V1_01_easy` 기본값 바이트 동일 확인. 파일럿 A/B(`sys.async=0`): `reloc.query_levels=8`은 Kidnap(`--gap 30,15`) `V1_01` reloc inlier `105→136`, `V2_01` 리셋 `2→1`·`cov 0.80→0.83`; `map.desc_dist_ratio=1.5`는 3D UAV(`V2_03` `ate6 −35.6%`/`rev90 −70.3%`, `indoor_forward_6` `ate6 −32.5%`/`rpe1 −24.2%`, 루프 FA `0/313`)에서 큰 이득, 평면 `home1-4`는 소폭 악화(`0.101→0.147 m`) → UAV/UGV 전체 세트 채택 여부 및 `desc_dist_ratio` 임계값(1.5 vs 1.8/2.0) 튜닝은 후속 판정.
 - [x] **경량 기하 바닥 필터 (지상 로봇 전용, 2026-12-21 기본 `0` opt-in 구현):**
   - `floor.filter=1`, `floor.cam_height`(0 = `(T_base_imu * T_imu_cam0).z` 자동), `floor.margin=0.15`, `floor.tol=0.10`: 바닥 아래(`z < cam_z - h_c - margin`) 반사·오추적 점 즉시 폐기 + 바닥 근처(`|z - (cam_z - h_c)| < tol`) 점 `MapPoint::is_floor`로 표시해 MIH 색인·`match_neighborhood`·다중 descriptor에서 제외. UGV 4종 파일럿(`ugv_both`, `kfcull.cell_protect=1` 결합): 리셋 `1→0`, FA `10→3`(max err `0.806→0.366 m`), `cafe1-2` `ate6 −14.6%`, `home1-3` `ate6 −9.0%`, `office1-4` `ate6 −10.0%`, `frame_ms −20~29%`.
-- [ ] **휠 슬립 구간 자동 감지 및 동적 가중치 (지상 로봇 전용):**
-  - `|gyro_dyaw - wheel_dyaw|` 및 시각-휠 단기 변위 불일치로 러그·문턱·전선 슬립 구간 감지 → 슬립 구간 휠 제약 공분산 동적 완화(soften/gate), 평탄 저텍스처 구간 강한 가중치 유지.
+- [x] **휠 슬립 구간 자동 감지 및 동적 가중치 (지상 로봇 전용, 2026-12-21 기본 `0` opt-in 구현):**
+  - `wheel.rel_adapt=1`, `wheel.rel_rot_k=0.08`, `wheel.rel_span`(multi-hop): `|wz_wheel - wz_gyro|`(`max_dw`/`mean_dw`) + 시각-휠 단기 변위 불일치 슬립 게이트 및 회전량·슬립 비례 동적 분산 적용(상세 결과 위 §1 참조).
 
 ### 2.2 다중 센서 & DSP 백엔드 확장 (`dev_plan.md` 2.7~2.8절)
 - [ ] **ToF / RGB-D 깊이 주입 (`hw.depth=tof|rgbd`):**
