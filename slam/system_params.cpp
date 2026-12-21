@@ -231,7 +231,7 @@ void SystemParams::declare(Config *c)
     c->declare("kfcull.cell_yaw_deg", "60", "area-based KF budget: yaw bin size in degrees");
     c->declare("kfcull.cell_max", "2", "area-based KF budget: max KFs per (x, y, yaw) cell");
     c->declare("kfcull.cell_protect", "0", "kfcull.cell_m: protect loop-anchor KFs and active covisible neighbors from cell eviction (1 = on)");
-    c->declare("kfcull.cell_keep_dt", "0", "area-based KF budget: do not cull a KF if its previous/next KFs would be more than this apart in time (s, keeps IMU/wheel chain; 0 = off)");
+    c->declare("kfcull.cell_keep_dt", "0", "after VI init, skip redundancy and area KF culls that would leave the previous/next live KFs more than this apart in time (s; 0 = off)");
     c->declare("diag.map_dump", "0", "write map_dump.csv at every reset and at the end: keyframe poses, keypoints with descriptors and point ids, points with all descriptors (M4 revisit recall gate, tools/revisit_recall.py)");
     c->declare("diag.points", "0", "write points.csv (new points, final observations) for GT depth checks");
     c->declare("map.save", "", "M5: save lightweight map binary on finish (empty = off)");

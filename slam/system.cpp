@@ -1293,7 +1293,25 @@ void System::finish()
     if (p_.wheel_enable && has_wheel_)
         out_->event("wheel: %d used, %d slip-rejected, final scale %.4f\n", n_wheel_used_, n_wheel_slip_, wheel_scale_);
     if (n_cell_culled_ > 0) out_->event("area kf budget: %d culled (cell %.2fm x %.0fdeg, max %d)\n", n_cell_culled_, p_.kf_cell_m, p_.kf_cell_yaw_deg, p_.kf_cell_max);
-    if (n_cell_kept_dt_ > 0) out_->event("area kf budget: %d culls skipped (gap > %.2fs)\n", n_cell_kept_dt_, p_.kf_cell_keep_dt);
+    if (!cell_kept_dt_ids_.empty() || n_red_kept_dt_ > 0)
+        out_->event("kf cull keep_dt: %zu distinct KFs kept from area culls, %d redundancy culls skipped (gap > %.2fs)\n",
+                    cell_kept_dt_ids_.size(), n_red_kept_dt_, p_.kf_cell_keep_dt);
+    if (vi_done_) {
+        std::vector<KeyFrame *> live;
+        for (KeyFrame *k : map_.keyframes())
+            if (!k->bad) live.push_back(k);
+        std::sort(live.begin(), live.end(), [](const KeyFrame *a, const KeyFrame *b) { return a->t < b->t; });
+        int n_gap = 0;
+        double max_gap = 0.0;
+        for (size_t i = 1; i < live.size(); i++) {
+            if (live[i]->imu_break) continue;
+            const double g = live[i]->t - live[i - 1]->t;
+            if (g > p_.vi_ba_max_dt) n_gap++;
+            max_gap = std::max(max_gap, g);
+        }
+        out_->event("kf gaps: %d live gaps > %.2fs (max %.2fs) over %zu KFs; culls opening a gap: %d redundancy, %d area; local BA IMU factors dropped by gap: %ld\n",
+                    n_gap, p_.vi_ba_max_dt, max_gap, live.size(), n_cull_gap_red_, n_cull_gap_cell_, n_ba_imu_gap_);
+    }
     if (p_.tri_bearing_only) out_->event("bearing-only: %d created, %d promoted\n", n_bo_created_, n_bo_promoted_);
     if (p_.map_two_tier)
         out_->event("two-tier: %d created, %d promoted (%.1f%%), %d dropped, total_alloc_mps %zu\n",

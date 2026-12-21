@@ -16,6 +16,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 #include <opencv2/core.hpp>
@@ -685,7 +686,10 @@ private:
     int n_submap_merges_ = 0;
     int n_coast_out_ = 0;
     int n_cell_culled_ = 0;
-    int n_cell_kept_dt_ = 0;
+    std::unordered_set<long> cell_kept_dt_ids_;  // kfcull.cell_keep_dt: distinct KFs kept at least once
+    int n_red_kept_dt_ = 0;     // kfcull.cell_keep_dt: redundancy culls skipped
+    int n_cull_gap_red_ = 0, n_cull_gap_cell_ = 0;  // culls that left a live KF gap > vi.ba_max_dt
+    long n_ba_imu_gap_ = 0;     // local BA free KFs without IMU factor because of a gap > vi.ba_max_dt
     int n_bo_created_ = 0;
     int n_bo_promoted_ = 0;
     // 2-tier point promotion (map.two_tier)

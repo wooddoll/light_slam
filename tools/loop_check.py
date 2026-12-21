@@ -66,6 +66,8 @@ def gt_path(seq):
         (os.path.join(DATA, "euroc", seq, "gt_openvins.csv"), 0.06),
         (os.path.join(DATA, "openloris", "t265", seq, "gt_imu.csv"), 0.3),
         (os.path.join(DATA, "cid_sims", seq, "gt_imu.csv"), 0.1),
+        (os.path.join(DATA, "uzhfpv", seq, "gt_imu.csv"), 0.06),
+        (os.path.join(DATA, "uzhfpv", "uzh_" + seq, "gt_imu.csv"), 0.06),
     ):
         if os.path.exists(p):
             return p, gap

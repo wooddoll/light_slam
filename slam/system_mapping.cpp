@@ -156,6 +156,7 @@ void System::local_mapping(KeyFrame *kf)
                 wheel_scale_ = std::max(0.85, std::min(1.15, 0.995 * wheel_scale_ + 0.005 * ratio));
         }
         if (use_imu) out_->value("ba_imu", st.n_imu);
+        if (use_imu) n_ba_imu_gap_ += st.n_imu_gap;
         out_->value("ba_ms", ms_since(t0));
         out_->value("ba_free", st.n_free);
         out_->value("ba_fixed", st.n_fixed);
@@ -501,6 +502,29 @@ double System::effective_floor_height() const
 
 void System::cull_keyframes(KeyFrame *kf)
 {
+    // Time-ordered live KFs after VI alignment: a cull that leaves its previous and next live KFs
+    // more than vi.ba_max_dt apart drops their IMU factor (counted), and kfcull.cell_keep_dt > 0
+    // skips culls that would open a gap above that value (ORB-SLAM3 inertial culling rule).
+    std::vector<KeyFrame *> by_t;
+    std::unordered_map<const KeyFrame *, size_t> t_pos;
+    if (vi_done_) {
+        for (KeyFrame *k : map_.keyframes())
+            if (!k->bad) by_t.push_back(k);
+        std::sort(by_t.begin(), by_t.end(), [](const KeyFrame *a, const KeyFrame *b) { return a->t < b->t; });
+        for (size_t i = 0; i < by_t.size(); i++) t_pos[by_t[i]] = i;
+    }
+    auto gap_if_culled = [&](const KeyFrame *k) {
+        const auto it = t_pos.find(k);
+        if (it == t_pos.end()) return 0.0;
+        const KeyFrame *pv = nullptr, *nx = nullptr;
+        for (size_t j = it->second; j-- > 0;)
+            if (!by_t[j]->bad) { pv = by_t[j]; break; }
+        for (size_t j = it->second + 1; j < by_t.size(); j++)
+            if (!by_t[j]->bad) { nx = by_t[j]; break; }
+        if (!pv || !nx || nx->imu_break || k->imu_break) return 0.0;
+        return nx->t - pv->t;
+    };
+    const bool keep_dt = vi_done_ && p_.kf_cell_keep_dt > 0.0;
     for (KeyFrame *k : std::vector<KeyFrame *>(kf->ordered)) {
         if (k->bad || k->id == 0 || k == kf) continue;
         int n = 0, redundant = 0;
@@ -518,6 +542,12 @@ void System::cull_keyframes(KeyFrame *kf)
             if (others >= 3) redundant++;
         }
         if (n > 0 && redundant > p_.kf_redundant * n) {
+            const double g = gap_if_culled(k);
+            if (keep_dt && g > p_.kf_cell_keep_dt) {
+                n_red_kept_dt_++;
+                continue;
+            }
+            if (g > p_.vi_ba_max_dt) n_cull_gap_red_++;
             if (ref_kf_ == k) ref_kf_ = kf;
             map_.set_bad(k);
         }
@@ -532,27 +562,6 @@ void System::cull_keyframes(KeyFrame *kf)
             const long first_id = all.front()->id;
             const int n_yaw = std::max(1, (int)std::lround(360.0 / p_.kf_cell_yaw_deg));
             std::map<std::tuple<int, int, int>, std::vector<KeyFrame *>> cells;
-            // kfcull.cell_keep_dt: time-ordered live KFs, so a cull that would stretch the
-            // prev -> next gap beyond the IMU factor limit is skipped
-            std::vector<KeyFrame *> by_t;
-            std::unordered_map<const KeyFrame *, size_t> t_pos;
-            if (p_.kf_cell_keep_dt > 0.0) {
-                for (KeyFrame *k : all)
-                    if (!k->bad) by_t.push_back(k);
-                std::sort(by_t.begin(), by_t.end(), [](const KeyFrame *a, const KeyFrame *b) { return a->t < b->t; });
-                for (size_t i = 0; i < by_t.size(); i++) t_pos[by_t[i]] = i;
-            }
-            auto breaks_chain = [&](const KeyFrame *k) {
-                if (p_.kf_cell_keep_dt <= 0.0) return false;
-                const size_t i = t_pos.at(k);
-                const KeyFrame *pv = nullptr, *nx = nullptr;
-                for (size_t j = i; j-- > 0;)
-                    if (!by_t[j]->bad) { pv = by_t[j]; break; }
-                for (size_t j = i + 1; j < by_t.size(); j++)
-                    if (!by_t[j]->bad) { nx = by_t[j]; break; }
-                if (!pv || !nx || nx->imu_break) return false;
-                return nx->t - pv->t > p_.kf_cell_keep_dt;
-            };
             for (KeyFrame *k : all) {
                 if (k->bad) continue;
                 const SE3 Twb = k->T_cw.inv() * cam_.T_bc.inv();
@@ -579,10 +588,12 @@ void System::cull_keyframes(KeyFrame *kf)
                 });
                 int excess = (int)vec.size() - p_.kf_cell_max;
                 for (size_t i = 0; i < cands.size() && excess > 0; i++) {
-                    if (breaks_chain(cands[i].second)) {
-                        n_cell_kept_dt_++;
+                    const double g = gap_if_culled(cands[i].second);
+                    if (keep_dt && g > p_.kf_cell_keep_dt) {
+                        cell_kept_dt_ids_.insert(cands[i].second->id);
                         continue;
                     }
+                    if (g > p_.vi_ba_max_dt) n_cull_gap_cell_++;
                     map_.set_bad(cands[i].second);
                     n_cell_culled_++;
                     excess--;

@@ -97,6 +97,7 @@ struct ImuBa {
 
 struct BaStats {
     int n_free = 0, n_fixed = 0, n_points = 0, n_obs = 0, n_outliers = 0, n_imu = 0;
+    int n_imu_gap = 0;  // free keyframes whose IMU factor was dropped because the predecessor gap > max_dt
     double cost0 = 0, cost1 = 0;
     double scale_ratio = 1.0;  // free keyframe chain length after / before (scale change by this BA)
     bool rejected = false;

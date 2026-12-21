@@ -206,7 +206,11 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
             if (!kj->has_imu || kj->imu_break || pi == pred.end()) continue;
             KeyFrame *ki = pi->second;
             const double idt = kj->t - ki->t;
-            if (!ki->has_imu || idt > imu->max_dt) continue;
+            if (!ki->has_imu) continue;
+            if (idt > imu->max_dt) {
+                st.n_imu_gap++;
+                continue;
+            }
             ImuNoise n_eff = imu->noise;
             if (imu->acc_dt_k > 0.0 && idt > 0.0) n_eff.acc_n *= (1.0 + imu->acc_dt_k * idt);
             if (imu->acc_gap_k > 0.0 && kj->imu_after_gap) n_eff.acc_n *= (1.0 + imu->acc_gap_k);
@@ -532,7 +536,11 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             if (!kj->has_imu || kj->imu_break || pi == pred.end()) continue;
             KeyFrame *ki = pi->second;
             const double idt = kj->t - ki->t;
-            if (!ki->has_imu || idt > imu->max_dt) continue;
+            if (!ki->has_imu) continue;
+            if (idt > imu->max_dt) {
+                st.n_imu_gap++;
+                continue;
+            }
             ImuNoise n_eff = imu->noise;
             if (imu->acc_dt_k > 0.0 && idt > 0.0) n_eff.acc_n *= (1.0 + imu->acc_dt_k * idt);
             if (imu->acc_gap_k > 0.0 && kj->imu_after_gap) n_eff.acc_n *= (1.0 + imu->acc_gap_k);
