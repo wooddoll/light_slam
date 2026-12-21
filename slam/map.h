@@ -53,6 +53,7 @@ public:
     bool bad = false;
     bool bearing_only = false;  // far/low-parallax unit world bearing in X (rotation-only until promoted)
     bool is_close = false;      // close-range point: short-term tracking only, excluded from MIH & multi-desc (dev_plan 2.10)
+    bool is_floor = false;      // floor-band point: short-term tracking only, excluded from MIH & multi-desc (dev_plan 2.10)
     MapPoint *replaced = nullptr;
     // viewing statistics (ORB-SLAM: scale invariance range and mean normal)
     Vec3 normal = Vec3::UnitZ();
@@ -84,6 +85,7 @@ public:
     bool imu_gap = false;    // created right after a gap > vi.ba_max_dt (pending short-interval velocity init)
     bool imu_after_gap = false;  // first normal KF after an imu_gap KF (for optional local covariance relaxation)
     bool still = false;  // created while the camera was still (vi.zupt): zero-velocity prior
+    bool loop_anchor = false;  // endpoint of an accepted loop closure edge (protected by kfcull.cell_protect)
     bool has_wheel = false;
     double wheel_vx = 0.0, wheel_wz = 0.0;
     // 2D LiDAR ICP pose & world (x, y, yaw) Hessian for Local BA RelPoseCost (dev_plan 2.7)

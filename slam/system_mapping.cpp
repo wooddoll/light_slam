@@ -54,6 +54,10 @@ void System::local_mapping(KeyFrame *kf)
             Vec3 X;
             if (!triangulate(x1, kf->T_cw, x2, best_nb->T_cw, &X)) continue;
             if (vi_done_ && p_.tri_floor_z > 0.0 && X.z() < O1.z() - p_.tri_floor_z) continue;
+            if (vi_done_ && p_.floor_filter) {
+                const double hc = effective_floor_height();
+                if (hc > 0.0 && X.z() < O1.z() - (hc + p_.floor_margin)) continue;
+            }
             const Vec3 X1 = kf->T_cw * X, X2 = best_nb->T_cw * X;
             if (X1.z() <= 0 || X2.z() <= 0) continue;
             const int o1 = kf->f->kps[i].octave, o2 = best_nb->f->kps[best_j].octave;
@@ -180,6 +184,20 @@ void System::local_mapping(KeyFrame *kf)
             if (z > 0.0 && z < thr) {
                 mp->is_close = true;
                 if (mp->descs.size() > 1) mp->descs.resize(1);
+            }
+        }
+    }
+    if (vi_done_ && p_.floor_filter) {
+        const double hc = effective_floor_height();
+        if (hc > 0.0) {
+            const double z_floor = kf->T_cw.center().z() - hc;
+            for (MapPoint *mp : kf->mps) {
+                if (!mp || mp->bad || mp->bearing_only) continue;
+                const double dz = mp->X.z() - z_floor;
+                if ((p_.floor_tol > 0.0 && std::abs(dz) < p_.floor_tol) || dz < -p_.floor_margin) {
+                    mp->is_floor = true;
+                    if (mp->descs.size() > 1) mp->descs.resize(1);
+                }
             }
         }
     }
@@ -353,6 +371,10 @@ int System::create_points(KeyFrame *kf)
             Vec3 X;
             if (!triangulate(x1, kf->T_cw, x2, nb->T_cw, &X)) continue;
             if (vi_done_ && p_.tri_floor_z > 0.0 && X.z() < O1.z() - p_.tri_floor_z) continue;
+            if (vi_done_ && p_.floor_filter) {
+                const double hc = effective_floor_height();
+                if (hc > 0.0 && X.z() < O1.z() - (hc + p_.floor_margin)) continue;
+            }
             const Vec3 X1 = kf->T_cw * X, X2 = nb->T_cw * X;
             if (X1.z() <= 0 || X2.z() <= 0) continue;
             const int o1 = kf->f->kps[i].octave, o2 = nb->f->kps[j].octave;
@@ -462,6 +484,16 @@ void System::fuse_neighbors(KeyFrame *kf)
     map_.update_covis_batch(covis_kfs);
 }
 
+double System::effective_floor_height() const
+{
+    if (p_.floor_cam_height > 0.0) return p_.floor_cam_height;
+    if (has_wheel_) {
+        const double hz = (T_bi_ * cam_.T_bc).t.z();
+        if (hz > 0.0) return hz;
+    }
+    return 0.0;
+}
+
 void System::cull_keyframes(KeyFrame *kf)
 {
     for (KeyFrame *k : std::vector<KeyFrame *>(kf->ordered)) {
@@ -513,6 +545,7 @@ void System::cull_keyframes(KeyFrame *kf)
                     if (k->bad || k->id == 0 || k->id == first_id || k->id >= min_protect_id ||
                         k == kf || k == ref_kf_ || k == last_kf_)
                         continue;
+                    if (p_.kf_cell_protect && (k->loop_anchor || kf->covis.count(k) > 0)) continue;
                     cands.push_back({k->n_tracked(2), k});
                 }
                 std::sort(cands.begin(), cands.end(), [](const auto &a, const auto &b) {

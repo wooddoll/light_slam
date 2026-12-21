@@ -845,6 +845,53 @@ static void test_mih_chunk_bits()
     }
 }
 
+static void test_floor_mih_exclusion()
+{
+    std::mt19937 rng(777);
+    Pyramid pyr;
+    pyr.init(1.2, 8);
+    Map map;
+    KeyFrame *kf = map.new_keyframe();
+    auto f = std::make_shared<Features>();
+    f->desc = cv::Mat(20, 32, CV_8U);
+    f->kps.resize(20);
+    f->kpu.resize(20);
+    kf->f = f;
+    kf->mps.assign(20, nullptr);
+
+    for (int i = 0; i < 20; i++) {
+        for (int b = 0; b < 32; b++) f->desc.at<uint8_t>(i, b) = (uint8_t)(rng() & 0xffu);
+        f->kps[i] = cv::KeyPoint(50.f + 20.f * i, 100.f, 31.f, 0.f, 1.f, 0);
+        f->kpu[i] = Vec2(50.0 + 20.0 * i, 100.0);
+        MapPoint *mp = map.new_point(Vec3(0.1 * i, 0.0, i < 10 ? 0.0 : 2.0), kf);
+        map.add_obs(mp, kf, i);
+        map.add_descriptor(mp, kf, i, pyr);
+        if (i < 10) mp->is_floor = true;
+    }
+
+    // Floor point should not accept additional descriptors even from a different viewing angle
+    KeyFrame *kf2 = map.new_keyframe();
+    kf2->T_cw = SE3(Mat3::Identity(), Vec3(0.0, 5.0, 0.0));
+    kf2->f = f;
+    kf2->mps.assign(20, nullptr);
+    MapPoint *floor_mp = kf->mps[0];
+    MapPoint *wall_mp = kf->mps[10];
+    map.add_descriptor(floor_mp, kf2, 0, pyr);
+    map.add_descriptor(wall_mp, kf2, 10, pyr);
+    CHECK(floor_mp->descs.size() == 1, "is_floor point stays at 1 descriptor");
+    CHECK(wall_mp->descs.size() == 2, "non-floor point accepts diverse descriptor");
+
+    // MIH index and match_neighborhood must exclude is_floor points
+    MihIndex mih;
+    mih.build(map);
+    MihParams mp;
+    mp.min_votes = 5;
+    std::vector<std::pair<int, MapPoint *>> matches;
+    MihIndex::match_neighborhood(*f, kf, mp, &matches);
+    CHECK(matches.size() == 10, "match_neighborhood skips all 10 is_floor points");
+    for (const auto &m : matches) CHECK(!m.second->is_floor, "no is_floor point in neighborhood matches");
+}
+
 int main()
 {
     test_mih_and_pnp();
@@ -854,6 +901,7 @@ int main()
     test_twist_yaw();
     test_mih_opts();
     test_mih_chunk_bits();
+    test_floor_mih_exclusion();
     if (fails == 0) std::printf("test_m4: all checks passed\n");
     return fails ? 1 : 0;
 }

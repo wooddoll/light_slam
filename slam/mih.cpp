@@ -115,7 +115,7 @@ void MihIndex::clear()
 
 void MihIndex::add_point(MapPoint *p)
 {
-    if (!p || p->bad || p->bearing_only || p->is_close || p->descs.empty()) return;
+    if (!p || p->bad || p->bearing_only || p->is_close || p->is_floor || p->descs.empty()) return;
     if (head_.empty()) {
         head_.assign(num_buckets_, -1);
         bucket_sz_.assign(num_buckets_, 0);
@@ -304,7 +304,7 @@ void MihIndex::match_neighborhood(const Features &f, const KeyFrame *kb, const M
     for (KeyFrame *k : kfs) {
         if (!k || k->bad) continue;
         for (MapPoint *mp : k->mps) {
-            if (!mp || mp->bad || mp->descs.empty()) continue;
+            if (!mp || mp->bad || mp->is_floor || mp->descs.empty()) continue;
             if (seen_mp.insert(mp->id).second) nb.push_back(mp);
         }
     }

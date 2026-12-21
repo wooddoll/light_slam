@@ -213,6 +213,10 @@ void SystemParams::declare(Config *c)
     c->declare("tri.min_baseline_starved", "0.01", "pair baseline / depth minimum while the map is starved");
     c->declare("tri.min_parallax_deg", "1.0", "new point minimum parallax");
     c->declare("tri.floor_z", "0", "floor-reflection filter: discard triangulated points below cam_z - floor_z after VI (m, 0 = off)");
+    c->declare("floor.filter", "0", "dev_plan 2.10: lightweight geometric floor filter after VI (reflection reject + floor MIH isolation; 1 = on)");
+    c->declare("floor.cam_height", "0", "floor.filter: calibrated camera height above floor (m; 0 = auto from T_base_imu * T_imu_cam0)");
+    c->declare("floor.margin", "0.15", "floor.filter: below-floor reflection rejection margin (m; discards z < cam_z - h_c - margin)");
+    c->declare("floor.tol", "0.10", "floor.filter: floor-band half-thickness (m; isolates |z - (cam_z - h_c)| < tol from MIH & multi-desc; 0 = off)");
     c->declare("tri.rot_comp_px", "0", "min rotation-compensated pixel parallax for triangulation (px, 0 = off)");
     c->declare("tri.bearing_only", "0", "far/low-parallax points as bearing-only rotation constraints until parallax grows (0 = off)");
     c->declare("map.two_tier", "0", "2-tier point promotion: hold 2-view triangulations as candidates until observed in >= map.tier_min_obs KFs (0 = off)");
@@ -225,6 +229,7 @@ void SystemParams::declare(Config *c)
     c->declare("kfcull.cell_m", "0", "area-based KF budget: floor grid cell size in meters (0 = off)");
     c->declare("kfcull.cell_yaw_deg", "60", "area-based KF budget: yaw bin size in degrees");
     c->declare("kfcull.cell_max", "2", "area-based KF budget: max KFs per (x, y, yaw) cell");
+    c->declare("kfcull.cell_protect", "0", "kfcull.cell_m: protect loop-anchor KFs and active covisible neighbors from cell eviction (1 = on)");
     c->declare("diag.map_dump", "0", "write map_dump.csv at every reset and at the end: keyframe poses, keypoints with descriptors and point ids, points with all descriptors (M4 revisit recall gate, tools/revisit_recall.py)");
     c->declare("diag.points", "0", "write points.csv (new points, final observations) for GT depth checks");
     c->declare("map.save", "", "M5: save lightweight map binary on finish (empty = off)");
@@ -449,6 +454,10 @@ SystemParams SystemParams::from(const Config &c)
     p.tri_starve_points = c.integer("tri.starve_points");
     p.tri_min_baseline_starved = c.num("tri.min_baseline_starved");
     p.tri_floor_z = c.num("tri.floor_z");
+    p.floor_filter = c.integer("floor.filter") != 0;
+    p.floor_cam_height = c.num("floor.cam_height");
+    p.floor_margin = c.num("floor.margin");
+    p.floor_tol = c.num("floor.tol");
     p.tri_rot_comp_px = c.num("tri.rot_comp_px");
     p.tri_bearing_only = c.integer("tri.bearing_only") != 0;
     p.map_two_tier = c.integer("map.two_tier") != 0;
@@ -461,6 +470,7 @@ SystemParams SystemParams::from(const Config &c)
     p.kf_cell_m = c.num("kfcull.cell_m");
     p.kf_cell_yaw_deg = std::max(1.0, c.num("kfcull.cell_yaw_deg"));
     p.kf_cell_max = std::max(1, c.integer("kfcull.cell_max"));
+    p.kf_cell_protect = c.integer("kfcull.cell_protect") != 0;
     p.diag_points = c.integer("diag.points") != 0;
     p.diag_map_dump = c.integer("diag.map_dump") != 0;
     p.reloc_prev = c.integer("reloc.prev");

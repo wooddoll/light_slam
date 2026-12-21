@@ -263,6 +263,8 @@ void System::loop_step(KeyFrame *kf)
                 const bool pg_ok = pg_.optimize(pg_p);
                 out_->value("pg_ms", ms_since(t_pg));
                 if (pg_ok) {
+                    anchor->loop_anchor = true;
+                    kf->loop_anchor = true;
                     Vec3 mo_t;
                     double mo_yaw = 0.0;
                     pg_.map_to_odom(cur_idx, &mo_t, &mo_yaw);
@@ -346,6 +348,8 @@ void System::loop_step(KeyFrame *kf)
                         if (dp.norm() <= 2.5 && yaw_innov_deg <= 10.0) {
                             pg_.add_loop_edge(best_old_idx, cur_idx, dp, dth, pg_p);
                             if (pg_.optimize(pg_p)) {
+                                old_kf->loop_anchor = true;
+                                kf->loop_anchor = true;
                                 Vec3 mo_t;
                                 double mo_yaw = 0.0;
                                 pg_.map_to_odom(cur_idx, &mo_t, &mo_yaw);

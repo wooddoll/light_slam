@@ -248,6 +248,11 @@ struct SystemParams {
     std::string pose_kernel = "ceres";  // M7 track.pose_kernel
     int track_pose_passes = 2;          // TODO L109: pose-only outlier reclassification passes (default 2)
     double tri_floor_z = 0.0;           // TODO L217: floor-reflection filter below O1.z - tri_floor_z after VI (0 = off)
+    bool floor_filter = false;          // dev_plan 2.10: calibrated-height geometric floor filter (reflection reject + floor MIH isolation)
+    double floor_cam_height = 0.0;      // camera height above floor (m; 0 = auto from (T_base_imu * T_imu_cam0).z)
+    double floor_margin = 0.15;         // below-floor reflection rejection margin (m)
+    double floor_tol = 0.10;            // floor-band half-thickness for MIH/multi-desc isolation (m; 0 = reflection reject only)
+    bool kf_cell_protect = false;       // protect loop_anchor and active covisible KFs during kfcull.cell_m eviction
     bool front_grav_brief = false;      // gravity-aligned BRIEF patch rotation (0 = upright)
     bool track_dyn_mask = false;        // 8x6 grid clustered-outlier dynamic object masking (0 = off)
     double tri_rot_comp_px = 0.0;       // min rotation-compensated parallax (px) for triangulation (0 = off)
@@ -399,6 +404,7 @@ private:
     int create_points(KeyFrame *kf);
     void fuse_neighbors(KeyFrame *kf);
     void cull_keyframes(KeyFrame *kf);
+    double effective_floor_height() const;
     void reset(const std::string &reason);
     void dump_keyframes();
     void dump_keyframes(const Map &m);

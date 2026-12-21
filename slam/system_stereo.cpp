@@ -121,17 +121,21 @@ int System::create_stereo_points(KeyFrame *kf)
     std::sort(cand.begin(), cand.end());
     if (p_.stereo_new_max > 0 && (int)cand.size() > p_.stereo_new_max) cand.resize(p_.stereo_new_max);
     const SE3 T_wc = kf->T_cw.inv();
+    const double floor_hc = (vi_done_ && p_.floor_filter) ? effective_floor_height() : 0.0;
+    int n_created = 0;
     for (const auto &c : cand) {
         const int i = c.second;
         const Vec2 x = cam_.normalize(kf->f->kpu[i]);
         const Vec3 X = T_wc * Vec3(Vec3(x.x(), x.y(), 1.0) * (double)c.first);
+        if (floor_hc > 0.0 && X.z() < T_wc.t.z() - (floor_hc + p_.floor_margin)) continue;
         MapPoint *mp = map_.new_point(X, kf);
         map_.add_obs(mp, kf, i);
         map_.add_descriptor(mp, kf, i, pyr_);
         map_.update_normal_depth(mp, pyr_);
         recent_mps_.push_back(mp);
+        n_created++;
     }
-    return (int)cand.size();
+    return n_created;
 }
 
 void System::initialize_stereo()

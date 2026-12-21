@@ -18,12 +18,11 @@
 - [ ] **`[개선 여지]` `klt.revive=1`의 `cid_office_3` mono 스케일 표류:**
   - **현상:** 부활률 24–80%, `V1_03` 3.7× 고속화, `office1-4` `ate6` −41%로 큰 이득이나 `cid_office_3` mono에서 스케일 표류가 발생해 opt-in 유지(`4b57c16`).
   - **확인/개선:** 근거리(Close) 오부활 여부 점검 및 Far·Middle 우선 부활 적용(`dev_plan.md` 2.10절 연계).
-- [ ] **`[예상 외 결과 / 개선 여지]` `tri.floor_z=0.4` 적용 시 루프 FA 증가 (`0→4`):**
-  - **현상:** `cid_office_3` `sdrift90` `18.4→8.3%` 큰 개선이나 루프 FA `0→4`(`0.47–0.82 m`) 및 `office1-4` 소폭 악화(`reports/M7.md` 8절).
-  - **확인/개선:** 단순 `cam_z - floor_z` 컷오프가 정상 바닥점을 잘못 잘랐거나 반사점/반복 바닥점이 MIH에 남았는지 점검하고, `dev_plan.md` 2.10절 경량 기하 바닥 필터(반사 차단 + 바닥점 MIH 제외)로 개선.
-- [ ] **`[개선 여지]` `kfcull.cell_m=0.5`의 `cid_office_3` 리셋(`0→1`) 및 FA(`7/274`):**
-  - **현상:** 장기 반복 KF −62~−84%·`total_ms` −40~−54% 달성했으나 `cid_office_3`에서 리셋 +1 및 FA 7건 발생(`reports/M7.md` 8.9절).
-  - **확인/개선:** 셀 퇴출 시 최근 KF/공시 연결성·루프 앵커 보호 로직 점검.
+- [x] **`[개선 완료 · opt-in]` `tri.floor_z=0.4` 일반화 → 경량 기하 바닥 필터 (`floor.filter=1`, 2026-12-21):**
+  - **원인:** 고정 `tri.floor_z=0.4`가 OpenLORIS($h_c \approx 0.90\text{ m}$)에서 바닥 위 0.5 m 정상 물체까지 자르고, 반복 바닥점은 MIH에 남아 FA를 유발.
+  - **해결:** `(T_base_imu * T_imu_cam0).z` 자동 $h_c$ 기반 `floor.filter=1` + `kfcull.cell_protect=1` 구현(아래 §2.1 참조). UGV 4종 파일럿(`sys.async=0`)에서 `cid_office_3` FA `10→3`(단독 `floor` `10→1`, 단독 `prot` `10→0`), 리셋 `1→0`, 4종 전수 `ate6`·`frame_ms` 개선.
+- [x] **`[개선 완료 · opt-in]` `kfcull.cell_m=0.5` 루프 앵커 · 활성 공시 이웃 보호 (`kfcull.cell_protect=1`, 2026-12-21):**
+  - `KeyFrame::loop_anchor` 및 현재 KF 활성 공시 이웃(`kf->covis.count(k)`) 보호 추가(`ctest` 7/7, 기본값 바이트 동일). `floor.filter=1`과 결합 시 `cid_office_3` 리셋 `1→0`·FA `10→3`·`rev90 0.378→0.230 m` 개선(UGV 16종 전체 채택 판정은 후속).
 - [ ] **`[개선 여지]` Sparse Stereo 잔여 과제 (`stereo.enable=1`, `handoff.md` §8):**
   - **현상:** mono 대비 EuRoC `ate6` ×0.36·리셋 `9→2`로 큰 이득이나, 남은 섭동 리셋 57건이 전부 `V2_03`에 집중, `MH_05` coverage `0.93→0.77` 하락, KF 비용 `stereo_ms` ~65 ms 과다.
   - **확인/개선:** `V2_03`·`MH_05` 원인 분석, `stereo_ms` 단축, `stereo.new_max`·`stereo.ba` 전체 A/B.
@@ -49,8 +48,8 @@
 - [x] **점당 다중 Descriptor 각도 + 거리 다양성 & `LOST` 쿼리 피라미드 확대 (공통: MAV + 로봇, 2026-12-21 기본 `0` opt-in 구현):**
   - `map.desc_dist_ratio`(기본 `0`, `> 1.0` 시 `Map::add_descriptor`/`Map::replace` 교체 규칙 및 `MapPoint::distance` 1~2개 선택 기준에 로그 거리 비 `|log(d_i / d_j)|` 반영) + `reloc.query_levels`(기본 `0`, `LOST`/Kidnap 쿼리 프레임에서만 `level_step=1`로 6~8레벨 추출해 MIH + PnP 질의).
   - 검증: `ctest` 7/7 통과, `V1_01_easy` 기본값 바이트 동일 확인. 파일럿 A/B(`sys.async=0`): `reloc.query_levels=8`은 Kidnap(`--gap 30,15`) `V1_01` reloc inlier `105→136`, `V2_01` 리셋 `2→1`·`cov 0.80→0.83`; `map.desc_dist_ratio=1.5`는 3D UAV(`V2_03` `ate6 −35.6%`/`rev90 −70.3%`, `indoor_forward_6` `ate6 −32.5%`/`rpe1 −24.2%`, 루프 FA `0/313`)에서 큰 이득, 평면 `home1-4`는 소폭 악화(`0.101→0.147 m`) → UAV/UGV 전체 세트 채택 여부 및 `desc_dist_ratio` 임계값(1.5 vs 1.8/2.0) 튜닝은 후속 판정.
-- [ ] **경량 기하 바닥 필터 (지상 로봇 전용, 휠 기본 탑재 전제):**
-  - IMU 중력 $\mathbf{g}$ + 캘리브레이션 카메라 높이 $h_c$ 기반 점당 내적 필터: 바닥 아래(`z < -h_c - margin`) 반사·오추적 점 즉시 폐기 + 바닥 근처(`|z + h_c| < tol`) 점 장기 지도·MIH 제외.
+- [x] **경량 기하 바닥 필터 (지상 로봇 전용, 2026-12-21 기본 `0` opt-in 구현):**
+  - `floor.filter=1`, `floor.cam_height`(0 = `(T_base_imu * T_imu_cam0).z` 자동), `floor.margin=0.15`, `floor.tol=0.10`: 바닥 아래(`z < cam_z - h_c - margin`) 반사·오추적 점 즉시 폐기 + 바닥 근처(`|z - (cam_z - h_c)| < tol`) 점 `MapPoint::is_floor`로 표시해 MIH 색인·`match_neighborhood`·다중 descriptor에서 제외. UGV 4종 파일럿(`ugv_both`, `kfcull.cell_protect=1` 결합): 리셋 `1→0`, FA `10→3`(max err `0.806→0.366 m`), `cafe1-2` `ate6 −14.6%`, `home1-3` `ate6 −9.0%`, `office1-4` `ate6 −10.0%`, `frame_ms −20~29%`.
 - [ ] **휠 슬립 구간 자동 감지 및 동적 가중치 (지상 로봇 전용):**
   - `|gyro_dyaw - wheel_dyaw|` 및 시각-휠 단기 변위 불일치로 러그·문턱·전선 슬립 구간 감지 → 슬립 구간 휠 제약 공분산 동적 완화(soften/gate), 평탄 저텍스처 구간 강한 가중치 유지.
 

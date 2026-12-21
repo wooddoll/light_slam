@@ -267,7 +267,7 @@ void Map::add_descriptor(MapPoint *p, KeyFrame *k, int idx, const Pyramid &pyr) 
         p->descs.push_back(d);
         return;
     }
-    if (p->is_close) return;
+    if (p->is_close || p->is_floor) return;
     insert_desc_diverse(p->descs, d, params);
 }
 
