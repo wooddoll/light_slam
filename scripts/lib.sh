@@ -18,8 +18,9 @@ seq_dir() {
     case "$1" in
         MH_*|V1_*|V2_*) echo "$LS_DATA/euroc/$1" ;;
         cid_*) echo "$LS_DATA/cid_sims/$1" ;;
-        indoor_forward_*) echo "$LS_DATA/uzhfpv/$1" ;;
-        uzh_*) echo "$LS_DATA/uzhfpv/${1#uzh_}" ;;
+        indoor_forward_*|uzh_*)  # converted folders are uzh_<name> on some hosts, <name> on others
+            local b=${1#uzh_}
+            if [ -d "$LS_DATA/uzhfpv/uzh_$b" ]; then echo "$LS_DATA/uzhfpv/uzh_$b"; else echo "$LS_DATA/uzhfpv/$b"; fi ;;
         office*|home*|cafe*|market*|corridor*) echo "$LS_DATA/openloris/t265/$1" ;;
         *) echo "unknown sequence $1" >&2; return 1 ;;
     esac
