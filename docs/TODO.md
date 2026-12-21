@@ -46,9 +46,9 @@
 ## 2. `dev_plan.md` 기반 신규 · 미구현 핵심 과제
 
 ### 2.1 거리 대역별 점 관리 · 다중 Descriptor · 바닥 필터 · 휠 슬립 (`dev_plan.md` 2.10절)
-- [ ] **점당 다중 Descriptor 각도 + 거리 다양성 & `LOST` 쿼리 피라미드 확대 (공통: MAV + 로봇):**
-  - `map.max_desc=4` 유지, `Map::add_descriptor()` 교체 규칙 및 `MapPoint::distance()` 선택 기준에 로그 거리 비(`|log(d_i / d_j)|`) 추가.
-  - Kidnap Recovery(`LOST` 상태) 쿼리 프레임 전용 6~8레벨 피라미드 추출(`~3.6×` 커버, `reloc.pnp4=1` 연동).
+- [x] **점당 다중 Descriptor 각도 + 거리 다양성 & `LOST` 쿼리 피라미드 확대 (공통: MAV + 로봇, 2026-12-21 기본 `0` opt-in 구현):**
+  - `map.desc_dist_ratio`(기본 `0`, `> 1.0` 시 `Map::add_descriptor`/`Map::replace` 교체 규칙 및 `MapPoint::distance` 1~2개 선택 기준에 로그 거리 비 `|log(d_i / d_j)|` 반영) + `reloc.query_levels`(기본 `0`, `LOST`/Kidnap 쿼리 프레임에서만 `level_step=1`로 6~8레벨 추출해 MIH + PnP 질의).
+  - 검증: `ctest` 7/7 통과, `V1_01_easy` 기본값 바이트 동일 확인. 파일럿 A/B(`sys.async=0`): `reloc.query_levels=8`은 Kidnap(`--gap 30,15`) `V1_01` reloc inlier `105→136`, `V2_01` 리셋 `2→1`·`cov 0.80→0.83`; `map.desc_dist_ratio=1.5`는 3D UAV(`V2_03` `ate6 −35.6%`/`rev90 −70.3%`, `indoor_forward_6` `ate6 −32.5%`/`rpe1 −24.2%`, 루프 FA `0/313`)에서 큰 이득, 평면 `home1-4`는 소폭 악화(`0.101→0.147 m`) → UAV/UGV 전체 세트 채택 여부 및 `desc_dist_ratio` 임계값(1.5 vs 1.8/2.0) 튜닝은 후속 판정.
 - [ ] **경량 기하 바닥 필터 (지상 로봇 전용, 휠 기본 탑재 전제):**
   - IMU 중력 $\mathbf{g}$ + 캘리브레이션 카메라 높이 $h_c$ 기반 점당 내적 필터: 바닥 아래(`z < -h_c - margin`) 반사·오추적 점 즉시 폐기 + 바닥 근처(`|z + h_c| < tol`) 점 장기 지도·MIH 제외.
 - [ ] **휠 슬립 구간 자동 감지 및 동적 가중치 (지상 로봇 전용):**

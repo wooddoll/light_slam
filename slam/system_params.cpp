@@ -34,6 +34,7 @@ void SystemParams::declare(Config *c)
     c->declare("map.close_ratio", "0", "dev_plan 2.10: mark points with z < ratio * kf_median_depth as close-only (excluded from MIH, multi-desc, klt.revive; 0 = off)");
     c->declare("map.close_m", "0", "dev_plan 2.10: mark points with metric z < close_m (after VI) as close-only (0 = off)");
     c->declare("map.desc_angle_deg", "30", "new descriptor if the viewing direction differs more");
+    c->declare("map.desc_dist_ratio", "0", "dev_plan 2.10: new descriptor / selection diversity by log-distance ratio (> 1.0, e.g. 1.5; 0 = off)");
     c->declare("map.desc_hamming", "35", "new descriptor if farther than this from all stored");
     c->declare("map.replace_clean", "0", "TODO L94: enforce descriptor diversity & recompute normal/depth in Map::replace (1 = on)");
     c->declare("match.ratio_local", "0.8", "Lowe ratio, local map search");
@@ -250,6 +251,7 @@ void SystemParams::declare(Config *c)
     c->declare("reloc.prev_max_dt", "0.35", "reloc.prev: maximum time gap between consecutive hits (s)");
     c->declare("reloc.mih_stop", "128", "reloc.prev: MIH stop-bucket cap (0 = unlimited)");
     c->declare("reloc.mih_votes", "10", "reloc.prev: minimum MIH votes for a candidate keyframe");
+    c->declare("reloc.query_levels", "0", "dev_plan 2.10: LOST/Kidnap query-only pyramid levels with level_step=1 (e.g. 6..8 for ~2.5-3.6x scale; 0 = off)");
     c->declare("loop.enable", "0", "M4: incremental MIH loop closure + 2-pt 4-DoF PnP + competitive hypothesis + 4-DoF Pose Graph (needs vi.init; 1 = on)");
     c->declare("loop.min_kf_gap", "20", "loop: minimum pose-graph keyframe gap between loop candidates");
     c->declare("loop.min_time_gap", "10.0", "loop: minimum time gap between loop candidates (s)");
@@ -366,8 +368,13 @@ SystemParams SystemParams::from(const Config &c)
     p.map_close_ratio = c.num("map.close_ratio");
     p.map_close_m = c.num("map.close_m");
     p.map.desc_angle_deg = c.num("map.desc_angle_deg");
+    p.map.desc_dist_ratio = c.num("map.desc_dist_ratio");
+    if (p.map.desc_dist_ratio != 0.0 && p.map.desc_dist_ratio <= 1.0)
+        throw std::runtime_error("map.desc_dist_ratio must be 0 (off) or > 1.0");
     p.map.desc_hamming = c.integer("map.desc_hamming");
     p.map.replace_clean = c.integer("map.replace_clean") != 0;
+    p.match.desc_dist_weight =
+        p.map.desc_dist_ratio > 1.0 ? ((p.map.desc_angle_deg * M_PI / 180.0) / std::log(p.map.desc_dist_ratio)) : 0.0;
     p.match.ratio_local = c.num("match.ratio_local");
     p.match.ratio_tri = c.num("match.ratio_tri");
     p.match.th_low = c.integer("match.th_low");
@@ -532,6 +539,8 @@ SystemParams SystemParams::from(const Config &c)
     p.health_max_ba_reject = c.integer("health.max_ba_reject");
     p.reloc_pnp4 = c.integer("reloc.pnp4") != 0;
     p.reloc_pnp4_tilt_deg = c.num("reloc.pnp4_tilt_deg");
+    p.reloc_query_levels = c.integer("reloc.query_levels");
+    if (p.reloc_query_levels < 0) throw std::runtime_error("reloc.query_levels must be >= 0");
     p.submap_max_count = c.integer("submap.max_count");
     p.submap_max_kfs = c.integer("submap.max_kfs");
     p.submap_merge = c.integer("submap.merge") != 0;

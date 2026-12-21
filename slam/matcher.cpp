@@ -54,11 +54,13 @@ int Matcher::search_by_projection(Frame &cur, const Frame &last, double th) cons
         const int lo = last.f->kps[i].octave;
         const double r = th * pyr_.s[lo];
         const auto cand = cur.f->in_area(u.x(), u.y(), r, std::max(0, lo - 1), lo + 1);
-        const Vec3 view = p->bearing_only ? p->X : Vec3((p->X - Ow).normalized());
+        const Vec3 v = p->X - Ow;
+        const double dist = p->bearing_only ? 0.0 : v.norm();
+        const Vec3 view = p->bearing_only ? p->X : (dist > 0 ? Vec3(v / dist) : Vec3::UnitZ());
         int best = 256, bi = -1;
         for (int j : cand) {
             if (cur.mps[j] && cur.mps[j]->obs.size() > 0) continue;
-            const int d = p->distance(cur.f->d(j), view);
+            const int d = p->distance(cur.f->d(j), view, dist, p_.desc_dist_weight);
             if (d < best) best = d, bi = j;
         }
         if (bi >= 0 && best <= p_.th_high) {
@@ -83,7 +85,7 @@ int Matcher::search_local(Frame &cur, const std::vector<MapPoint *> &pts, double
         if (Xc.z() <= 0) continue;  // behind the camera (a motion-model pose can put points there)
         const Vec2 u = cam_.project(Xc);
         int lvl = 0;
-        double r = 0;
+        double r = 0, dist = 0.0;
         Vec3 view;
         if (p->bearing_only) {
             lvl = p->descs.empty() ? 0 : p->descs[0].octave;
@@ -91,7 +93,7 @@ int Matcher::search_local(Frame &cur, const std::vector<MapPoint *> &pts, double
             view = p->X;
         } else {
             const Vec3 v = p->X - Ow;
-            const double dist = v.norm();
+            dist = v.norm();
             lvl = p->predict_level(dist, pyr_);
             r = th * radius_by_cos(p->normal.dot(v / dist)) * pyr_.s[cur.f->single_level ? 0 : lvl];
             view = v / dist;
@@ -101,7 +103,7 @@ int Matcher::search_local(Frame &cur, const std::vector<MapPoint *> &pts, double
         int best = 256, second = 256, bi = -1, blvl = -1, slvl = -1;
         for (int j : cand) {
             if (cur.mps[j] && cur.mps[j]->obs.size() > 0) continue;
-            const int d = p->distance(cur.f->d(j), view);
+            const int d = p->distance(cur.f->d(j), view, dist, p_.desc_dist_weight);
             if (d < best) second = best, slvl = blvl, best = d, bi = j, blvl = cur.f->kps[j].octave;
             else if (d < second) second = d, slvl = cur.f->kps[j].octave;
         }
@@ -240,6 +242,7 @@ int Matcher::fuse(Map &map, KeyFrame *kf, const std::vector<MapPoint *> &pts, do
     for (MapPoint *p : pts) {
         if (!p || p->bad || p->obs.count(kf)) continue;
         int lvl = 0;
+        double dist = 0.0;
         Vec3 view;
         Vec3 Xc;
         if (p->bearing_only) {
@@ -254,7 +257,7 @@ int Matcher::fuse(Map &map, KeyFrame *kf, const std::vector<MapPoint *> &pts, do
             const double dist2 = v.squaredNorm();
             const double dmin = 0.8 * p->min_dist, dmax = 1.2 * p->max_dist;
             if (dist2 < dmin * dmin || dist2 > dmax * dmax) continue;
-            const double dist = std::sqrt(dist2);
+            dist = std::sqrt(dist2);
             if (p->normal.dot(v) < 0.5 * dist) continue;
             Xc = Vec3(R(0, 0) * p->X.x() + R(0, 1) * p->X.y() + R(0, 2) * p->X.z() + t.x(),
                       R(1, 0) * p->X.x() + R(1, 1) * p->X.y() + R(1, 2) * p->X.z() + t.y(),
@@ -274,7 +277,7 @@ int Matcher::fuse(Map &map, KeyFrame *kf, const std::vector<MapPoint *> &pts, do
             const int o = kf->f->kps[j].octave;
             const Vec2 e = kf->f->kpu[j] - u;
             if (e.squaredNorm() * pyr_.inv_s2[o] > 5.99) continue;
-            const int d = p->distance(kf->f->d(j), view);
+            const int d = p->distance(kf->f->d(j), view, p->bearing_only ? 0.0 : dist, p_.desc_dist_weight);
             if (d < best) best = d, bi = j;
         }
         if (bi < 0 || best > p_.th_low) continue;

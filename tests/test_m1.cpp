@@ -293,6 +293,89 @@ static void test_search_by_projection_angles()
     EXPECT(n == 6 && cur.n_matches() == 6);
 }
 
+static void test_desc_dist_diversity()
+{
+    Pyramid pyr;
+    pyr.init(1.2, 8);
+    Map map;
+    map.params.max_desc = 4;
+    map.params.desc_angle_deg = 30.0;
+    map.params.desc_hamming = 100;  // isolate geometric diversity from Hamming trigger
+    map.params.desc_dist_ratio = 1.5;
+
+    auto make_kf = [&](const Vec3 &cam_pos, uint8_t fill_byte) {
+        KeyFrame *kf = map.new_keyframe();
+        kf->T_cw = SE3(Mat3::Identity(), -cam_pos);  // camera center at cam_pos
+        auto f = std::make_shared<Features>();
+        f->kps.emplace_back(100.f, 100.f, 31.f, 0.f, 1.f, 0);
+        f->desc = cv::Mat(1, 32, CV_8U, cv::Scalar(fill_byte));
+        kf->f = f;
+        kf->mps.assign(1, nullptr);
+        return kf;
+    };
+
+    // Point at (0, 0, 10), observed along the SAME viewing direction (+z) from distances 1, 2, 4, 8 m.
+    // With desc_dist_ratio = 0 (angle-only), only 1 descriptor would be kept; with 1.5, all 4 are kept.
+    KeyFrame *k0 = make_kf(Vec3(0, 0, 9.0), 0x00);   // dist = 1.0
+    KeyFrame *k1 = make_kf(Vec3(0, 0, 8.0), 0x01);   // dist = 2.0 (2x > 1.5x)
+    KeyFrame *k2 = make_kf(Vec3(0, 0, 6.0), 0x03);   // dist = 4.0 (2x)
+    KeyFrame *k3 = make_kf(Vec3(0, 0, 2.0), 0x07);   // dist = 8.0 (2x)
+    KeyFrame *k_dup = make_kf(Vec3(0, 0, 8.9), 0x0F);  // dist = 1.1 (1.1x < 1.5x -> rejected)
+
+    MapPoint *mp = map.new_point(Vec3(0, 0, 10.0), k0);
+    map.add_descriptor(mp, k0, 0, pyr);
+    map.add_descriptor(mp, k1, 0, pyr);
+    map.add_descriptor(mp, k2, 0, pyr);
+    map.add_descriptor(mp, k3, 0, pyr);
+    EXPECT(mp->descs.size() == 4);
+
+    // Near-duplicate distance should not displace any of the 4 well-spaced distances
+    map.add_descriptor(mp, k_dup, 0, pyr);
+    EXPECT(mp->descs.size() == 4);
+    for (const auto &d : mp->descs) EXPECT(d.d[0] != 0x0F);
+
+    // MapPoint::distance with dist_weight > 0 should pick the descriptor at matching distance (8.0 m -> 0x07)
+    // even though all 4 have identical viewing direction +z.
+    uint8_t q[32];
+    std::memset(q, 0x07, 32);
+    const double w = (30.0 * M_PI / 180.0) / std::log(1.5);
+    EXPECT(mp->distance(q, Vec3::UnitZ(), 8.0, w) == 0);
+    // Without distance weight, angle-only picks indices 0 and 1 (0x00 and 0x01), which differ from 0x07
+    EXPECT(mp->distance(q, Vec3::UnitZ(), 8.0, 0.0) > 0);
+}
+
+static void test_wide_reloc_pyramid()
+{
+    Camera c;
+    c.width = 640, c.height = 480;
+    c.fx = c.fy = 300.0, c.cx = 320.0, c.cy = 240.0;
+    PinholeCamera cam;
+    cam.init(c, "own", false);
+
+    cv::Mat img(480, 640, CV_8U, cv::Scalar(128));
+    for (int y = 20; y < 460; y += 32)
+        for (int x = 20; x < 620; x += 32)
+            img(cv::Rect(x, y, 16, 16)).setTo(cv::Scalar(((x + y) / 32) % 2 ? 230 : 25));
+
+    GfttParams gp;
+    gp.n = 400;
+    gp.min_dist = 8.0;
+    gp.quality = 0.005;
+    gp.levels = 8;
+    gp.level_step = 1;
+    gp.scale = 1.2;
+    gp.kernel = "own";
+    std::vector<int> ti;
+    auto f = extract_gftt(img, cam, gp, {}, &ti);
+    EXPECT(f && f->size() > 50);
+    int max_oct = -1;
+    for (const auto &kp : f->kps) {
+        EXPECT(kp.octave >= 0 && kp.octave < 8);
+        max_oct = std::max(max_oct, kp.octave);
+    }
+    EXPECT(max_oct >= 5);  // wide pyramid reaches coarser octaves safely within Pyramid(1.2, 8)
+}
+
 int main()
 {
     test_jacobians();
@@ -300,6 +383,8 @@ int main()
     test_ba_bad_point();
     test_replace_clean();
     test_search_by_projection_angles();
+    test_desc_dist_diversity();
+    test_wide_reloc_pyramid();
     std::printf("%s (%d failures)\n", fails ? "FAILED" : "OK", fails);
     return fails ? 1 : 0;
 }

@@ -19,6 +19,7 @@ struct MatchParams {
     double ratio_tri = 0.8;
     bool check_orientation = true;
     int level_win = 1;  // octave window [lvl - w, lvl + w - 1] (w = detection level step; 1: ORB [lvl - 1, lvl])
+    double desc_dist_weight = 0.0;  // > 0: weight for |log(d_q / d_i)| in MapPoint::distance() (dev_plan 2.10)
 };
 
 class Matcher {

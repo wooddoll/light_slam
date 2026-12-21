@@ -66,10 +66,34 @@ void System::discard_prev_map()
     prev_reloc_streak_ = 0;
 }
 
-bool System::try_reloc_prev(bool from_uninit_map)
+std::shared_ptr<Features> System::extract_reloc_query(const cv::Mat &img) const
+{
+    const int levels = std::max(1, std::min(p_.reloc_query_levels, (int)pyr_.s.size()));
+    std::shared_ptr<Features> nf;
+    if (p_.gftt) {
+        GfttParams gp = p_.gftt_p;
+        gp.levels = levels;
+        gp.level_step = 1;
+        if (p_.front_grav_brief) gp.brief_angle = grav_brief_angle();
+        std::vector<int> ti;
+        nf = extract_gftt(img, cam_, gp, {}, &ti);
+    } else {
+        OrbParams op = p_.orb;
+        op.levels = levels;
+        nf = extract_orb(img, cam_, op);
+    }
+    return nf;
+}
+
+bool System::try_reloc_prev(bool from_uninit_map, const cv::Mat *img)
 {
     if (prev_mih_.empty() || !cur_.f || cur_.f->desc.empty()) return false;
     if (prev_reloc_streak_ > 0 && cur_.t - prev_reloc_t_ > p_.reloc_prev_max_dt) prev_reloc_streak_ = 0;
+
+    std::shared_ptr<Features> qf_mut =
+        (!from_uninit_map && p_.reloc_query_levels > 0 && img && !img->empty()) ? extract_reloc_query(*img) : nullptr;
+    std::shared_ptr<const Features> qf = qf_mut ? std::shared_ptr<const Features>(qf_mut) : cur_.f;
+    if (!qf || qf->desc.empty()) return false;
 
     n_prev_reloc_tries_++;
     MihParams mp;
@@ -77,7 +101,7 @@ bool System::try_reloc_prev(bool from_uninit_map)
     mp.stop_bucket = p_.reloc_mih_stop;
     mp.min_votes = p_.reloc_mih_votes;
     int best_votes = 0;
-    const std::vector<KeyFrame *> cands = prev_mih_.query(*cur_.f, mp, &best_votes);
+    const std::vector<KeyFrame *> cands = prev_mih_.query(*qf, mp, &best_votes);
     if (cands.empty()) {
         prev_reloc_streak_ = 0;
         return false;
@@ -85,7 +109,7 @@ bool System::try_reloc_prev(bool from_uninit_map)
 
     for (KeyFrame *kb : cands) {
         std::vector<std::pair<int, MapPoint *>> matches;
-        MihIndex::match_neighborhood(*cur_.f, kb, mp, &matches);
+        MihIndex::match_neighborhood(*qf, kb, mp, &matches);
         if ((int)matches.size() < p_.reloc_prev_min_inl) continue;
 
         SE3 T_pnp;
@@ -100,21 +124,21 @@ bool System::try_reloc_prev(bool from_uninit_map)
             po.rival_ratio = p_.loop_rival_ratio;
             po.max_tilt_deg = p_.reloc_pnp4_tilt_deg;
             po.tilt_sigma_deg = std::max(1.5, p_.reloc_pnp4_tilt_deg * 0.5);
-            const Pnp4Result pr = solve_pnp_4dof(*cur_.f, matches, cam_, pyr_, up_c, po, seed);
+            const Pnp4Result pr = solve_pnp_4dof(*qf, matches, cam_, pyr_, up_c, po, seed);
             if (pr.ok) {
                 T_pnp = pr.T_cw;
                 pnp_inl = pr.inliers;
                 pnp_ok = true;
             }
         } else {
-            pnp_ok = MihIndex::solve_pnp(*cur_.f, matches, cam_, mp, p_.reloc_prev_min_inl, seed, &T_pnp, &pnp_inl);
+            pnp_ok = MihIndex::solve_pnp(*qf, matches, cam_, mp, p_.reloc_prev_min_inl, seed, &T_pnp, &pnp_inl);
         }
         if (!pnp_ok) continue;
 
         Frame tmp;
         tmp.id = cur_.id;
         tmp.t = cur_.t;
-        tmp.f = cur_.f;
+        tmp.f = qf;
         tmp.T_cw = T_pnp;
         tmp.reset_matches();
         for (const auto &m : pnp_inl) tmp.mps[m.first] = m.second;
@@ -149,6 +173,10 @@ bool System::try_reloc_prev(bool from_uninit_map)
         if (prev_reloc_streak_ < p_.reloc_prev_consist) return false;
 
         // Accepted! Restore prev_map_ into map_.
+        if (qf_mut) {
+            if (stereo_on_ && img && !img->empty()) stereo_depth(qf_mut.get(), *img);
+            cur_.f = qf;
+        }
         map_.clear();
         std::swap(map_, prev_map_);
         prev_mih_.clear();
@@ -216,7 +244,7 @@ bool System::try_reloc_prev(bool from_uninit_map)
     return false;
 }
 
-bool System::try_reloc_lost()
+bool System::try_reloc_lost(const cv::Mat *img)
 {
     if (!cur_.f || cur_.f->desc.empty()) return false;
     if (lost_mih_.empty()) {
@@ -226,12 +254,17 @@ bool System::try_reloc_lost()
     if (lost_mih_.empty()) return false;
     if (lost_reloc_streak_ > 0 && cur_.t - lost_reloc_t_ > p_.reloc_prev_max_dt) lost_reloc_streak_ = 0;
 
+    std::shared_ptr<Features> qf_mut =
+        (p_.reloc_query_levels > 0 && img && !img->empty()) ? extract_reloc_query(*img) : nullptr;
+    std::shared_ptr<const Features> qf = qf_mut ? std::shared_ptr<const Features>(qf_mut) : cur_.f;
+    if (!qf || qf->desc.empty()) return false;
+
     MihParams mp;
     mp.pnp_kernel = p_.pnp_kernel;
     mp.stop_bucket = p_.reloc_mih_stop;
     mp.min_votes = p_.reloc_mih_votes;
     int best_votes = 0;
-    const std::vector<KeyFrame *> cands = lost_mih_.query(*cur_.f, mp, &best_votes);
+    const std::vector<KeyFrame *> cands = lost_mih_.query(*qf, mp, &best_votes);
     if (cands.empty()) {
         lost_reloc_streak_ = 0;
         return false;
@@ -239,7 +272,7 @@ bool System::try_reloc_lost()
 
     for (KeyFrame *kb : cands) {
         std::vector<std::pair<int, MapPoint *>> matches;
-        MihIndex::match_neighborhood(*cur_.f, kb, mp, &matches);
+        MihIndex::match_neighborhood(*qf, kb, mp, &matches);
         if ((int)matches.size() < p_.reloc_prev_min_inl) continue;
 
         SE3 T_pnp;
@@ -254,21 +287,21 @@ bool System::try_reloc_lost()
             po.rival_ratio = p_.loop_rival_ratio;
             po.max_tilt_deg = p_.reloc_pnp4_tilt_deg;
             po.tilt_sigma_deg = std::max(1.5, p_.reloc_pnp4_tilt_deg * 0.5);
-            const Pnp4Result pr = solve_pnp_4dof(*cur_.f, matches, cam_, pyr_, up_c, po, seed);
+            const Pnp4Result pr = solve_pnp_4dof(*qf, matches, cam_, pyr_, up_c, po, seed);
             if (pr.ok) {
                 T_pnp = pr.T_cw;
                 pnp_inl = pr.inliers;
                 pnp_ok = true;
             }
         } else {
-            pnp_ok = MihIndex::solve_pnp(*cur_.f, matches, cam_, mp, p_.reloc_prev_min_inl, seed, &T_pnp, &pnp_inl);
+            pnp_ok = MihIndex::solve_pnp(*qf, matches, cam_, mp, p_.reloc_prev_min_inl, seed, &T_pnp, &pnp_inl);
         }
         if (!pnp_ok) continue;
 
         Frame tmp;
         tmp.id = cur_.id;
         tmp.t = cur_.t;
-        tmp.f = cur_.f;
+        tmp.f = qf;
         tmp.T_cw = T_pnp;
         tmp.reset_matches();
         for (const auto &m : pnp_inl) tmp.mps[m.first] = m.second;
@@ -301,13 +334,19 @@ bool System::try_reloc_lost()
 
         if (lost_reloc_streak_ < p_.reloc_prev_consist) return false;
 
+        std::shared_ptr<const Features> orig_f = cur_.f;
+        if (qf_mut) cur_.f = qf;
         cur_.T_cw = tmp.T_cw;
         cur_.mps = tmp.mps;
         cur_.outlier = tmp.outlier;
         for (size_t i = 0; i < cur_.mps.size(); i++)
             if (cur_.outlier[i]) cur_.mps[i] = nullptr, cur_.outlier[i] = false;
         ref_kf_ = kb;
-        if (!track_local_map()) continue;
+        if (!track_local_map()) {
+            if (qf_mut) cur_.f = orig_f, cur_.reset_matches();
+            continue;
+        }
+        if (qf_mut && stereo_on_ && img && !img->empty()) stereo_depth(qf_mut.get(), *img);
 
         lost_reloc_v_.setZero();
         if (p_.reloc_prev_consist >= 2 && cur_.t - old_t > 1e-3 && cur_.t - old_t < 0.5) {
@@ -328,19 +367,25 @@ bool System::try_reloc_lost()
     return false;
 }
 
-bool System::try_reloc_submap()
+bool System::try_reloc_submap(const cv::Mat *img)
 {
     if (submaps_.empty() || !cur_.f || cur_.f->desc.empty()) return false;
     if (prev_reloc_streak_ > 0 && cur_.t - prev_reloc_t_ > p_.reloc_prev_max_dt) {
         prev_reloc_streak_ = 0;
         prev_reloc_submap_id_ = -1;
     }
+    std::shared_ptr<Features> qf_mut =
+        (p_.reloc_query_levels > 0 && img && !img->empty()) ? extract_reloc_query(*img) : nullptr;
+    std::shared_ptr<const Features> qf = qf_mut ? std::shared_ptr<const Features>(qf_mut) : cur_.f;
+    if (!qf || qf->desc.empty()) return false;
+    const bool wide_q = (qf_mut != nullptr);
+
     n_prev_reloc_tries_++;
     MihParams mp;
     mp.pnp_kernel = p_.pnp_kernel;
     mp.stop_bucket = p_.reloc_mih_stop;
     mp.min_votes = p_.reloc_mih_votes;
-    if (p_.loop_mih_query_kps > 0) mp.max_query_kps = p_.loop_mih_query_kps;
+    if (!wide_q && p_.loop_mih_query_kps > 0) mp.max_query_kps = p_.loop_mih_query_kps;
     Vec3 up_c;
     const bool have_up = p_.reloc_pnp4 && raw_imu_up_c(&up_c);
 
@@ -348,10 +393,10 @@ bool System::try_reloc_submap()
         Submap *sm = submaps_[si].get();
         if (sm->mih.empty()) continue;
         int best_votes = 0;
-        const std::vector<KeyFrame *> cands = sm->mih.query(*cur_.f, mp, &best_votes);
+        const std::vector<KeyFrame *> cands = sm->mih.query(*qf, mp, &best_votes);
         for (KeyFrame *kb : cands) {
             std::vector<std::pair<int, MapPoint *>> matches;
-            MihIndex::match_neighborhood(*cur_.f, kb, mp, &matches);
+            MihIndex::match_neighborhood(*qf, kb, mp, &matches);
             if ((int)matches.size() < p_.reloc_prev_min_inl) continue;
 
             SE3 T_pnp;
@@ -365,21 +410,21 @@ bool System::try_reloc_submap()
                 po.rival_ratio = p_.loop_rival_ratio;
                 po.max_tilt_deg = p_.reloc_pnp4_tilt_deg;
                 po.tilt_sigma_deg = std::max(1.5, p_.reloc_pnp4_tilt_deg * 0.5);
-                const Pnp4Result pr = solve_pnp_4dof(*cur_.f, matches, cam_, pyr_, up_c, po, seed);
+                const Pnp4Result pr = solve_pnp_4dof(*qf, matches, cam_, pyr_, up_c, po, seed);
                 if (pr.ok) {
                     T_pnp = pr.T_cw;
                     pnp_inl = pr.inliers;
                     pnp_ok = true;
                 }
             } else {
-                pnp_ok = MihIndex::solve_pnp(*cur_.f, matches, cam_, mp, p_.reloc_prev_min_inl, seed, &T_pnp, &pnp_inl);
+                pnp_ok = MihIndex::solve_pnp(*qf, matches, cam_, mp, p_.reloc_prev_min_inl, seed, &T_pnp, &pnp_inl);
             }
             if (!pnp_ok) continue;
 
             Frame tmp;
             tmp.id = cur_.id;
             tmp.t = cur_.t;
-            tmp.f = cur_.f;
+            tmp.f = qf;
             tmp.T_cw = T_pnp;
             tmp.reset_matches();
             for (const auto &m : pnp_inl) tmp.mps[m.first] = m.second;
@@ -414,6 +459,10 @@ bool System::try_reloc_submap()
             if (prev_reloc_streak_ < p_.reloc_prev_consist) return false;
 
             // Accepted! Restore submap sm into active map_.
+            if (wide_q) {
+                if (stereo_on_ && img && !img->empty()) stereo_depth(qf_mut.get(), *img);
+                cur_.f = qf;
+            }
             map_.clear();
             std::swap(map_, sm->map);
             active_submap_id_ = sm->id;

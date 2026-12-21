@@ -29,6 +29,7 @@ using IdMap = std::map<K *, V, ById>;
 struct MapParams {
     int max_desc = 4;              // descriptors kept per point (dev_plan 2.2: K <= 4)
     double desc_angle_deg = 30.0;  // add a descriptor if the view differs by more than this ...
+    double desc_dist_ratio = 0.0;  // ... or distance ratio exceeds this (> 1.0 enables angle+log-dist diversity; 0 = off)
     int desc_hamming = 35;         // ... or its distance to all stored ones exceeds this
     bool replace_clean = false;    // TODO L94: enforce diversity + recompute normal/depth in Map::replace
 };
@@ -61,8 +62,8 @@ public:
     std::vector<std::pair<KeyFrame *, int>> sorted_obs() const;
     double found_ratio() const { return (double)n_found / n_visible; }
     // smallest Hamming distance between d and the 1-2 stored descriptors closest in viewing
-    // direction to view (unit vector camera -> point); all descriptors if view is zero
-    int distance(const uint8_t *d, const Vec3 &view) const;
+    // direction (and log-distance when dist > 0 && dist_weight > 0) to view; all descriptors if view is zero
+    int distance(const uint8_t *d, const Vec3 &view, double dist = 0.0, double dist_weight = 0.0) const;
     int predict_level(double dist, const Pyramid &pyr) const;
 };
 

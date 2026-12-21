@@ -294,6 +294,7 @@ struct SystemParams {
     int health_max_ba_reject = 0;
     bool reloc_pnp4 = false;
     double reloc_pnp4_tilt_deg = 6.0;
+    int reloc_query_levels = 0;     // dev_plan 2.10: LOST/Kidnap query-only pyramid levels (level_step=1, 0 = off)
     int submap_max_count = 0;
     int submap_max_kfs = 400;
     bool submap_merge = true;
@@ -405,9 +406,10 @@ private:
     void dump_points(const Map &m, int map_id);
     void dump_map();     // diag_map_dump: keyframes, keypoints, points with descriptors
     void dump_map(const Map &m, int map_id);
-    bool try_reloc_prev(bool from_uninit_map);
-    bool try_reloc_submap();
-    bool try_reloc_lost();
+    std::shared_ptr<Features> extract_reloc_query(const cv::Mat &img) const;
+    bool try_reloc_prev(bool from_uninit_map, const cv::Mat *img = nullptr);
+    bool try_reloc_submap(const cv::Mat *img = nullptr);
+    bool try_reloc_lost(const cv::Mat *img = nullptr);
     void try_merge_submaps(KeyFrame *kf);
     void finish_reloc_prev(const std::vector<cv::Mat> &pyr, const cv::Mat &img, SE3 *T_wb);
     void discard_prev_map();

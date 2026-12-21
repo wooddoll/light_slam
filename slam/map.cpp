@@ -16,12 +16,27 @@ std::vector<std::pair<KeyFrame *, int>> MapPoint::sorted_obs() const
     return v;
 }
 
-int MapPoint::distance(const uint8_t *d, const Vec3 &view) const
+int MapPoint::distance(const uint8_t *d, const Vec3 &view, double dist, double dist_weight) const
 {
     if (descs.empty()) return 256;
     if (descs.size() <= 2 || view.squaredNorm() == 0) {
         int best = 256;
         for (const auto &x : descs) best = std::min(best, hamming(d, x.d));
+        return best;
+    }
+    if (dist_weight > 0.0 && dist > 0.0) {
+        // the two descriptors closest in combined (viewing angle, log-distance) space
+        int i0 = -1, i1 = -1;
+        double c0 = 1e18, c1 = 1e18;
+        for (int i = 0; i < (int)descs.size(); i++) {
+            const double ang2 = 2.0 * std::max(0.0, 1.0 - descs[i].n.dot(view));
+            const double dlog = descs[i].dist > 0.0 ? dist_weight * std::log(dist / descs[i].dist) : 0.0;
+            const double c = ang2 + dlog * dlog;
+            if (c < c0) c1 = c0, i1 = i0, c0 = c, i0 = i;
+            else if (c < c1) c1 = c, i1 = i;
+        }
+        int best = hamming(d, descs[i0].d);
+        if (i1 >= 0) best = std::min(best, hamming(d, descs[i1].d));
         return best;
     }
     // the two descriptors closest in viewing direction
@@ -126,6 +141,89 @@ void Map::set_bad(KeyFrame *k)
     k->ordered.clear();
 }
 
+namespace {
+
+// Normalized (angle, log-distance) dissimilarity between two stored descriptors (dev_plan 2.10).
+// Equals 1.0 at desc_angle_deg (with same distance) or at desc_dist_ratio (with same angle).
+double desc_dissim2(const MapPoint::Desc &a, const MapPoint::Desc &b, double inv_th0, double inv_l0)
+{
+    const double dot = std::max(-1.0, std::min(1.0, a.n.dot(b.n)));
+    const double da = std::acos(dot) * inv_th0;
+    const double dl = (a.dist > 0.0 && b.dist > 0.0) ? std::log(a.dist / b.dist) * inv_l0 : 0.0;
+    return da * da + dl * dl;
+}
+
+void insert_desc_diverse(std::vector<MapPoint::Desc> &descs, const MapPoint::Desc &d, const MapParams &params)
+{
+    if (descs.empty()) {
+        descs.push_back(d);
+        return;
+    }
+    if (params.desc_dist_ratio > 1.0) {
+        const double inv_th0 = 1.0 / std::max(1e-6, params.desc_angle_deg * M_PI / 180.0);
+        const double inv_l0 = 1.0 / std::log(params.desc_dist_ratio);
+        bool new_view = true;
+        int dmin = 256;
+        for (const auto &x : descs) {
+            if (desc_dissim2(x, d, inv_th0, inv_l0) <= 1.0) new_view = false;
+            dmin = std::min(dmin, hamming(x.d, d.d));
+        }
+        if (!(new_view || dmin > params.desc_hamming)) return;
+        if ((int)descs.size() < params.max_desc) {
+            descs.push_back(d);
+            return;
+        }
+        // Full (K <= 4): find the most redundant pair (smallest dissimilarity) and replace one of its
+        // endpoints if doing so strictly increases the minimum pairwise dissimilarity in the set.
+        const int n = (int)descs.size();
+        int pi = -1, pj = -1;
+        double min_d2 = 1e18;
+        for (int i = 0; i < n; i++)
+            for (int j = i + 1; j < n; j++) {
+                const double s2 = desc_dissim2(descs[i], descs[j], inv_th0, inv_l0);
+                if (s2 < min_d2) min_d2 = s2, pi = i, pj = j;
+            }
+        int best_rep = -1;
+        double best_new_min = min_d2;
+        for (int rep : {pi, pj}) {
+            if (rep < 0) continue;
+            double cand_min = 1e18;
+            for (int i = 0; i < n; i++) {
+                const MapPoint::Desc &ai = (i == rep) ? d : descs[i];
+                for (int j = i + 1; j < n; j++) {
+                    const MapPoint::Desc &aj = (j == rep) ? d : descs[j];
+                    cand_min = std::min(cand_min, desc_dissim2(ai, aj, inv_th0, inv_l0));
+                }
+            }
+            if (cand_min > best_new_min) best_new_min = cand_min, best_rep = rep;
+        }
+        if (best_rep >= 0) descs[best_rep] = d;
+        return;
+    }
+    const double cmin = std::cos(params.desc_angle_deg * M_PI / 180.0);
+    bool new_view = true;
+    int dmin = 256;
+    for (const auto &x : descs) {
+        if (x.n.dot(d.n) >= cmin) new_view = false;
+        dmin = std::min(dmin, hamming(x.d, d.d));
+    }
+    if (!(new_view || dmin > params.desc_hamming)) return;
+    if ((int)descs.size() < params.max_desc) {
+        descs.push_back(d);
+        return;
+    }
+    // full: replace the stored descriptor whose direction is closest to another stored one
+    // (keeps the set spread over viewing directions)
+    int worst = -1;
+    double cbest = -2;
+    for (int i = 0; i < (int)descs.size(); i++)
+        for (int j = 0; j < (int)descs.size(); j++)
+            if (i != j && descs[i].n.dot(descs[j].n) > cbest) cbest = descs[i].n.dot(descs[j].n), worst = i;
+    if (worst >= 0 && cbest > d.n.dot(descs[worst].n)) descs[worst] = d;
+}
+
+}  // namespace
+
 void Map::replace(MapPoint *p, MapPoint *by, const Pyramid *pyr)
 {
     if (p == by || p->bad || by->bad) return;
@@ -141,31 +239,7 @@ void Map::replace(MapPoint *p, MapPoint *by, const Pyramid *pyr)
     by->n_visible += p->n_visible;
     by->n_found += p->n_found;
     if (params.replace_clean) {
-        const double cmin = std::cos(params.desc_angle_deg * M_PI / 180.0);
-        for (const auto &d : p->descs) {
-            if (by->descs.empty()) {
-                by->descs.push_back(d);
-                continue;
-            }
-            bool new_view = true;
-            int dmin = 256;
-            for (const auto &x : by->descs) {
-                if (x.n.dot(d.n) >= cmin) new_view = false;
-                dmin = std::min(dmin, hamming(x.d, d.d));
-            }
-            if (!(new_view || dmin > params.desc_hamming)) continue;
-            if ((int)by->descs.size() < params.max_desc) {
-                by->descs.push_back(d);
-            } else {
-                int worst = -1;
-                double cbest = -2;
-                for (int i = 0; i < (int)by->descs.size(); i++)
-                    for (int j = 0; j < (int)by->descs.size(); j++)
-                        if (i != j && by->descs[i].n.dot(by->descs[j].n) > cbest)
-                            cbest = by->descs[i].n.dot(by->descs[j].n), worst = i;
-                if (worst >= 0 && cbest > d.n.dot(by->descs[worst].n)) by->descs[worst] = d;
-            }
-        }
+        for (const auto &d : p->descs) insert_desc_diverse(by->descs, d, params);
         if (pyr) update_normal_depth(by, *pyr);
     } else {
         for (const auto &d : p->descs)
@@ -194,26 +268,7 @@ void Map::add_descriptor(MapPoint *p, KeyFrame *k, int idx, const Pyramid &pyr) 
         return;
     }
     if (p->is_close) return;
-    const double cmin = std::cos(params.desc_angle_deg * M_PI / 180.0);
-    bool new_view = true;
-    int dmin = 256;
-    for (const auto &x : p->descs) {
-        if (x.n.dot(d.n) >= cmin) new_view = false;
-        dmin = std::min(dmin, hamming(x.d, d.d));
-    }
-    if (!(new_view || dmin > params.desc_hamming)) return;
-    if ((int)p->descs.size() < params.max_desc) {
-        p->descs.push_back(d);
-        return;
-    }
-    // full: replace the stored descriptor whose direction is closest to another stored one
-    // (keeps the set spread over viewing directions)
-    int worst = -1;
-    double cbest = -2;
-    for (int i = 0; i < (int)p->descs.size(); i++)
-        for (int j = 0; j < (int)p->descs.size(); j++)
-            if (i != j && p->descs[i].n.dot(p->descs[j].n) > cbest) cbest = p->descs[i].n.dot(p->descs[j].n), worst = i;
-    if (worst >= 0 && cbest > d.n.dot(p->descs[worst].n)) p->descs[worst] = d;
+    insert_desc_diverse(p->descs, d, params);
 }
 
 void Map::update_normal_depth(MapPoint *p, const Pyramid &pyr) const

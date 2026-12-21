@@ -419,7 +419,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     auto t1 = std::chrono::steady_clock::now();
     bool ok = false;
     if (state_ == State::NotInit) {
-        if (p_.submap_max_count > 0 && !submaps_.empty() && try_reloc_submap()) {
+        if (p_.submap_max_count > 0 && !submaps_.empty() && try_reloc_submap(&img)) {
             out_->value("track_ms", ms_since(t1));
             finish_reloc_prev(pyr, img, T_wb);
             if (p_.out_state) {
@@ -436,7 +436,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
             if (viz_) viz_emit_frame(true, true, *T_wb);
             return true;
         }
-        if (p_.reloc_prev > 0 && !prev_mih_.empty() && try_reloc_prev(false)) {
+        if (p_.reloc_prev > 0 && !prev_mih_.empty() && try_reloc_prev(false, &img)) {
             out_->value("track_ms", ms_since(t1));
             finish_reloc_prev(pyr, img, T_wb);
             if (p_.out_state) {
@@ -561,7 +561,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         if (!tracked) {
             tracked = track_reference() && track_local_map() && n_inliers_ >= need;
             if (!tracked && p_.reloc_kfs > 0) tracked = relocalize();
-            if (!tracked && p_.reloc_lost && (p_.reloc_lost != 2 || vi_done_fg()) && (int)map_.n_keyframes() >= p_.reloc_prev_min_kfs) tracked = try_reloc_lost();
+            if (!tracked && p_.reloc_lost && (p_.reloc_lost != 2 || vi_done_fg()) && (int)map_.n_keyframes() >= p_.reloc_prev_min_kfs) tracked = try_reloc_lost(&img);
         }
         if (tracked && !lost_mih_.empty()) {
             lost_mih_.clear();
