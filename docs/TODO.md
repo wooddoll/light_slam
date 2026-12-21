@@ -37,7 +37,7 @@
   - UGV 4종 파일럿(`sys.async=0`): `w_span4`(`sigma0=0.015, sigma_k=0.02, span=4`)에서 `vi realign` `8→3`(−63%), **`cid_office_3` 리셋 `1→0`·`rpe10 −33%`·루프 FA `10/143→0/147`**, `home1-3` `ate6 0.199→0.159 m`·`scale 1.193→1.079` 달성(단 `home1-3` 리셋 `0→3`·`cafe1-2` `sdrift90 27.8→32.8%` → `span=2`/sigma 튜닝 및 UGV 16종 전체 판정 후속).
 - [x] **`[구현 완료 · opt-in]` 5-DoF(Sim3-gravity) 서브맵 병합 (`submap.merge_sim3=1`, 2026-12-21):**
   - `Map::transform_sim3()` + `try_merge_submaps()` 3D–3D 접합 inlier 깊이비 중앙값(`s ∈ [0.4, 2.5]`, `MAD ≤ 0.25`)으로 옛 서브맵을 활성 맵 스케일에 맞춰 단일 스케일 통합(`ctest` 7/7, `test_merge_sim3`, 바이트 동일).
-  - `cid_apartment1_3` A/B(`sys.async=0`): 4회 병합 모두 `scale = 0.78~0.87`로 수축 불일치 포착. `vi.realign_lineage=1`의 GBA 이음매 왜곡(`ate6 0.582 m`)을 해소(`ugv_sim3`: 리셋 `36→34`, cov `0.72→0.77`, `rpe5 4.59→4.08%`, `ate6 0.176 m`, FA `4`; `ugv_rl2_sim3`: 리셋 `36→34`, cov `0.72→0.77`, `ate6 0.202 m`). 기본 `0` opt-in 유지.
+  - `cid_apartment1_3` A/B(`sys.async=0`): 4회 병합 모두 `scale = 0.78~0.87`로 수축 불일치 포착. `sweep_20261221` 16종 전체 검증에서 **UAV `combo_b`(#1) 및 UGV `rl2_sim3m`(#1: 리셋 `43→40`, `rev90 −59%`, FA `14→10`)으로 양쪽 공식 프리셋 채택**(`results/M7/sweep_20261221_report.md`).
 - [ ] **`[예상 외 결과 / 버그 의심 · 낮은 우선순위]` 이론과 어긋난 기각 옵션 원인 점검:**
   - `front.grav_brief`(EuRoC 루프 −68% 급감: 회전각 부호/좌표계 변환 버그 여부), `klt.pred_distort`(로봇 ATE4 `0.177→0.201` 악화: KB4 왜곡 투영 좌표계 불일치 여부), `ba.point=invdepth`(robot 리셋 `32→56`: host 선택·노이즈 민감도).
 
@@ -48,7 +48,7 @@
 ### 2.1 거리 대역별 점 관리 · 다중 Descriptor · 바닥 필터 · 휠 슬립 (`dev_plan.md` 2.10절)
 - [x] **점당 다중 Descriptor 각도 + 거리 다양성 & `LOST` 쿼리 피라미드 확대 (공통: MAV + 로봇, 2026-12-21 기본 `0` opt-in 구현):**
   - `map.desc_dist_ratio`(기본 `0`, `> 1.0` 시 `Map::add_descriptor`/`Map::replace` 교체 규칙 및 `MapPoint::distance` 1~2개 선택 기준에 로그 거리 비 `|log(d_i / d_j)|` 반영) + `reloc.query_levels`(기본 `0`, `LOST`/Kidnap 쿼리 프레임에서만 `level_step=1`로 6~8레벨 추출해 MIH + PnP 질의).
-  - 검증: `ctest` 7/7 통과, `V1_01_easy` 기본값 바이트 동일 확인. 파일럿 A/B(`sys.async=0`): `reloc.query_levels=8`은 Kidnap(`--gap 30,15`) `V1_01` reloc inlier `105→136`, `V2_01` 리셋 `2→1`·`cov 0.80→0.83`; `map.desc_dist_ratio=1.5`는 3D UAV(`V2_03` `ate6 −35.6%`/`rev90 −70.3%`, `indoor_forward_6` `ate6 −32.5%`/`rpe1 −24.2%`, 루프 FA `0/313`)에서 큰 이득, 평면 `home1-4`는 소폭 악화(`0.101→0.147 m`) → UAV/UGV 전체 세트 채택 여부 및 `desc_dist_ratio` 임계값(1.5 vs 1.8/2.0) 튜닝은 후속 판정.
+  - 검증: `ctest` 7/7 통과, `V1_01_easy` 기본값 바이트 동일 확인. `sweep_20261221` UAV 16종에서 `combo_b`(#1: `map.desc_dist_ratio=1.8` + `reloc.query_levels=8` + `kfcull.cell_protect=1` + `submap.merge_sim3=1`, 리셋 `6→5`, `ate6 −20.8%`, `ms −27.4%`, FA `0/264`)로 **`uav_imu_mono.cfg` 채택**; UGV는 opt-in 유지.
 - [x] **경량 기하 바닥 필터 (지상 로봇 전용, 2026-12-21 기본 `0` opt-in 구현):**
   - `floor.filter=1`, `floor.cam_height`(0 = `(T_base_imu * T_imu_cam0).z` 자동), `floor.margin=0.15`, `floor.tol=0.10`: 바닥 아래(`z < cam_z - h_c - margin`) 반사·오추적 점 즉시 폐기 + 바닥 근처(`|z - (cam_z - h_c)| < tol`) 점 `MapPoint::is_floor`로 표시해 MIH 색인·`match_neighborhood`·다중 descriptor에서 제외. UGV 4종 파일럿(`ugv_both`, `kfcull.cell_protect=1` 결합): 리셋 `1→0`, FA `10→3`(max err `0.806→0.366 m`), `cafe1-2` `ate6 −14.6%`, `home1-3` `ate6 −9.0%`, `office1-4` `ate6 −10.0%`, `frame_ms −20~29%`.
 - [x] **휠 슬립 구간 자동 감지 및 동적 가중치 (지상 로봇 전용, 2026-12-21 기본 `0` opt-in 구현):**
