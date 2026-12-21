@@ -35,8 +35,9 @@
 - [x] **`[개선 완료 · opt-in]` `wheel.rel` 동적 슬립·회전 분산 (`wheel.rel_adapt`) 및 창 내 multi-hop (`wheel.rel_span`, 2026-12-21):**
   - `optimizer.cpp` `KWheelRel`에 `wheel_gyro_delta` `max_dw`/`mean_dw` 슬립 하드 게이트 + 시각-휠 극단 불일치 차단 + 회전량/슬립 비례 동적 분산(`wheel.rel_rot_k`) + 슬립 없는 연속 구간 `wheel.rel_span` multi-hop 팩터 추가(`ctest` 7/7, 바이트 동일).
   - UGV 4종 파일럿(`sys.async=0`): `w_span4`(`sigma0=0.015, sigma_k=0.02, span=4`)에서 `vi realign` `8→3`(−63%), **`cid_office_3` 리셋 `1→0`·`rpe10 −33%`·루프 FA `10/143→0/147`**, `home1-3` `ate6 0.199→0.159 m`·`scale 1.193→1.079` 달성(단 `home1-3` 리셋 `0→3`·`cafe1-2` `sdrift90 27.8→32.8%` → `span=2`/sigma 튜닝 및 UGV 16종 전체 판정 후속).
-- [ ] **`[개선 여지]` 보류 브랜치 `wip/merge-rigid-loop-correct` 재검토 (`handoff.md` §8):**
-  - `merge_rigid`·`loop.correct` 작업 — stereo/휠로 스케일이 고정된 구성에서 재평가.
+- [x] **`[구현 완료 · opt-in]` 5-DoF(Sim3-gravity) 서브맵 병합 (`submap.merge_sim3=1`, 2026-12-21):**
+  - `Map::transform_sim3()` + `try_merge_submaps()` 3D–3D 접합 inlier 깊이비 중앙값(`s ∈ [0.4, 2.5]`, `MAD ≤ 0.25`)으로 옛 서브맵을 활성 맵 스케일에 맞춰 단일 스케일 통합(`ctest` 7/7, `test_merge_sim3`, 바이트 동일).
+  - `cid_apartment1_3` A/B(`sys.async=0`): 4회 병합 모두 `scale = 0.78~0.87`로 수축 불일치 포착. `vi.realign_lineage=1`의 GBA 이음매 왜곡(`ate6 0.582 m`)을 해소(`ugv_sim3`: 리셋 `36→34`, cov `0.72→0.77`, `rpe5 4.59→4.08%`, `ate6 0.176 m`, FA `4`; `ugv_rl2_sim3`: 리셋 `36→34`, cov `0.72→0.77`, `ate6 0.202 m`). 기본 `0` opt-in 유지.
 - [ ] **`[예상 외 결과 / 버그 의심 · 낮은 우선순위]` 이론과 어긋난 기각 옵션 원인 점검:**
   - `front.grav_brief`(EuRoC 루프 −68% 급감: 회전각 부호/좌표계 변환 버그 여부), `klt.pred_distort`(로봇 ATE4 `0.177→0.201` 악화: KB4 왜곡 투영 좌표계 불일치 여부), `ba.point=invdepth`(robot 리셋 `32→56`: host 선택·노이즈 민감도).
 

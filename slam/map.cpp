@@ -410,9 +410,42 @@ void Map::transform(const SE3 &T_dst_src)
     }
 }
 
-void Map::merge_from(Map &src, const SE3 &T_dst_src)
+void Map::transform_sim3(const SE3 &T_dst_src, double scale)
 {
-    src.transform(T_dst_src);
+    if (scale == 1.0) {
+        transform(T_dst_src);
+        return;
+    }
+    const Mat3 &R = T_dst_src.R;
+    const Vec3 &t = T_dst_src.t;
+    for (auto &k : kfs_) {
+        if (k->bad) continue;
+        // X_dst = s R X_src + t  =>  R_dst = R_src R^T, t_dst = s t_src - R_dst t
+        const Mat3 Rd = k->T_cw.R * R.transpose();
+        k->T_cw = SE3(Rd, scale * k->T_cw.t - Rd * t);
+        if (k->has_imu) k->v = scale * (R * k->v);
+    }
+    for (auto &p : mps_) {
+        if (p->bad) continue;
+        if (p->bearing_only) {
+            p->X = (R * p->X).normalized();
+        } else {
+            p->X = scale * (R * p->X) + t;
+            p->min_dist *= scale;
+            p->max_dist *= scale;
+        }
+        p->normal = R * p->normal;
+        for (auto &d : p->descs) {
+            d.n = R * d.n;
+            if (!p->bearing_only) d.dist *= scale;
+        }
+    }
+}
+
+void Map::merge_from(Map &src, const SE3 &T_dst_src, double scale)
+{
+    if (scale == 1.0) src.transform(T_dst_src);
+    else src.transform_sim3(T_dst_src, scale);
     int max_lin = 0;
     for (const auto &k : kfs_) max_lin = std::max(max_lin, k->lineage);
     for (const auto &p : mps_) max_lin = std::max(max_lin, p->lineage);

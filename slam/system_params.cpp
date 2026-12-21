@@ -311,6 +311,7 @@ void SystemParams::declare(Config *c)
     c->declare("submap.max_kfs", "400", "M6 Atlas: max total KFs across inactive submaps (evicts oldest when exceeded)");
     c->declare("submap.merge", "1", "M6 Atlas: detect cross-submap revisits on VI KFs and merge into active map");
     c->declare("submap.merge_scale_ok", "0", "submap.merge: only after a VI check confirmed the active map's scale (|log s| < vi.realign_min) since its last (re-)alignment; the 4-DoF merge carries no scale (1 = on; 2 = the latest check must agree)");
+    c->declare("submap.merge_sim3", "0", "submap.merge: 5-DoF Sim3-gravity merge aligning merged submap scale to active map from 3D-3D junction inliers (1 = on)");
     c->declare("stereo.enable", "0", "M8 sparse stereo (cam1): keyframe-frame keypoints get a depth from left->right KLT, one-keyframe metric init, stereo points, VI scale known (1 = on)");
     c->declare("stereo.min_depth", "0.1", "stereo: nearest accepted depth (m)");
     c->declare("stereo.max_depth_b", "40", "stereo: farthest accepted depth in baselines");
@@ -562,6 +563,7 @@ SystemParams SystemParams::from(const Config &c)
     p.submap_max_kfs = c.integer("submap.max_kfs");
     p.submap_merge = c.integer("submap.merge") != 0;
     p.submap_merge_scale_ok = c.integer("submap.merge_scale_ok");
+    p.submap_merge_sim3 = c.integer("submap.merge_sim3") != 0;
     p.hw_camera = c.str("hw.camera");
     p.hw_imu = c.str("hw.imu");
     p.hw_wheel = c.str("hw.wheel");

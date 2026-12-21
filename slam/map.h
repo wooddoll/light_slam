@@ -134,9 +134,10 @@ public:
     size_t total_allocated_points() const { return mps_.size(); }
     void clear();
 
-    // rigid transform (X_dst = T_dst_src * X_src) and submap merge (M6)
+    // rigid / Sim3 transform (X_dst = scale * R_dst_src * X_src + t_dst_src) and submap merge (M6)
     void transform(const SE3 &T_dst_src);
-    void merge_from(Map &src, const SE3 &T_dst_src);
+    void transform_sim3(const SE3 &T_dst_src, double scale);
+    void merge_from(Map &src, const SE3 &T_dst_src, double scale = 1.0);
 
     bool save(const std::string &path, const MapMeta &meta, std::string *err) const;
     // n_levels: scale pyramid levels; stored octaves outside [0, n_levels) are rejected

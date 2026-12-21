@@ -565,13 +565,38 @@ void System::try_merge_submaps(KeyFrame *kf)
             const Pnp4Result pr = solve_pnp_4dof(*kf->f, matches, cam_, pyr_, up_c, po, seed);
             if (!pr.ok) continue;
 
-            // 4-DoF transform T_new_old mapping inactive submap sm into active map frame (keeps live odom continuous).
+            // 4-DoF (or 5-DoF Sim3-gravity) transform mapping inactive submap sm into active map frame (keeps live odom continuous).
+            double s_no = 1.0;
+            if (p_.submap_merge_sim3) {
+                std::vector<double> ratios;
+                ratios.reserve(pr.inliers.size());
+                for (const auto &inl : pr.inliers) {
+                    const int kpi = inl.first;
+                    MapPoint *mp_old = inl.second;
+                    if (!mp_old || mp_old->bad || mp_old->bearing_only) continue;
+                    if (kpi < 0 || kpi >= (int)kf->mps.size()) continue;
+                    MapPoint *mp_new = kf->mps[kpi];
+                    if (!mp_new || mp_new->bad || mp_new->bearing_only) continue;
+                    const double z_new = (kf->T_cw * mp_new->X).z();
+                    const double z_old = (pr.T_cw * mp_old->X).z();
+                    if (z_new > 0.1 && z_old > 0.1) ratios.push_back(z_new / z_old);
+                }
+                if ((int)ratios.size() < 10) continue;
+                std::nth_element(ratios.begin(), ratios.begin() + ratios.size() / 2, ratios.end());
+                s_no = ratios[ratios.size() / 2];
+                if (s_no < 0.4 || s_no > 2.5) continue;
+                std::vector<double> devs;
+                devs.reserve(ratios.size());
+                for (double r : ratios) devs.push_back(std::abs(std::log(r / s_no)));
+                std::nth_element(devs.begin(), devs.begin() + devs.size() / 2, devs.end());
+                if (devs[devs.size() / 2] > 0.25) continue;
+            }
             const SE3 T_wc_new = kf->T_cw.inv();
             const SE3 T_wc_old = pr.T_cw.inv();
             const Mat3 R_raw = T_wc_new.R * T_wc_old.R.transpose();
             const double yaw_no = std::atan2(R_raw(1, 0) - R_raw(0, 1), R_raw(0, 0) + R_raw(1, 1));
             const Mat3 R_no = Eigen::AngleAxisd(yaw_no, Vec3::UnitZ()).toRotationMatrix();
-            const Vec3 t_no = T_wc_new.t - R_no * T_wc_old.t;
+            const Vec3 t_no = T_wc_new.t - s_no * (R_no * T_wc_old.t);
             const SE3 T_no(R_no, t_no);
 
             if (p_.loop_consist <= 1) {
@@ -580,7 +605,8 @@ void System::try_merge_submaps(KeyFrame *kf)
                 const double dp = (T_no.t - merge_cand_T_no_.t).norm();
                 const Mat3 dR = merge_cand_T_no_.R.transpose() * T_no.R;
                 const double dyaw = std::abs(std::atan2(dR(1, 0) - dR(0, 1), dR(0, 0) + dR(1, 1))) * 180.0 / M_PI;
-                if (dp <= 0.25 && dyaw <= 3.0)
+                const bool s_ok = !p_.submap_merge_sim3 || std::abs(std::log(s_no / merge_cand_s_)) <= 0.12;
+                if (dp <= 0.25 && dyaw <= 3.0 && s_ok)
                     merge_cand_streak_++;
                 else
                     merge_cand_streak_ = 1;
@@ -590,6 +616,7 @@ void System::try_merge_submaps(KeyFrame *kf)
             merge_cand_submap_id_ = sm->id;
             merge_cand_t_ = kf->t;
             merge_cand_T_no_ = T_no;
+            merge_cand_s_ = s_no;
 
             if (merge_cand_streak_ < p_.loop_consist) return;
 
@@ -602,10 +629,11 @@ void System::try_merge_submaps(KeyFrame *kf)
 
             const int old_id = sm->id;
             const size_t old_kfs = sm->map.n_keyframes();
-            map_.merge_from(sm->map, T_no);
+            map_.merge_from(sm->map, T_no, s_no);
             submaps_.erase(submaps_.begin() + si);
             merge_cand_streak_ = 0;
             merge_cand_submap_id_ = -1;
+            merge_cand_s_ = 1.0;
             vi_prev_check_ = 0;
             vi_last_check_ = 0;
             vi_check_after_t_ = kf->t;
@@ -625,8 +653,12 @@ void System::try_merge_submaps(KeyFrame *kf)
                 }
             }
             n_submap_merges_++;
-            out_->event("submap merge at %.6f: merged submap %d (%zu kfs) into %d (%zu total kfs, inl=%zu)\n",
-                        kf->t, old_id, old_kfs, active_submap_id_, map_.n_keyframes(), pr.inliers.size());
+            if (p_.submap_merge_sim3)
+                out_->event("submap merge at %.6f: merged submap %d (%zu kfs) into %d (%zu total kfs, inl=%zu, scale=%.3f)\n",
+                            kf->t, old_id, old_kfs, active_submap_id_, map_.n_keyframes(), pr.inliers.size(), s_no);
+            else
+                out_->event("submap merge at %.6f: merged submap %d (%zu kfs) into %d (%zu total kfs, inl=%zu)\n",
+                            kf->t, old_id, old_kfs, active_submap_id_, map_.n_keyframes(), pr.inliers.size());
             return;
         }
     }

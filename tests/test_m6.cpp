@@ -472,12 +472,49 @@ static void test_merge_lineage()
     CHECK((T_new.center() - s * (Rg * Oa)).norm() < 1e-12, "merged lineage anchor stays attached to scaled active frame");
 }
 
+static void test_merge_sim3()
+{
+    Map dst, src;
+    KeyFrame *kd = dst.new_keyframe();
+    kd->T_cw = SE3(Mat3::Identity(), Vec3(0.0, 0.0, 0.0));
+
+    KeyFrame *ks = src.new_keyframe();
+    ks->T_cw = SE3(Eigen::AngleAxisd(0.3, Vec3::UnitZ()).toRotationMatrix(), Vec3(1.0, -2.0, 0.5));
+    ks->has_imu = true;
+    ks->v = Vec3(0.5, 0.2, 0.0);
+    MapPoint *ps1 = src.new_point(Vec3(2.0, 1.0, 4.0), ks);
+    MapPoint *ps2 = src.new_point(Vec3(3.0, 1.0, 4.0), ks);
+    ps1->min_dist = 1.0, ps1->max_dist = 5.0;
+    MapPoint::Desc d;
+    d.n = Vec3::UnitZ(), d.dist = 3.0;
+    ps1->descs.push_back(d);
+
+    const Vec3 Xc_before = ks->T_cw * ps1->X;
+    const Vec2 uv_before(Xc_before.x() / Xc_before.z(), Xc_before.y() / Xc_before.z());
+    const double sep_before = (ps2->X - ps1->X).norm();
+    const double vnorm_before = ks->v.norm();
+
+    const double s = 0.7;
+    const SE3 T_no(Eigen::AngleAxisd(-0.4, Vec3::UnitZ()).toRotationMatrix(), Vec3(2.5, -1.0, 0.2));
+    dst.merge_from(src, T_no, s);
+
+    const Vec3 Xc_after = ks->T_cw * ps1->X;
+    const Vec2 uv_after(Xc_after.x() / Xc_after.z(), Xc_after.y() / Xc_after.z());
+    CHECK((uv_after - uv_before).norm() < 1e-12, "5-DoF Sim3 merge preserves exact camera reprojection");
+    CHECK(std::abs(Xc_after.z() - s * Xc_before.z()) < 1e-12, "5-DoF Sim3 merge scales camera depth by s");
+    CHECK(std::abs((ps2->X - ps1->X).norm() - s * sep_before) < 1e-12, "5-DoF Sim3 merge scales 3D point distances by s");
+    CHECK(std::abs(ks->v.norm() - s * vnorm_before) < 1e-12, "5-DoF Sim3 merge scales KF velocity by s");
+    CHECK(std::abs(ps1->min_dist - s * 1.0) < 1e-12 && std::abs(ps1->descs[0].dist - s * 3.0) < 1e-12,
+          "5-DoF Sim3 merge scales point min_dist and desc dist by s");
+}
+
 int main()
 {
     test_compute_pose_cov();
     test_map_transform_and_merge();
     test_blackouts();
     test_merge_lineage();
+    test_merge_sim3();
     if (fails == 0) std::printf("test_m6: all checks passed\n");
     return fails ? 1 : 0;
 }
