@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <map>
 #include <stdexcept>
+#include <unordered_map>
 
 #include "kernel/opcount.h"
 #include "kernel/pnp_kernel.h"
@@ -531,6 +532,27 @@ void System::cull_keyframes(KeyFrame *kf)
             const long first_id = all.front()->id;
             const int n_yaw = std::max(1, (int)std::lround(360.0 / p_.kf_cell_yaw_deg));
             std::map<std::tuple<int, int, int>, std::vector<KeyFrame *>> cells;
+            // kfcull.cell_keep_dt: time-ordered live KFs, so a cull that would stretch the
+            // prev -> next gap beyond the IMU factor limit is skipped
+            std::vector<KeyFrame *> by_t;
+            std::unordered_map<const KeyFrame *, size_t> t_pos;
+            if (p_.kf_cell_keep_dt > 0.0) {
+                for (KeyFrame *k : all)
+                    if (!k->bad) by_t.push_back(k);
+                std::sort(by_t.begin(), by_t.end(), [](const KeyFrame *a, const KeyFrame *b) { return a->t < b->t; });
+                for (size_t i = 0; i < by_t.size(); i++) t_pos[by_t[i]] = i;
+            }
+            auto breaks_chain = [&](const KeyFrame *k) {
+                if (p_.kf_cell_keep_dt <= 0.0) return false;
+                const size_t i = t_pos.at(k);
+                const KeyFrame *pv = nullptr, *nx = nullptr;
+                for (size_t j = i; j-- > 0;)
+                    if (!by_t[j]->bad) { pv = by_t[j]; break; }
+                for (size_t j = i + 1; j < by_t.size(); j++)
+                    if (!by_t[j]->bad) { nx = by_t[j]; break; }
+                if (!pv || !nx || nx->imu_break) return false;
+                return nx->t - pv->t > p_.kf_cell_keep_dt;
+            };
             for (KeyFrame *k : all) {
                 if (k->bad) continue;
                 const SE3 Twb = k->T_cw.inv() * cam_.T_bc.inv();
@@ -557,6 +579,10 @@ void System::cull_keyframes(KeyFrame *kf)
                 });
                 int excess = (int)vec.size() - p_.kf_cell_max;
                 for (size_t i = 0; i < cands.size() && excess > 0; i++) {
+                    if (breaks_chain(cands[i].second)) {
+                        n_cell_kept_dt_++;
+                        continue;
+                    }
                     map_.set_bad(cands[i].second);
                     n_cell_culled_++;
                     excess--;

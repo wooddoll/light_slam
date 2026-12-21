@@ -1293,6 +1293,7 @@ void System::finish()
     if (p_.wheel_enable && has_wheel_)
         out_->event("wheel: %d used, %d slip-rejected, final scale %.4f\n", n_wheel_used_, n_wheel_slip_, wheel_scale_);
     if (n_cell_culled_ > 0) out_->event("area kf budget: %d culled (cell %.2fm x %.0fdeg, max %d)\n", n_cell_culled_, p_.kf_cell_m, p_.kf_cell_yaw_deg, p_.kf_cell_max);
+    if (n_cell_kept_dt_ > 0) out_->event("area kf budget: %d culls skipped (gap > %.2fs)\n", n_cell_kept_dt_, p_.kf_cell_keep_dt);
     if (p_.tri_bearing_only) out_->event("bearing-only: %d created, %d promoted\n", n_bo_created_, n_bo_promoted_);
     if (p_.map_two_tier)
         out_->event("two-tier: %d created, %d promoted (%.1f%%), %d dropped, total_alloc_mps %zu\n",

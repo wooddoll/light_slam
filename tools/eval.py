@@ -126,7 +126,8 @@ def image_span(seq):
     for p in (os.path.join(DATA, "euroc", seq, "mav0", "cam0", "data.csv"),
               os.path.join(DATA, "openloris", "t265", seq, "mav0", "cam0", "data.csv"),
               os.path.join(DATA, "cid_sims", seq, "mav0", "cam0", "data.csv"),
-              os.path.join(DATA, "uzhfpv", seq, "mav0", "cam0", "data.csv")):
+              os.path.join(DATA, "uzhfpv", seq, "mav0", "cam0", "data.csv"),
+              os.path.join(DATA, "uzhfpv", "uzh_" + seq, "mav0", "cam0", "data.csv")):
         if os.path.exists(p):
             ts = [float(l.split(",")[0]) * 1e-9 for l in open(p) if l.strip() and not l.startswith("#")]
             return ts[0], ts[-1]

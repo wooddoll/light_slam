@@ -131,6 +131,7 @@ struct SystemParams {
     double kf_cell_m = 0.0;
     double kf_cell_yaw_deg = 60.0;
     int kf_cell_max = 2;
+    double kf_cell_keep_dt = 0.0;  // kfcull.cell_keep_dt: keep a KF whose temporal neighbors would be farther apart (s)
     int local_kf_max = 80;
     // visual-inertial alignment (M3 step 3b, slam/vi_init.h): after vi_init_s seconds of map,
     // the map is rotated to gravity and scaled to metres ("frame change at <t>" in events.log)
@@ -684,6 +685,7 @@ private:
     int n_submap_merges_ = 0;
     int n_coast_out_ = 0;
     int n_cell_culled_ = 0;
+    int n_cell_kept_dt_ = 0;
     int n_bo_created_ = 0;
     int n_bo_promoted_ = 0;
     // 2-tier point promotion (map.two_tier)

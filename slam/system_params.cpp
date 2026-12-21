@@ -231,6 +231,7 @@ void SystemParams::declare(Config *c)
     c->declare("kfcull.cell_yaw_deg", "60", "area-based KF budget: yaw bin size in degrees");
     c->declare("kfcull.cell_max", "2", "area-based KF budget: max KFs per (x, y, yaw) cell");
     c->declare("kfcull.cell_protect", "0", "kfcull.cell_m: protect loop-anchor KFs and active covisible neighbors from cell eviction (1 = on)");
+    c->declare("kfcull.cell_keep_dt", "0", "area-based KF budget: do not cull a KF if its previous/next KFs would be more than this apart in time (s, keeps IMU/wheel chain; 0 = off)");
     c->declare("diag.map_dump", "0", "write map_dump.csv at every reset and at the end: keyframe poses, keypoints with descriptors and point ids, points with all descriptors (M4 revisit recall gate, tools/revisit_recall.py)");
     c->declare("diag.points", "0", "write points.csv (new points, final observations) for GT depth checks");
     c->declare("map.save", "", "M5: save lightweight map binary on finish (empty = off)");
@@ -476,6 +477,7 @@ SystemParams SystemParams::from(const Config &c)
     p.kf_cell_yaw_deg = std::max(1.0, c.num("kfcull.cell_yaw_deg"));
     p.kf_cell_max = std::max(1, c.integer("kfcull.cell_max"));
     p.kf_cell_protect = c.integer("kfcull.cell_protect") != 0;
+    p.kf_cell_keep_dt = c.num("kfcull.cell_keep_dt");
     p.diag_points = c.integer("diag.points") != 0;
     p.diag_map_dump = c.integer("diag.map_dump") != 0;
     p.reloc_prev = c.integer("reloc.prev");
