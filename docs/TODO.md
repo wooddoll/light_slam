@@ -23,6 +23,12 @@
   - **해결:** `(T_base_imu * T_imu_cam0).z` 자동 $h_c$ 기반 `floor.filter=1` + `kfcull.cell_protect=1` 구현(아래 §2.1 참조). UGV 4종 파일럿(`sys.async=0`)에서 `cid_office_3` FA `10→3`(단독 `floor` `10→1`, 단독 `prot` `10→0`), 리셋 `1→0`, 4종 전수 `ate6`·`frame_ms` 개선.
 - [x] **`[개선 완료 · opt-in]` `kfcull.cell_m=0.5` 루프 앵커 · 활성 공시 이웃 보호 (`kfcull.cell_protect=1`, 2026-12-21):**
   - `KeyFrame::loop_anchor` 및 현재 KF 활성 공시 이웃(`kf->covis.count(k)`) 보호 추가(`ctest` 7/7, 기본값 바이트 동일). `floor.filter=1`과 결합 시 `cid_office_3` 리셋 `1→0`·FA `10→3`·`rev90 0.378→0.230 m` 개선(UGV 16종 전체 채택 판정은 후속).
+- [ ] **`[2026-12-21 g103~g105 판정]` 공식 기준선·P1 결과 요약 (`build_base_src/judge_g103.sh`, `judge_c1.sh`, `judge_kd2.sh`):**
+  - g101→g103 바이트 불일치 원인: `3018f02` `fuse_neighbors`가 `kf->mps` 대신 스냅샷 `kf_pts`로 융합(되돌리면 동일 확인). 유지.
+  - `kfcull.cell_keep_dt`(기본 0, 중복도·면적 퇴출 모두 보호): 계측 결과 IMU 간격은 면적 퇴출이 아니라 **중복도 퇴출**이 만든다(UAV 660·UGV 1,786회, local BA IMU 인자 탈락 3,807/949). 보호 시 탈락 442/114로 줄지만 UAV 리셋 8→11·`forward_7` `sdrift90` 17.7%, UGV `ate6` +8.5%, CID 섭동 10회 루프 FA 3.0%→2.7%·리셋 387→394로 **기각**(클린 FA 24→1은 분산). 중복도 퇴출이 IMU 인자를 끊는 결함 자체는 남아 있음.
+  - `kf.decouple`: stereo UZH `forward_7` 붕괴(`sdrift90` 73%)는 KF 17→7/s로 local BA 자유 KF 15→5로 줄어 생기는 발산(GBA·루프·병합 꺼도 51.7%). stereo 프리셋은 `kf.decouple=0` 필요, UGV 적용은 리셋·RPE 악화로 기각. 근본 수정 후보: local BA 창 크기 기반 KF 조건.
+  - `vi.gap_propagate=3`: UAV 섭동 100 붕괴 4→0·리셋 77→72, 단 `MH_03` `rpe1` p50 2.88→5.25%. 클린 무변화. 보류.
+  - UAV 섭동 100 기준선(`uav_b_g103`) 붕괴 4건(V1_02 ×2, MH_05, V1_03) — 최우선 원인 분석 대상.
 - [ ] **`[개선 여지]` Sparse Stereo 잔여 과제 (`stereo.enable=1`, `handoff.md` §8):**
   - **현상:** mono 대비 EuRoC `ate6` ×0.36·리셋 `9→2`로 큰 이득이나, 남은 섭동 리셋 57건이 전부 `V2_03`에 집중, `MH_05` coverage `0.93→0.77` 하락, KF 비용 `stereo_ms` ~65 ms 과다.
   - **확인/개선:** `V2_03`·`MH_05` 원인 분석, `stereo_ms` 단축, `stereo.new_max`·`stereo.ba` 전체 A/B.
