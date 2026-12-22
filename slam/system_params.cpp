@@ -192,6 +192,8 @@ void SystemParams::declare(Config *c)
     c->declare("klt.predict", "1", "KLT initial flow from the motion-model pose (1 = on)");
     c->declare("klt.pred_distort", "0", "klt.predict: re-distort projected points for the initial LK flow (1 = on; fixes fisheye/KB4)");
     c->declare("klt.revive", "0", "revive dropped last-KF landmark points via last-KF -> cur KLT using predicted pose (1 = on)");
+    c->declare("klt.obs_prefer", "0", "KLT+BRIEF fusion: on KLT-due KF frames (gftt.keep_tracks=0), replace BRIEF keypoint pos with KLT subpixel pos for the same MapPoint when within this distance in px (0 = off)");
+    c->declare("track.local_kf_cap", "0", "update_local_map: hard cap on total local_kfs_ including 1st-order covisible KFs, ranked by shared-point count (0 = off, legacy unbounded 1st-order)");
     c->declare("track.reloc_min_inliers", "50", "lost: local map inliers to accept a relocalization");
     c->declare("kf.min_frames", "0", "frames between keyframes, minimum");
     c->declare("kf.min_baseline", "0", "no keyframe while baseline to the last keyframe / its median depth is below this, unless tracking is weak or the map young (0 = off)");
@@ -437,6 +439,7 @@ SystemParams SystemParams::from(const Config &c)
     p.lost_frames = c.integer("track.lost_frames");
     p.reloc_kfs = c.integer("track.reloc_kfs");
     p.reloc_min_inliers = c.integer("track.reloc_min_inliers");
+    p.local_kf_cap = std::max(0, c.integer("track.local_kf_cap"));
     p.vel_dt = c.integer("track.vel_dt") != 0;
     p.jump_ratio = c.num("track.jump_ratio");
     p.jump_floor = c.num("track.jump_floor");
@@ -717,6 +720,7 @@ SystemParams SystemParams::from(const Config &c)
     p.klt_seed_local = c.integer("klt.seed_local") != 0;
     p.klt_motion_map = c.integer("klt.motion_map") != 0;
     p.klt_keep_fallback = c.integer("klt.keep_fallback") != 0;
+    p.klt_obs_prefer = std::max(0.0, c.num("klt.obs_prefer"));
     const std::string det = c.str("front.detector");
     if (det != "orb" && det != "gftt") throw std::runtime_error("front.detector: orb | gftt");
     p.gftt = det == "gftt";

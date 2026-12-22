@@ -355,6 +355,23 @@ bool System::track_seeded(const std::vector<MapPoint *> &seeds)
     // cur_.T_cw is the KLT pose: the KLT-tracked points are searched in a small window first
     for (MapPoint *p : seeds) p->track_frame = cur_.id;
     const int n = matcher_.search_local(cur_, seeds, p_.klt_seed_radius);
+    if (p_.klt_obs_prefer > 0.0 && !klt_obs_pref_.empty() && n > 0) {
+        const double max_d2 = p_.klt_obs_prefer * p_.klt_obs_prefer;
+        std::shared_ptr<Features> nf;
+        for (size_t i = 0; i < cur_.mps.size(); i++) {
+            MapPoint *p = cur_.mps[i];
+            if (!p) continue;
+            auto it = klt_obs_pref_.find(p);
+            if (it == klt_obs_pref_.end()) continue;
+            if ((cur_.f->kpu[i] - it->second.second).squaredNorm() <= max_d2) {
+                if (!nf) nf = std::make_shared<Features>(*cur_.f);
+                nf->kps[i].pt = it->second.first;
+                nf->kpu[i] = it->second.second;
+            }
+        }
+        if (nf) cur_.f = nf;
+    }
+    klt_obs_pref_.clear();
     out_->value("n_seed", (double)seeds.size());
     out_->value("n_seed_m", n);
     if (n < 20) return false;
@@ -524,21 +541,42 @@ void System::update_local_map()
     KeyFrame *best = nullptr;
     int wbest = 0;
     std::vector<std::pair<KeyFrame *, int>> v(cnt.begin(), cnt.end());
-    std::sort(v.begin(), v.end(), [](const auto &a, const auto &b) { return a.first->id < b.first->id; });
-    for (auto &c : v) {
-        if (c.first->bad) continue;
-        local_kfs_.push_back(c.first);
-        c.first->local_track_for = cur_.id;
-        if (c.second > wbest) wbest = c.second, best = c.first;
+    if (p_.local_kf_cap > 0) {
+        std::sort(v.begin(), v.end(), [](const auto &a, const auto &b) {
+            return a.second != b.second ? a.second > b.second : a.first->id < b.first->id;
+        });
+        for (auto &c : v) {
+            if (c.first->bad) continue;
+            if (c.second > wbest) wbest = c.second, best = c.first;
+            if ((int)local_kfs_.size() >= p_.local_kf_cap) break;
+            local_kfs_.push_back(c.first);
+            c.first->local_track_for = cur_.id;
+        }
+        const size_t n1 = local_kfs_.size();
+        for (size_t i = 0; i < n1 && (int)local_kfs_.size() < p_.local_kf_cap; i++)
+            for (auto *k : local_kfs_[i]->best_covis(10))
+                if (!k->bad && k->local_track_for != cur_.id) {
+                    k->local_track_for = cur_.id;
+                    local_kfs_.push_back(k);
+                    break;
+                }
+    } else {
+        std::sort(v.begin(), v.end(), [](const auto &a, const auto &b) { return a.first->id < b.first->id; });
+        for (auto &c : v) {
+            if (c.first->bad) continue;
+            local_kfs_.push_back(c.first);
+            c.first->local_track_for = cur_.id;
+            if (c.second > wbest) wbest = c.second, best = c.first;
+        }
+        const size_t n1 = local_kfs_.size();
+        for (size_t i = 0; i < n1 && (int)local_kfs_.size() < p_.local_kf_max; i++)
+            for (auto *k : local_kfs_[i]->best_covis(10))
+                if (!k->bad && k->local_track_for != cur_.id) {
+                    k->local_track_for = cur_.id;
+                    local_kfs_.push_back(k);
+                    break;  // ORB-SLAM: one new neighbour per keyframe
+                }
     }
-    const size_t n1 = local_kfs_.size();
-    for (size_t i = 0; i < n1 && (int)local_kfs_.size() < p_.local_kf_max; i++)
-        for (auto *k : local_kfs_[i]->best_covis(10))
-            if (!k->bad && k->local_track_for != cur_.id) {
-                k->local_track_for = cur_.id;
-                local_kfs_.push_back(k);
-                break;  // ORB-SLAM: one new neighbour per keyframe
-            }
     if (best) ref_kf_ = best, cur_.ref = best;
     local_mps_.clear();
     for (auto *k : local_kfs_)

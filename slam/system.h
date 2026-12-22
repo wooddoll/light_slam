@@ -102,6 +102,7 @@ struct SystemParams {
     bool klt_predict = true;      // initial flow from the motion-model pose
     bool klt_pred_distort = false;  // klt.predict: re-distort projected points for the initial LK flow (fisheye/KB4)
     int klt_revive = 0;             // revive dropped last-KF landmarks via last-KF -> cur KLT (0 = off, 1 = on)
+    double klt_obs_prefer = 0.0;    // KLT+BRIEF fusion: on klt==1 frames, prefer KLT subpixel obs for same MP within px (0 = off)
     // unified detector (dev_plan M2 design b): GFTT + upright BRIEF on keyframe frames, every
     // KLT track (with or without a map point) becomes a keypoint there; implies klt
     bool gftt = false;
@@ -134,6 +135,7 @@ struct SystemParams {
     int kf_cell_max = 2;
     double kf_cell_keep_dt = 0.0;  // kfcull.cell_keep_dt: keep a KF whose temporal neighbors would be farther apart (s)
     int local_kf_max = 80;
+    int local_kf_cap = 0;         // track.local_kf_cap: hard cap on total local_kfs_ (incl. 1st-order; 0 = legacy unbounded 1st-order)
     // visual-inertial alignment (M3 step 3b, slam/vi_init.h): after vi_init_s seconds of map,
     // the map is rotated to gravity and scaled to metres ("frame change at <t>" in events.log)
     bool vi_init = false;
@@ -596,6 +598,7 @@ private:
     int n_inliers_ = 0;
     std::vector<KeyFrame *> local_kfs_;
     std::vector<MapPoint *> local_mps_;
+    std::unordered_map<MapPoint *, std::pair<cv::Point2f, Vec2>> klt_obs_pref_;
     std::deque<MapPoint *> recent_mps_;
     // M4: frozen previous map + MIH index for relocalization after reset
     Map prev_map_;

@@ -379,12 +379,17 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         out_->value("pyr_ms", ms_since(tp));
         if (state_ == State::Ok && !klt_pts_.empty() && have_last_) klt = klt_track(pyr);
         klt_carry_pts_.clear(), klt_carry_kpu_.clear(), klt_carry_mps_.clear();
+        klt_obs_pref_.clear();
         if (klt == 1) {
             // seeds: map points to re-find by descriptor around the KLT pose (ORB, or gftt without
             // kept tracks); carry: KLT tracks kept if the ORB frame misses them (ORB only)
             for (size_t i = 0; i < cur_.mps.size(); i++) {
                 if (!cur_.mps[i] || cur_.outlier[i]) continue;
-                if (!p_.gftt || !p_.gftt_keep) seeds.push_back(cur_.mps[i]);
+                if (!p_.gftt || !p_.gftt_keep) {
+                    seeds.push_back(cur_.mps[i]);
+                    if (p_.klt_obs_prefer > 0.0)
+                        klt_obs_pref_[cur_.mps[i]] = {cur_.f->kps[i].pt, cur_.f->kpu[i]};
+                }
                 if (!p_.gftt) {
                     klt_carry_pts_.push_back(cur_.f->kps[i].pt);
                     klt_carry_kpu_.push_back(cur_.f->kpu[i]);
