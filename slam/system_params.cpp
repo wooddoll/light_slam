@@ -67,6 +67,7 @@ void SystemParams::declare(Config *c)
     c->declare("track.svo_align", "0", "SVO sparse image alignment blur fallback: 0=off, 1=feature-verified, 2=+direct blur bridge");
     c->declare("cam.kernel", "opencv", "M7-8 camera undistortion: opencv | own (pure cmath RADTAN/KB4 Newton)");
     c->declare("cam.kb4_lut", "0", "KB4 fisheye 1D 1024-entry float32 undistortion LUT (4 KB, 1 = on)");
+    c->declare("cam.kb4_max_r", "0", "KB4 fisheye circular valid lens mask radius in normalized r_d/f (0 = off; e.g. 1.22 masks T265 lens barrel rim at ~1.35)");
     c->declare("reloc.pnp_kernel", "opencv", "M7-8 6-DoF reloc PnP: opencv | own (Lambda Twist P3P + MSAC RANSAC)");
     c->declare("sys.async", "0", "async KF backend thread (KLT+pose-only runs wait-free on foreground; 0 = sync deterministic)");
     c->declare("sys.async_sim_ms", "0", "sys.async: simulate the backend deterministically on one thread with this latency (ms; 0 = real thread)");
@@ -424,6 +425,7 @@ SystemParams SystemParams::from(const Config &c)
     p.track_svo_align = c.integer("track.svo_align");
     p.cam_kernel = c.str("cam.kernel");
     p.cam_kb4_lut = c.integer("cam.kb4_lut") != 0;
+    p.cam_kb4_max_r = std::max(0.0, c.num("cam.kb4_max_r"));
     p.pnp_kernel = c.str("reloc.pnp_kernel");
     p.sys_async = c.integer("sys.async") != 0;
     p.sys_async_sim_ms = c.num("sys.async_sim_ms");

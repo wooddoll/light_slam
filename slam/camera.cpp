@@ -8,7 +8,7 @@
 
 namespace ls {
 
-void PinholeCamera::init(const Camera &c, const std::string &kernel, bool kb4_lut)
+void PinholeCamera::init(const Camera &c, const std::string &kernel, bool kb4_lut, double kb4_max_r)
 {
     model_ = c.model;
     kernel_ = kernel;
@@ -16,6 +16,7 @@ void PinholeCamera::init(const Camera &c, const std::string &kernel, bool kb4_lu
     kb4_lut_.clear();
     width = c.width, height = c.height;
     fx = c.fx, fy = c.fy, cx = c.cx, cy = c.cy;
+    valid_r_px_ = (model_ == CamModel::KB4 && kb4_max_r > 0.0) ? kb4_max_r * 0.5 * (fx + fy) : 0.0;
     for (int i = 0; i < 4; i++) d_[i] = c.d[i];
     if (kb4_lut_on_) {
         // 1D 1024-entry float32 LUT for smooth theta(td) (4 KB total; avoids tan() pole curvature)

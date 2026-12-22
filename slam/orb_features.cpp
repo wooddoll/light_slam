@@ -168,6 +168,11 @@ std::shared_ptr<Features> extract_gftt(const cv::Mat &img, const PinholeCamera &
         fo.scale = (float)p.scale;
         fo.count_ops = p.count_ops;
         fo.brief_angle = p.brief_angle;
+        if (cam.valid_radius_px() > 0.0) {
+            fo.mask_cx = (float)cam.cx;
+            fo.mask_cy = (float)cam.cy;
+            fo.mask_r = (float)cam.valid_radius_px();
+        }
         std::vector<kern::FeatTrack> ftr(tracks.size());
         for (size_t i = 0; i < tracks.size(); i++) ftr[i] = {tracks[i].x, tracks[i].y};
         std::vector<kern::FeatKp> out;
@@ -202,7 +207,12 @@ std::shared_ptr<Features> extract_gftt(const cv::Mat &img, const PinholeCamera &
             const double sc = std::pow(p.scale, oct);
             cv::Mat im = img;
             if (oct > 0) cv::resize(img, im, cv::Size((int)std::lround(img.cols / sc), (int)std::lround(img.rows / sc)), 0, 0, cv::INTER_LINEAR);
-            cv::Mat mask(im.size(), CV_8U, cv::Scalar(255));
+            cv::Mat mask(im.size(), CV_8U, cv::Scalar(cam.valid_radius_px() > 0.0 ? 0 : 255));
+            if (cam.valid_radius_px() > 0.0) {
+                const int mr = std::max(0, (int)std::lround(cam.valid_radius_px() / sc) - 18);
+                if (mr > 0)
+                    cv::circle(mask, cv::Point((int)std::lround(cam.cx / sc), (int)std::lround(cam.cy / sc)), mr, 255, -1);
+            }
             for (const auto &t : tracks)
                 cv::circle(mask, cv::Point((int)std::lround(t.x / sc), (int)std::lround(t.y / sc)), (int)p.min_dist, 0, -1);
             std::vector<cv::Point2f> c;

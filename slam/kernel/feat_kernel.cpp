@@ -159,8 +159,8 @@ struct Cand {
 
 // Separable Shi-Tomasi (3x3 Sobel + 3x3 box sum -> lambda_min) + 3x3 local max + grid NMS
 void detect_gftt_level(const uint8_t *im, int w, int h, int stride, int max_n, float quality, float min_dist, int border,
-                       const FeatTrack *tracks, int n_tracks, float inv_scale, Arena &A, std::vector<Cand> *out,
-                       unsigned long long *ops)
+                       const FeatTrack *tracks, int n_tracks, float inv_scale, float mask_cx, float mask_cy, float mask_r,
+                       Arena &A, std::vector<Cand> *out, unsigned long long *ops)
 {
     out->clear();
     const int margin = std::max(border, 2);
@@ -214,13 +214,24 @@ void detect_gftt_level(const uint8_t *im, int w, int h, int stride, int max_n, f
     }
 
     // Step 2: Vertical 3-tap box sum + Shi-Tomasi lambda_min
+    const bool use_circle = mask_r > 0.0f;
+    const float mcx = mask_cx * inv_scale;
+    const float mcy = mask_cy * inv_scale;
+    const float mr = mask_r * inv_scale - (float)margin;
+    const float mr2 = mr > 0.0f ? mr * mr : -1.0f;
     float max_r = 0.0f;
     for (int y = margin; y < h - margin; y++) {
         const float *xx0 = hxx + (size_t)(y - 1) * w, *xx1 = hxx + (size_t)y * w, *xx2 = hxx + (size_t)(y + 1) * w;
         const float *xy0 = hxy + (size_t)(y - 1) * w, *xy1 = hxy + (size_t)y * w, *xy2 = hxy + (size_t)(y + 1) * w;
         const float *yy0 = hyy + (size_t)(y - 1) * w, *yy1 = hyy + (size_t)y * w, *yy2 = hyy + (size_t)(y + 1) * w;
         float *ro = resp + (size_t)y * w;
+        const float dy = (float)y - mcy;
+        const float dy2 = dy * dy;
         for (int x = margin; x < w - margin; x++) {
+            if (use_circle) {
+                const float dx = (float)x - mcx;
+                if (dx * dx + dy2 > mr2) continue;
+            }
             const float sxx = xx0[x] + xx1[x] + xx2[x];
             const float sxy = xy0[x] + xy1[x] + xy2[x];
             const float syy = yy0[x] + yy1[x] + yy2[x];
@@ -369,7 +380,8 @@ void feat_extract_gftt_brief(const uint8_t *img, int w, int h, int stride, const
         const int nl = need > 0 ? std::max(1, (int)std::lround((double)need * wt[l] / wsum)) : 0;
         cands.clear();
         if (nl > 0)
-            detect_gftt_level(lim, lw, lh, lstr, nl, opt.quality, opt.min_dist, opt.border, tracks, n_tracks, inv_sc, A, &cands, p_det);
+            detect_gftt_level(lim, lw, lh, lstr, nl, opt.quality, opt.min_dist, opt.border, tracks, n_tracks, inv_sc,
+                              opt.mask_cx, opt.mask_cy, opt.mask_r, A, &cands, p_det);
 
         // Blur active level once for upright 256-bit BRIEF
         const bool need_blur = (!cands.empty()) || (oct == 0 && n_tracks > 0);
@@ -380,10 +392,16 @@ void feat_extract_gftt_brief(const uint8_t *img, int w, int h, int stride, const
 
             // Surviving tracks at octave 0
             if (oct == 0 && n_tracks > 0) {
+                const float tr_r = opt.mask_r - (float)opt.border;
+                const float tr_r2 = tr_r > 0.0f ? tr_r * tr_r : -1.0f;
                 for (int i = 0; i < n_tracks; i++) {
                     const int ix = (int)std::lround(tracks[i].x);
                     const int iy = (int)std::lround(tracks[i].y);
                     if (ix < opt.border || iy < opt.border || ix >= lw - opt.border || iy >= lh - opt.border) continue;
+                    if (opt.mask_r > 0.0f) {
+                        const float dx = tracks[i].x - opt.mask_cx, dy = tracks[i].y - opt.mask_cy;
+                        if (dx * dx + dy * dy > tr_r2) continue;
+                    }
                     FeatKp kp;
                     kp.x = tracks[i].x;
                     kp.y = tracks[i].y;

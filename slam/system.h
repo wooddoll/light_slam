@@ -276,6 +276,7 @@ struct SystemParams {
     // M7-8: own camera undistortion (RADTAN/KB4) & Lambda Twist P3P (default opencv)
     std::string cam_kernel = "opencv";  // opencv | own
     bool cam_kb4_lut = false;           // 1D 1024-entry float32 KB4 undistort LUT (4 KB, default off)
+    double cam_kb4_max_r = 0.0;         // KB4 circular lens mask max normalized radius r_d/f (0 = off; T265 rim ~1.35)
     std::string pnp_kernel = "opencv";  // opencv | own
     bool sys_async = false;             // async KF backend thread (KLT+pose-only stays wait-free, default 0 = sync)
     double sys_async_sim_ms = 0.0;      // sys.async: >0 = deterministic single-thread simulation of a backend latency (ms)

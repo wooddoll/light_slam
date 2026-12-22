@@ -20,6 +20,7 @@ struct FeatOptions {
     int border = 18;         // border margin at detection level (15 BRIEF half + 2 blur + 1)
     bool count_ops = false;  // record ops into g_ops[PH_FEAT_DETECT / PH_FEAT_DESC]
     float brief_angle = 0.0f;  // BRIEF patch rotation angle (rad, 0 = upright; gravity-aligned when non-zero)
+    float mask_cx = 0.0f, mask_cy = 0.0f, mask_r = 0.0f;  // circular lens mask at level 0 (mask_r <= 0 = off)
 };
 
 struct FeatTrack {
