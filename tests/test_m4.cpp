@@ -869,7 +869,7 @@ static void test_floor_mih_exclusion()
         if (i < 10) mp->is_floor = true;
     }
 
-    // Floor point should not accept additional descriptors even from a different viewing angle
+    // Floor point still keeps multi-descriptor diversity for short-term tracking
     KeyFrame *kf2 = map.new_keyframe();
     kf2->T_cw = SE3(Mat3::Identity(), Vec3(0.0, 5.0, 0.0));
     kf2->f = f;
@@ -878,7 +878,7 @@ static void test_floor_mih_exclusion()
     MapPoint *wall_mp = kf->mps[10];
     map.add_descriptor(floor_mp, kf2, 0, pyr);
     map.add_descriptor(wall_mp, kf2, 10, pyr);
-    CHECK(floor_mp->descs.size() == 1, "is_floor point stays at 1 descriptor");
+    CHECK(floor_mp->descs.size() == 2, "is_floor point keeps diverse descriptor for short-term tracking");
     CHECK(wall_mp->descs.size() == 2, "non-floor point accepts diverse descriptor");
 
     // MIH index and match_neighborhood must exclude is_floor points

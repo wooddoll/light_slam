@@ -412,6 +412,7 @@ private:
     void fuse_neighbors(KeyFrame *kf);
     void cull_keyframes(KeyFrame *kf);
     double effective_floor_height() const;
+    bool is_below_floor(const Vec3 &X, const Vec3 &O_cam, double hc) const;
     void reset(const std::string &reason);
     void dump_keyframes();
     void dump_keyframes(const Map &m);

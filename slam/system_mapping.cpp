@@ -57,7 +57,7 @@ void System::local_mapping(KeyFrame *kf)
             if (vi_done_ && p_.tri_floor_z > 0.0 && X.z() < O1.z() - p_.tri_floor_z) continue;
             if (vi_done_ && p_.floor_filter) {
                 const double hc = effective_floor_height();
-                if (hc > 0.0 && X.z() < O1.z() - (hc + p_.floor_margin)) continue;
+                if (hc > 0.0 && is_below_floor(X, O1, hc)) continue;
             }
             const Vec3 X1 = kf->T_cw * X, X2 = best_nb->T_cw * X;
             if (X1.z() <= 0 || X2.z() <= 0) continue;
@@ -196,13 +196,13 @@ void System::local_mapping(KeyFrame *kf)
     if (vi_done_ && p_.floor_filter) {
         const double hc = effective_floor_height();
         if (hc > 0.0) {
-            const double z_floor = kf->T_cw.center().z() - hc;
+            const Vec3 O_cam = kf->T_cw.center();
+            const double z_floor = O_cam.z() - hc;
             for (MapPoint *mp : kf->mps) {
                 if (!mp || mp->bad || mp->bearing_only) continue;
                 const double dz = mp->X.z() - z_floor;
-                if ((p_.floor_tol > 0.0 && std::abs(dz) < p_.floor_tol) || dz < -p_.floor_margin) {
+                if ((p_.floor_tol > 0.0 && std::abs(dz) < p_.floor_tol) || is_below_floor(mp->X, O_cam, hc)) {
                     mp->is_floor = true;
-                    if (mp->descs.size() > 1) mp->descs.resize(1);
                 }
             }
         }
@@ -379,7 +379,7 @@ int System::create_points(KeyFrame *kf)
             if (vi_done_ && p_.tri_floor_z > 0.0 && X.z() < O1.z() - p_.tri_floor_z) continue;
             if (vi_done_ && p_.floor_filter) {
                 const double hc = effective_floor_height();
-                if (hc > 0.0 && X.z() < O1.z() - (hc + p_.floor_margin)) continue;
+                if (hc > 0.0 && is_below_floor(X, O1, hc)) continue;
             }
             const Vec3 X1 = kf->T_cw * X, X2 = nb->T_cw * X;
             if (X1.z() <= 0 || X2.z() <= 0) continue;
@@ -498,6 +498,14 @@ double System::effective_floor_height() const
         if (hz > 0.0) return hz;
     }
     return 0.0;
+}
+
+bool System::is_below_floor(const Vec3 &X, const Vec3 &O_cam, double hc) const
+{
+    const double dx = X.x() - O_cam.x(), dy = X.y() - O_cam.y();
+    const double r_horiz = std::sqrt(dx * dx + dy * dy);
+    const double m_eff = std::max(p_.floor_margin, 0.35 * hc + 0.07 * r_horiz);
+    return X.z() < O_cam.z() - (hc + m_eff);
 }
 
 void System::cull_keyframes(KeyFrame *kf)

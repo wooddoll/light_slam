@@ -127,7 +127,7 @@ int System::create_stereo_points(KeyFrame *kf)
         const int i = c.second;
         const Vec2 x = cam_.normalize(kf->f->kpu[i]);
         const Vec3 X = T_wc * Vec3(Vec3(x.x(), x.y(), 1.0) * (double)c.first);
-        if (floor_hc > 0.0 && X.z() < T_wc.t.z() - (floor_hc + p_.floor_margin)) continue;
+        if (floor_hc > 0.0 && is_below_floor(X, T_wc.t, floor_hc)) continue;
         MapPoint *mp = map_.new_point(X, kf);
         map_.add_obs(mp, kf, i);
         map_.add_descriptor(mp, kf, i, pyr_);
