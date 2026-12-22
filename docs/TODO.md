@@ -29,6 +29,7 @@
   - `kf.decouple`: stereo UZH `forward_7` 붕괴(`sdrift90` 73%)는 KF 17→7/s로 local BA 자유 KF 15→5로 줄어 생기는 발산(GBA·루프·병합 꺼도 51.7%). stereo 프리셋은 `kf.decouple=0` 필요, UGV 적용은 리셋·RPE 악화로 기각. 근본 수정 후보: local BA 창 크기 기반 KF 조건.
   - `vi.gap_propagate=3`: UAV 섭동 100 붕괴 4→0·리셋 77→72, 단 `MH_03` `rpe1` p50 2.88→5.25%. 클린 무변화. 보류.
   - UAV 섭동 100 기준선(`uav_b_g103`) 붕괴 4건(V1_02 ×2, MH_05, V1_03) — 최우선 원인 분석 대상.
+- [ ] **`[채택 보류]` UAV local BA IMU 인자 시간 상한 완화:** `vi.ba_factor_max_dt=-1`과 `vi.ba_acc_dt_k=0.5/1.0`을 조합해도 클린 `MH_05` RPE1 `3.13→5.22/5.13%` 회귀가 남았다. `k=0.5` 섭동 100회 리셋은 `71→70`이나 `V1_02` 신규 붕괴로 프리셋 미반영. 후속은 현행 `combo_b`에서 `3.0`과 `k=0.5/1.0`의 클린 `MH_03/04/05`부터 확인한다([검증 기록](handoff.md#2026-12-22-uav-local-ba-imu-인자-간격-채택-검증--보류)).
 - [ ] **`[개선 여지]` Sparse Stereo 잔여 과제 (`stereo.enable=1`, `handoff.md` §8):**
   - **현상:** mono 대비 EuRoC `ate6` ×0.36·리셋 `9→2`로 큰 이득이나, 남은 섭동 리셋 57건이 전부 `V2_03`에 집중, `MH_05` coverage `0.93→0.77` 하락, KF 비용 `stereo_ms` ~65 ms 과다.
   - **확인/개선:** `V2_03`·`MH_05` 원인 분석, `stereo_ms` 단축, `stereo.new_max`·`stereo.ba` 전체 A/B.

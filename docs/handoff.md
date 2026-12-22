@@ -287,6 +287,30 @@ docker/run.sh "cd /light_slam && build/apps/run_seq --seq /data/euroc/V1_01_easy
     - **UAV (`uav_imu_mono.cfg` 채택 — `combo_b` #1, score `0.770`):** `map.desc_dist_ratio=1.8`, `reloc.query_levels=8`, `kfcull.cell_protect=1`, `submap.merge_sim3=1` 채택. 16종 전체 **붕괴 0, 리셋 `6→5`(−16.7%), `ate6 0.1295→0.1026 m`(−20.8%), `kf_ate6 0.0677→0.0550 m`(−18.8%), `rpe1 3.92→3.57%`, `rpe5 3.09→2.57%`, `rev90 0.081→0.069 m`, FA `0/264`, `ms p50 19.7→14.3 ms`(−27.4%)** 전면 개선 (`kf.decouple=0` 유지 확인).
     - **UGV (`ugv_wheel_imu_mono.cfg` 채택 — `rl2_sim3m` #1, score `0.853`):** `reloc.lost=2`, `submap.merge_sim3=1` 채택. 16종 전체 **붕괴 0, 리셋 `43→40`(−7.0%), `cov 0.872→0.876`, `ate6 0.0635 m` 유지, `kf_ate6 0.0399→0.0380 m`, `rpe5 5.24→5.11%`, `rev90 0.269→0.110 m`(−59.1%), FA `14/327→10/261`(−28.6%)**. (`floor.filter=1`은 FA `14→5`, `wheel.rel_span=3/4`는 FA `14→0` 효과가 뚜렷하나 16종 전체 리셋 증가·`cafe1-2` 붕괴 1건으로 opt-in 유지.)
 
+#### 2026-12-22 UAV local BA IMU 인자 간격 채택 검증 — 보류
+
+- **범위:** `uav_fdt_resume_20261221` 단일 LPT 큐로 **332/332 완료**(클린 16종 × 2 + 섭동 100회 × 3, 24병렬). 실행은 `760e240-dirty` 바이너리와 리베이스 전 UAV 프리셋(`sweep_20261220`의 `uav_combo1`, `sys.async=0`)을 고정했다. 이후 `f97eb51`이 채택한 `combo_b`에서는 이 조합을 검증하지 않았다.
+- **실험 변수:** `cap = vi.ba_factor_max_dt`는 local BA의 IMU 인자 시간 상한만 바꾼다(`0`은 `vi.ba_max_dt` 상속, `-1`은 IMU 버퍼 범위까지 허용). `k = vi.ba_acc_dt_k`는 `acc_n *= 1 + k*dt`로 긴 인자의 가속도계 잡음을 늘린다. `vi_propagate`의 시간 상한은 그대로다. 이 배치에서 사용한 `vi.ba_factor_max_dt` 구현은 미커밋 실험 코드였다.
+
+| 클린 RPE1 위치 오차 중앙값 | 기준 `cap=0, k=0` | `3.0, 0` | `-1, 0` | `-1, 0.5` | `-1, 1.0` |
+|---|---:|---:|---:|---:|---:|
+| `MH_03_medium` | 3.85% | 5.43% | 6.00% | 4.14% | 3.95% |
+| `MH_05_difficult` | 3.13% | 5.73% | 6.06% | 5.22% | 5.13% |
+
+클린 `k=0` 열은 이전 `*_s20` 결과다. 새 `k=0.5/1.0` 후보는 `MH_03` 회귀를 줄였으나 `MH_05`는 기준보다 약 2%p 높다. `k=1.0`의 `MH_04_difficult` ATE6는 2.97 m였다.
+
+섭동은 `MH_03`, `MH_05`, `V1_02`, `V1_03`, `V2_03` × 시작 오프셋 0–4초 × 시드 1–4, 프레임 드롭률 5%. 붕괴는 Sim3 평가의 `sdrift90 > 30%`로 판정했다.
+
+| 섭동 100회 | 리셋 총수 (발생 run) | 붕괴 run (`sdrift90`) | 루프 오수락 / 평가 루프 |
+|---|---:|---|---:|
+| `cap=0, k=0` | 71 (36) | 1: `V2_03/o0_s3` (58.95%) | 3 / 2990 |
+| `cap=-1, k=0` | 69 (35) | 1: `V1_02/o2_s1` (31.32%) | 5 / 3512 |
+| `cap=-1, k=0.5` | 70 (34) | 1: `V1_02/o0_s3` (32.45%) | 4 / 3547 |
+
+**판정:** `-1`은 총 리셋을 늘리지 않았지만 `V1_02`에서 새 붕괴를 만들었고 `MH_05` 클린 RPE1 회귀를 해소하지 못했다. UAV 프리셋에 반영하지 않았다. `-1, 1.0`의 섭동 100회와 `3.0, 0.5/1.0` 조합은 미검증이다. 다시 검토한다면 현행 `combo_b` 기준으로 `cap=3.0, k=0.5/1.0`의 클린 `MH_03/04/05`부터 확인한 뒤, 통과 후보만 클린 16종과 동일 섭동 100회로 검증한다.
+
+로컬 산출물(`results/runs/uav_fdt_resume_20261221/`, Git 제외): `jobs.tsv`, `input.sha256`, `clean_mh_compare.csv`, `perturb_summary.md`, metric/Sim3/loop CSV.
+
 **다음 세션 이어서 할 일 (우선순위 순):**
 1. **`kf.decouple` KF 조건 보강:** `slam/system_track.cpp` `need_keyframe_dc()`에 (a) 새 영역 커버리지(추적 맵포인트의 8×6 격자 점유율이 낮거나 빈 셀이 늘면 KF), (b) 시간 상한(예: 마지막 KF 뒤 0.3 s), (c) stereo일 때 더 엄격한 조건을 옵션으로 추가. 끌 때 바이트 동일은 `build_base_src/pilot_dc.sh`(스냅샷 이름만 바꿈)로 확인.
 2. **시험 순서:** UZH `forward_6/7/9` mono·stereo(`build_base_src/pilot_dc2.sh` 꼴) → 통과하면 `build_base_src/judge_dc.sh`(스냅샷 `g103`으로 복사, 157 jobs, `P=28`) → `python3 build_base_src/dc_cmp.py`(호스트 python, 기준 run 이름은 스크립트 안에 있음). 섭동 평가는 `--names '(dc_g103|rl2_g92)\.p/.*'`(`fullmatch`라 `.*` 필요).
