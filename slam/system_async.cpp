@@ -64,6 +64,7 @@ void System::set_dsp_sim_core(int core)
 
 void System::run_kf_backend(KeyFrame *kf)
 {
+    const auto viz_start = viz_ ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     if (p_.loop_gba > 0) loop_try_commit_gba(kf);
     local_mapping(kf);
     if (!p_.sys_async && p_.init_multi > 0 && p_.init_reuse_s > 0) {
@@ -101,9 +102,11 @@ void System::run_kf_backend(KeyFrame *kf)
         (!p_.submap_merge_scale_ok || vi_scale_ok_))
         try_merge_submaps(kf);
     if (p_.loop_enable && vi_done_ && vi_reset_.empty() && !kf->bad) loop_step(kf);
-    if (bg_ctx_) return;  // the foreground takes the keyframe state at the hand-over
-    if (p_.track_vi_bg && vi_done_ && !kf->bad && kf->has_imu && kf->bg.allFinite() && kf->bg.norm() < 0.5) gyro_bias_ = kf->bg;
-    vi_frame_update(true, kf);
+    if (!bg_ctx_) {  // async: the foreground takes the keyframe state at the hand-over
+        if (p_.track_vi_bg && vi_done_ && !kf->bad && kf->has_imu && kf->bg.allFinite() && kf->bg.norm() < 0.5) gyro_bias_ = kf->bg;
+        vi_frame_update(true, kf);
+    }
+    if (viz_) viz_->on_timing(VizTimingLane::Keyframe, static_cast<float>(ms_since(viz_start)));
 }
 
 void System::bg_worker_loop()
@@ -290,6 +293,7 @@ void System::gba_worker_loop()
         const BaStats st = solve_snapshot_gba(&snap, cam_, p_.ba.huber2, p_.loop_gba_iters,
                                               p_.loop_gba_prior_r, p_.loop_gba_prior_p, p_.loop_gba_kernel);
         const double ms = ms_since(t0);
+        if (viz_) viz_->on_timing(VizTimingLane::GlobalBA, static_cast<float>(ms));
         {
             std::lock_guard<std::mutex> lk(gba_mtx_);
             gba_res_snap_ = std::move(snap);

@@ -88,6 +88,8 @@ struct VizLoopEvent {
     std::vector<std::pair<uint32_t, SE3>> kf_poses;
 };
 
+enum class VizTimingLane : uint8_t { Frontend = 1, Keyframe = 2, GlobalBA = 3 };
+
 class VizObserver {
 public:
     virtual ~VizObserver() = default;
@@ -95,6 +97,8 @@ public:
     virtual void on_map(const VizMap &m, bool full_sync) = 0;
     virtual void on_revisit(const VizRevisitEvent &) {}
     virtual void on_loop(const VizLoopEvent &) {}
+    // Keyframe/GBA workers may call this concurrently; the observer must be thread-safe.
+    virtual void on_timing(VizTimingLane, float /*ms*/) {}
     virtual void on_reset(uint32_t /*map_epoch*/) {}
 };
 

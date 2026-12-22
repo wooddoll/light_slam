@@ -500,6 +500,7 @@ void System::loop_launch_gba(KeyFrame *kf, const std::vector<std::pair<int, MapP
     const BaStats st = solve_snapshot_gba(&snap, cam_, p_.ba.huber2, p_.loop_gba_iters,
                                           p_.loop_gba_prior_r, p_.loop_gba_prior_p, p_.loop_gba_kernel);
     const double ms = ms_since(t0);
+    if (viz_) viz_->on_timing(VizTimingLane::GlobalBA, static_cast<float>(ms));
     n_gba_launched_++;
     gba_last_launch_t_ = kf->t;
     gba_total_ms_ += ms;
