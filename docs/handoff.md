@@ -311,6 +311,12 @@ docker/run.sh "cd /light_slam && build/apps/run_seq --seq /data/euroc/V1_01_easy
 
 로컬 산출물(`results/runs/uav_fdt_resume_20261221/`, Git 제외): `jobs.tsv`, `input.sha256`, `clean_mh_compare.csv`, `perturb_summary.md`, metric/Sim3/loop CSV.
 
+#### 2026-12-22 UAV `combo_b` 후속 — 재시작 성공, 채택 보류
+
+- `combo_b`에서 간격 스윕 464회와 GP3 대조 232회를 완료했다. V1_02 `o2_s3`의 GP0 단절은 **1.05초 KF gap 이후 IMU 상태가 재시드되지 않은 것**이며 센서 입력의 25초 공백이 아니다. 첫 단절에서 재지역화까지 24.55초(`cap=3 s, k=1`). GP3에서 local BA IMU 인자만 끈 뒤 약 24초에 발생한 짧은 시각 추적 손실은 별개다.
+- 정상 간격 두 개로 GP0를 재시작하면 V1_02는 gap +0.30초에 복구하고 20–25초 1 m RPE p90 `25.35→13.85%`로 개선된다. 그러나 MH_03 `o0_s3` 전체 RPE p90 `4.27→8.37%`, +30–60초 거리 편향 `+1.55→+6.54%`; `o3_s2`도 회귀. 프리셋 변경 없음. 진단 및 실험 코드는 로컬 작업 트리에 남아 있으며 이 문서 커밋에 포함하지 않는다.
+- 다음 분석: `MH_03/o0_s3`에서 같은 local BA 입력을 복제하고 IMU 인자 유무만 바꿔 풀어 KF 변위·거리 변화를 비교한다. 대체 해는 반영하지 않는다. [대조 실험·원자료·다음 판정 기준](../reports/uav_imu_gap_20261222.md)
+
 **다음 세션 이어서 할 일 (우선순위 순):**
 1. **`kf.decouple` KF 조건 보강:** `slam/system_track.cpp` `need_keyframe_dc()`에 (a) 새 영역 커버리지(추적 맵포인트의 8×6 격자 점유율이 낮거나 빈 셀이 늘면 KF), (b) 시간 상한(예: 마지막 KF 뒤 0.3 s), (c) stereo일 때 더 엄격한 조건을 옵션으로 추가. 끌 때 바이트 동일은 `build_base_src/pilot_dc.sh`(스냅샷 이름만 바꿈)로 확인.
 2. **시험 순서:** UZH `forward_6/7/9` mono·stereo(`build_base_src/pilot_dc2.sh` 꼴) → 통과하면 `build_base_src/judge_dc.sh`(스냅샷 `g103`으로 복사, 157 jobs, `P=28`) → `python3 build_base_src/dc_cmp.py`(호스트 python, 기준 run 이름은 스크립트 안에 있음). 섭동 평가는 `--names '(dc_g103|rl2_g92)\.p/.*'`(`fullmatch`라 `.*` 필요).
