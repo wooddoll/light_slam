@@ -155,7 +155,7 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
         if (!st[i] || !st2[i] || (!p && !(p_.gftt && p_.gftt_keep))) continue;
         const cv::Point2f &q = p1[i];
         if (q.x < 0 || q.y < 0 || q.x >= w || q.y >= h) continue;
-        if (!cam_.in_valid_circle(q.x, q.y, 8.0)) continue;
+        if (!cam_.in_valid_circle(q.x, q.y, 0.0)) continue;
         const float dx = p0[i].x - klt_pts_[i].x, dy = p0[i].y - klt_pts_[i].y;
         if (p_.klt_fb > 0 && dx * dx + dy * dy > p_.klt_fb * p_.klt_fb) continue;
         f->kps.emplace_back(q, 7.f, -1.f, 0.f, 0);
@@ -187,7 +187,7 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
             if (p_.map_close_m > 0.0 && vi_done_fg() && Xc.z() < p_.map_close_m) continue;
             const Vec2 up = cam_.project_distorted(Xc);
             if (up.x() < 4.0 || up.y() < 4.0 || up.x() >= w - 4.0 || up.y() >= h - 4.0) continue;
-            if (!cam_.in_valid_circle(up.x(), up.y(), 8.0)) continue;
+            if (!cam_.in_valid_circle(up.x(), up.y(), 0.0)) continue;
             r0.push_back(klt_kf_pts_[i]);
             r1.emplace_back((float)up.x(), (float)up.y());
             rmps.push_back(mp);
@@ -219,7 +219,7 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
                 if (!rst[j] || !rst2[j]) continue;
                 const cv::Point2f &q = r1[j];
                 if (q.x < 0 || q.y < 0 || q.x >= w || q.y >= h) continue;
-                if (!cam_.in_valid_circle(q.x, q.y, 8.0)) continue;
+                if (!cam_.in_valid_circle(q.x, q.y, 0.0)) continue;
                 if (p_.klt_kernel != "own" && p_.klt_fb > 0) {
                     const float dx = rback[j].x - r0[j].x, dy = rback[j].y - r0[j].y;
                     if (dx * dx + dy * dy > p_.klt_fb * p_.klt_fb) continue;

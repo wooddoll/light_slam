@@ -16,7 +16,8 @@ namespace ls {
 
 class PinholeCamera {
 public:
-    void init(const Camera &c, const std::string &kernel = "opencv", bool kb4_lut = false, double kb4_max_r = 0.0);
+    void init(const Camera &c, const std::string &kernel = "opencv", bool kb4_lut = false,
+              double kb4_max_r = 0.0, double kb4_max_fov_deg = 0.0);
     std::vector<Vec2> undistort(const std::vector<cv::KeyPoint> &kps) const;
 
     Vec2 project(const Vec3 &Xc) const { return Vec2(fx * Xc.x() / Xc.z() + cx, fy * Xc.y() / Xc.z() + cy); }

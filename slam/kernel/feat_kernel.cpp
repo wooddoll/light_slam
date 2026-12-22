@@ -217,7 +217,7 @@ void detect_gftt_level(const uint8_t *im, int w, int h, int stride, int max_n, f
     const bool use_circle = mask_r > 0.0f;
     const float mcx = mask_cx * inv_scale;
     const float mcy = mask_cy * inv_scale;
-    const float mr = mask_r * inv_scale - (float)margin;
+    const float mr = mask_r * inv_scale;
     const float mr2 = mr > 0.0f ? mr * mr : -1.0f;
     float max_r = 0.0f;
     for (int y = margin; y < h - margin; y++) {
@@ -392,7 +392,7 @@ void feat_extract_gftt_brief(const uint8_t *img, int w, int h, int stride, const
 
             // Surviving tracks at octave 0
             if (oct == 0 && n_tracks > 0) {
-                const float tr_r = opt.mask_r - (float)opt.border;
+                const float tr_r = opt.mask_r;
                 const float tr_r2 = tr_r > 0.0f ? tr_r * tr_r : -1.0f;
                 for (int i = 0; i < n_tracks; i++) {
                     const int ix = (int)std::lround(tracks[i].x);

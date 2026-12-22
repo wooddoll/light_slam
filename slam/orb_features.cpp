@@ -209,7 +209,7 @@ std::shared_ptr<Features> extract_gftt(const cv::Mat &img, const PinholeCamera &
             if (oct > 0) cv::resize(img, im, cv::Size((int)std::lround(img.cols / sc), (int)std::lround(img.rows / sc)), 0, 0, cv::INTER_LINEAR);
             cv::Mat mask(im.size(), CV_8U, cv::Scalar(cam.valid_radius_px() > 0.0 ? 0 : 255));
             if (cam.valid_radius_px() > 0.0) {
-                const int mr = std::max(0, (int)std::lround(cam.valid_radius_px() / sc) - 18);
+                const int mr = std::max(0, (int)std::lround(cam.valid_radius_px() / sc));
                 if (mr > 0)
                     cv::circle(mask, cv::Point((int)std::lround(cam.cx / sc), (int)std::lround(cam.cy / sc)), mr, 255, -1);
             }

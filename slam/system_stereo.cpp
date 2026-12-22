@@ -22,7 +22,7 @@ namespace ls {
 void System::set_stereo_camera(const Camera &cam1)
 {
     if (!p_.stereo) return;
-    cam1_.init(cam1, p_.cam_kernel, p_.cam_kb4_lut, p_.cam_kb4_max_r);
+    cam1_.init(cam1, p_.cam_kernel, p_.cam_kb4_lut, p_.cam_kb4_max_r, p_.cam_kb4_max_fov_deg);
     T_rl_ = cam1_.T_bc.inv() * cam_.T_bc;
     stereo_b_ = T_rl_.t.norm();
     stereo_on_ = stereo_b_ > 1e-3;

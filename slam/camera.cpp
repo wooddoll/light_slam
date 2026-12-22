@@ -8,7 +8,7 @@
 
 namespace ls {
 
-void PinholeCamera::init(const Camera &c, const std::string &kernel, bool kb4_lut, double kb4_max_r)
+void PinholeCamera::init(const Camera &c, const std::string &kernel, bool kb4_lut, double kb4_max_r, double kb4_max_fov_deg)
 {
     model_ = c.model;
     kernel_ = kernel;
@@ -16,8 +16,18 @@ void PinholeCamera::init(const Camera &c, const std::string &kernel, bool kb4_lu
     kb4_lut_.clear();
     width = c.width, height = c.height;
     fx = c.fx, fy = c.fy, cx = c.cx, cy = c.cy;
-    valid_r_px_ = (model_ == CamModel::KB4 && kb4_max_r > 0.0) ? kb4_max_r * 0.5 * (fx + fy) : 0.0;
     for (int i = 0; i < 4; i++) d_[i] = c.d[i];
+    valid_r_px_ = 0.0;
+    if (model_ == CamModel::KB4) {
+        double td_lim = 0.0;
+        if (kb4_max_fov_deg > 0.0) {
+            const double t = 0.5 * kb4_max_fov_deg * (M_PI / 180.0);
+            const double t2 = t * t, t4 = t2 * t2;
+            td_lim = t * (1.0 + d_[0] * t2 + d_[1] * t4 + d_[2] * t4 * t2 + d_[3] * t4 * t4);
+        }
+        if (kb4_max_r > 0.0) td_lim = (td_lim > 0.0) ? std::min(td_lim, kb4_max_r) : kb4_max_r;
+        if (td_lim > 0.0) valid_r_px_ = td_lim * 0.5 * (fx + fy);
+    }
     if (kb4_lut_on_) {
         // 1D 1024-entry float32 LUT for smooth theta(td) (4 KB total; avoids tan() pole curvature)
         constexpr int kLutN = 1024;
