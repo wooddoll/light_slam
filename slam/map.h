@@ -86,6 +86,8 @@ public:
     bool imu_break = false;  // do not link an IMU factor to the temporal predecessor (e.g. after relocalization)
     bool imu_gap = false;    // created right after a gap > vi.ba_max_dt (pending short-interval velocity init)
     bool imu_after_gap = false;  // first normal KF after an imu_gap KF (for optional local covariance relaxation)
+    bool imu_gap_v_valid = false;  // conservative gap_restart=4 velocity candidate
+    Vec3 imu_gap_v = Vec3::Zero();
     bool still = false;  // created while the camera was still (vi.zupt): zero-velocity prior
     bool loop_anchor = false;  // endpoint of an accepted loop closure edge (protected by kfcull.cell_protect)
     bool has_wheel = false;

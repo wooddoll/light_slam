@@ -126,7 +126,9 @@ void SystemParams::declare(Config *c)
     c->declare("vi.check_max_kfs", "30", "vi.check_s: evenly subsample non-provisional check window to at most this many keyframes (0 = no cap)");
     c->declare("vi.ba", "0", "IMU factors (velocity, shared-rate biases) in the local BA after vi.init (1 = on)");
     c->declare("vi.ba_max_dt", "1.0", "vi.ba: longest keyframe gap with an IMU factor (s)");
-    c->declare("vi.gap_propagate", "0", "vi.ba: keyframe after a gap > vi.ba_max_dt still keeps has_imu (no IMU factor across the gap); 0 = chain stops there, 1 = preintegrate across gap, 2 = re-init velocity from visual pose delta, 3 = invert exact velocity on next short KF interval");
+    c->declare("vi.gap_propagate", "0", "vi.ba: keyframe after a gap > vi.ba_max_dt still keeps has_imu (no IMU factor across the gap); 0 = chain stops there, 1 = preintegrate across gap, 2 = re-init velocity from visual pose delta, 3 = invert exact velocity on next short KF interval, 4 = require two normal intervals to agree before re-seeding velocity");
+    c->declare("vi.gap_restart", "0", "conservative gap recovery: keep the last valid ba/bg and seed velocity only when two short post-gap visual/IMU estimates agree");
+    c->declare("vi.gap_restart_v_tol", "0.25", "vi.gap_restart: maximum m/s difference between two velocity estimates");
     c->declare("track.vi_pred_stale", "0", "track.vi_pred: a VI keyframe without an IMU state stops the frame prediction until the next one (0 = keep integrating; M7 8.27: neutral)");
     c->declare("vi.imu_keep_s", "15", "IMU samples kept after the alignment (s)");
     c->declare("vi.realign", "0", "apply a stable, trusted vi.check_s alignment to the whole map (scale, gravity, velocities, biases; 1 = on)");
@@ -654,6 +656,8 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_ba = c.integer("vi.ba") != 0;
     p.vi_ba_max_dt = c.num("vi.ba_max_dt");
     p.vi_gap_propagate = c.integer("vi.gap_propagate");
+    p.vi_gap_restart = c.integer("vi.gap_restart") != 0;
+    p.vi_gap_restart_v_tol = c.num("vi.gap_restart_v_tol");
     p.track_vi_pred_stale = c.integer("track.vi_pred_stale") != 0;
     p.vi_imu_keep_s = c.num("vi.imu_keep_s");
     if (p.vi_ba && !p.vi_init) throw std::runtime_error("vi.ba needs vi.init");

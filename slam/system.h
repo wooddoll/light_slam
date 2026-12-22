@@ -150,7 +150,9 @@ struct SystemParams {
     // checks (|log ratio| > vi_gate_jump, check gravity < vi_gate_grav) or turns non-positive is reset
     bool vi_ba = false;           // IMU factors in the local BA after the alignment (M3 step 4)
     double vi_ba_max_dt = 1.0;    // longest keyframe gap with an IMU factor (s)
-    int vi_gap_propagate = 0;          // 0 = chain stops, 1 = preintegrate across gap, 2 = visual delta v, 3 = short-interval exact v init
+    int vi_gap_propagate = 0;          // 0 = chain stops, 1 = preintegrate across gap, 2 = visual delta v, 3 = short-interval exact v init, 4 = two-interval consensus v init
+    bool vi_gap_restart = false;       // conservative visual/IMU velocity consensus after reconnect
+    double vi_gap_restart_v_tol = 0.25; // m/s allowed difference between two normal interval estimates
     bool track_vi_pred_stale = false;  // no keyframe IMU state: stop the frame prediction
     double vi_imu_keep_s = 15;    // IMU kept after the alignment (local BA reach)
     // delayed refinement (M3 step 4b): a stable, trusted check (two consecutive scales within

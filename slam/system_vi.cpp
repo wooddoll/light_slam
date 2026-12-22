@@ -463,13 +463,14 @@ void System::vi_propagate(KeyFrame *prev, KeyFrame *kf)
     // and the VI BA stays off. vi.gap_propagate=1 keeps propagating (no IMU factor across the
     // gap) but hurt mono perturb (M7 8.27), so it is off by default
     const double dt = kf->t - prev->t;
+    const bool gap_restart = p_.vi_gap_restart || p_.vi_gap_propagate == 4;
     if (dt > p_.vi_ba_max_dt) {
-        if (p_.vi_gap_propagate <= 0) {
+        if (p_.vi_gap_propagate <= 0 && !p_.vi_gap_restart) {
             if (out_) out_->event("vi chain break at %.3f: dt %.2f s > vi.ba_max_dt %.2f s\n", kf->t, dt, p_.vi_ba_max_dt);
             return;
         }
         if (out_) out_->event("vi propagate gap at %.3f: %.2f s (mode %d)\n", kf->t, dt, p_.vi_gap_propagate);
-        if (p_.vi_gap_propagate == 2 || p_.vi_gap_propagate == 3) {
+        if (gap_restart || p_.vi_gap_propagate == 2 || p_.vi_gap_propagate == 3) {
             const SE3 T_prev = prev->T_cw.inv() * cam_.T_bc.inv();
             const SE3 T_cur = kf->T_cw.inv() * cam_.T_bc.inv();
             const Vec3 v = (T_cur.t - T_prev.t) / dt;
@@ -488,9 +489,49 @@ void System::vi_propagate(KeyFrame *prev, KeyFrame *kf)
         if (out_) out_->event("vi chain break at %.3f: preintegrate failed (dt %.2f s)\n", kf->t, dt);
         return;
     }
+    if (gap_restart && prev->imu_gap_v_valid && dt <= p_.vi_ba_max_dt && pre.dt > 1e-3) {
+        const SE3 T_prev = prev->T_cw.inv() * cam_.T_bc.inv();
+        const SE3 T_cur = kf->T_cw.inv() * cam_.T_bc.inv();
+        const Vec3 G(0, 0, -9.81);
+        const Vec3 v_i = (T_cur.t - T_prev.t - 0.5 * G * pre.dt * pre.dt - T_prev.R * pre.dp) / pre.dt;
+        const Vec3 v_j = v_i + G * pre.dt + T_prev.R * pre.dv;
+        prev->imu_gap_v_valid = false;
+        if (v_i.allFinite() && v_j.allFinite() && v_i.norm() < 20.0 && v_j.norm() < 20.0 &&
+            (v_i - prev->imu_gap_v).norm() <= p_.vi_gap_restart_v_tol) {
+            const Vec3 v_consensus = 0.5 * (v_i + prev->imu_gap_v);
+            prev->v = v_consensus;
+            kf->v = v_j;
+            kf->ba = prev->ba, kf->bg = prev->bg;
+            kf->has_imu = true;
+            kf->imu_gap_v_valid = false;
+            if (out_) out_->event("vi gap restart at %.3f: velocity %.3f %.3f %.3f m/s\n",
+                                  kf->t, v_consensus.x(), v_consensus.y(), v_consensus.z());
+            return;
+        }
+        // No consensus: keep the latest estimate as the next candidate instead of mixing stale velocity.
+        if (v_j.allFinite() && v_j.norm() < 20.0) {
+            kf->imu_gap_v_valid = true;
+            kf->imu_gap_v = v_j;
+        }
+    }
     if (prev->imu_gap && dt <= p_.vi_ba_max_dt) {
         prev->imu_gap = false;
         kf->imu_after_gap = true;
+        if (gap_restart && pre.dt > 1e-3) {
+            const SE3 T_prev = prev->T_cw.inv() * cam_.T_bc.inv();
+            const SE3 T_cur = kf->T_cw.inv() * cam_.T_bc.inv();
+            const Vec3 G(0, 0, -9.81);
+            const Vec3 v_i = (T_cur.t - T_prev.t - 0.5 * G * pre.dt * pre.dt - T_prev.R * pre.dp) / pre.dt;
+            const Vec3 v_j = v_i + G * pre.dt + T_prev.R * pre.dv;
+            if (v_i.allFinite() && v_j.allFinite() && v_i.norm() < 20.0 && v_j.norm() < 20.0) {
+                kf->imu_gap_v_valid = true;
+                kf->imu_gap_v = v_j;
+                kf->ba = prev->ba, kf->bg = prev->bg;
+                kf->has_imu = true;
+                kf->v = prev->v;  // do not replace the established state until consensus
+                return;
+            }
+        }
         if (p_.vi_gap_propagate == 3 && pre.dt > 1e-3) {
             const SE3 T_prev = prev->T_cw.inv() * cam_.T_bc.inv();
             const SE3 T_cur = kf->T_cw.inv() * cam_.T_bc.inv();
