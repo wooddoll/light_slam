@@ -61,6 +61,7 @@ def main():
     ap.add_argument("--zip", type=Path, required=True)
     ap.add_argument("--calib", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--mount", choices=("high", "low"), default="high", help="camera mount in calibration.yaml (T_CHtoW vs T_CLtoW)")
     ap.add_argument("-j", type=int, default=4)
     a = ap.parse_args()
     z = zipfile.ZipFile(a.zip)
@@ -114,10 +115,21 @@ def main():
     T = np.eye(4)
     T[:3, :] = np.array(nums(c, "T_ItoC", 12)).reshape(3, 4)
     Tic = np.linalg.inv(T)  # T_ItoC maps IMU points to the camera; T_imu_cam0 maps camera points to the IMU
-    mrows = ",\n".join("    [" + ", ".join(f"{x:.9f}" for x in r) + "]" for r in Tic)
+    Tcw = np.eye(4)
+    Tcw[:3, :] = np.array(nums(c, "T_CHtoW" if a.mount == "high" else "T_CLtoW", 12)).reshape(3, 4)
+    Tbi = Tcw @ T
+    u, _, vt = np.linalg.svd(Tbi[:3, :3])
+    Tbi[:3, :3] = u @ vt
+    if np.linalg.det(Tbi[:3, :3]) < 0:
+        u[:, -1] *= -1
+        Tbi[:3, :3] = u @ vt
+    Tbi[2, 3] += num(c, "wheel_r")  # shift z from wheel axis to floor plane
+    fmt_m = lambda M: ",\n".join("    [" + ", ".join(f"{x:.9f}" for x in r) + "]" for r in M)
+    mrows = fmt_m(Tic)
+    tbi_rows = fmt_m(Tbi)
     shift = num(c, "timeshift_CtoI")
     (a.out / "calib.yaml").write_text(
-        f"# CID-SIMS {a.zip.name}, RealSense color + IMU (tools/cidsims_to_asl.py). T_a_b maps b coordinates to a.\n"
+        f"# CID-SIMS {a.zip.name} ({a.mount} mount), RealSense color + IMU (tools/cidsims_to_asl.py). T_a_b maps b coordinates to a.\n"
         f"dataset: cidsims\n"
         f"imu_td: [{shift:.10f}]  # timeshift_CtoI: t_imu = t_cam + imu_td\n"
         f"cam0:\n"
@@ -127,7 +139,8 @@ def main():
         f"  distortion: [{', '.join(f'{x:.9g}' for x in D)}]\n"
         f"  T_imu_cam0: [\n{mrows}]\n"
         f"imu:\n"
-        f"  noise: [{num(c, 'gyroscope_noise_density'):g}, {num(c, 'gyroscope_random_walk'):g}, {num(c, 'accelerometer_noise_density'):g}, {num(c, 'accelerometer_random_walk'):g}]  # gyr_n gyr_w acc_n acc_w\n")
+        f"  noise: [{num(c, 'gyroscope_noise_density'):g}, {num(c, 'gyroscope_random_walk'):g}, {num(c, 'accelerometer_noise_density'):g}, {num(c, 'accelerometer_random_walk'):g}]  # gyr_n gyr_w acc_n acc_w\n"
+        f"  T_base_imu: [\n{tbi_rows}]\n")
     print(f"{a.out}: {len(jobs)} images converted, {len(imu)} imu samples")
 
 

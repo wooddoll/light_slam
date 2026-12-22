@@ -236,10 +236,11 @@ bool Sequence::open_single(const std::string &dir, const Perturb &pt, std::strin
         if (tbi.size() == 16) {
             for (int k = 0; k < 16; k++) T_base_imu_[k] = tbi[k];
         } else if (kind_ == "cidsims") {
-            // CID-SIMS high-camera T_CHtoW * T_ItoC (orthonormalized, verified against gt_imu.csv)
+            // CID-SIMS high-camera T_CHtoW * T_ItoC (orthonormalized, verified against gt_imu.csv);
+            // t.z includes wheel_r = 0.06 m (calibration.yaml) so T_base_imu.t.z is height above floor (0.265 m).
             static const double kCidTbi[16] = {0.012429177, 0.049496787, 0.998696943, 0.263491564,
                                                -0.998600555, 0.051960121, 0.009852763, 0.026669878,
-                                               -0.051404734, -0.997421783, 0.050073341, 0.204901557,
+                                               -0.051404734, -0.997421783, 0.050073341, 0.264901557,
                                                0.0, 0.0, 0.0, 1.0};
             for (int k = 0; k < 16; k++) T_base_imu_[k] = kCidTbi[k];
         }
