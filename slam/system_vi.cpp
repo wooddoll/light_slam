@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <map>
 #include <stdexcept>
 
@@ -432,18 +433,66 @@ void System::vi_frame_predict()
     pred_ok_ = true;
 }
 
+void System::log_vi_coast_frame(bool tracked, bool coast_rec, bool suspect)
+{
+    if (!out_ || !vi_done_fg()) return;
+    const char *path = lost_reloc_hit_ ? "reloc" : (coast_rec ? "projection_recover" : (tracked ? "tracked" : "lost"));
+    if (tracked) {
+        const SE3 T_wb = cur_.T_cw.inv() * cam_.T_bc.inv();
+        const Eigen::Quaterniond q(T_wb.R);
+        out_->event("vi_diag track t=%.9f path=%s suspect=%d inliers=%d p=%.9f,%.9f,%.9f q=%.9f,%.9f,%.9f,%.9f\n",
+                    cur_.t, path, int(suspect), n_inliers_, T_wb.t.x(), T_wb.t.y(), T_wb.t.z(), q.x(), q.y(), q.z(), q.w());
+    }
+    if (!pred_ok_) {
+        out_->event("vi_diag frame t=%.9f path=%s pred=0 fr_ok=%d anchor_t=%.9f inliers=%d\n",
+                    cur_.t, path, int(fr_ok_), fr_t_, n_inliers_);
+        return;
+    }
+    const double dt = cur_.t - fr_t_;
+    const Vec3 vdt = fr_v_ * dt;
+    const Vec3 gdt2(0, 0, -0.5 * 9.81 * dt * dt);
+    const Vec3 dp = fr_Rwb_ * pred_pre_.dp;
+    const Vec3 dv = Vec3(0, 0, -9.81 * pred_pre_.dt) + fr_Rwb_ * pred_pre_.dv;
+    const Vec3 p_pred = (pred_prior_.T_cw.inv() * cam_.T_bc.inv()).t;
+    out_->event("vi_diag frame t=%.9f path=%s pred=1 suspect=%d inliers=%d anchor_t=%.9f dt=%.6f imu_dt=%.6f n_imu=%d "
+                "anchor_p=%.6f,%.6f,%.6f anchor_v=%.6f,%.6f,%.6f ba=%.6f,%.6f,%.6f bg=%.6f,%.6f,%.6f "
+                "vdt=%.6f,%.6f,%.6f gdt2=%.6f,%.6f,%.6f imu_dp_w=%.6f,%.6f,%.6f dv_w=%.6f,%.6f,%.6f "
+                "pred_p=%.6f,%.6f,%.6f\n",
+                cur_.t, path, int(suspect), n_inliers_, fr_t_, dt, pred_pre_.dt, pred_pre_.num_samples,
+                fr_p_.x(), fr_p_.y(), fr_p_.z(), fr_v_.x(), fr_v_.y(), fr_v_.z(),
+                fr_ba_.x(), fr_ba_.y(), fr_ba_.z(), fr_bg_.x(), fr_bg_.y(), fr_bg_.z(),
+                vdt.x(), vdt.y(), vdt.z(), gdt2.x(), gdt2.y(), gdt2.z(), dp.x(), dp.y(), dp.z(),
+                dv.x(), dv.y(), dv.z(), p_pred.x(), p_pred.y(), p_pred.z());
+    if (tracked) {
+        const Vec3 p_vis = (cur_.T_cw.inv() * cam_.T_bc.inv()).t;
+        const Vec3 residual = p_vis - p_pred;
+        const Vec3 v_vis = (p_vis - fr_p_) / dt;
+        out_->event("vi_diag visual t=%.9f path=%s p=%.6f,%.6f,%.6f residual=%.6f,%.6f,%.6f v_secant=%.6f,%.6f,%.6f\n",
+                    cur_.t, path, p_vis.x(), p_vis.y(), p_vis.z(), residual.x(), residual.y(), residual.z(),
+                    v_vis.x(), v_vis.y(), v_vis.z());
+    }
+}
+
 // the frame state follows the tracked pose; the velocity is carried by the IMU from the last
 // keyframe state (a new VI keyframe resets it to its BA / propagated estimate)
-void System::vi_frame_update(bool from_kf, const KeyFrame *kf)
+void System::vi_frame_update(bool from_kf, const KeyFrame *kf, const Vec3 *v, const Vec3 *ba, const Vec3 *bg)
 {
     if (!p_.track_vi_pred && p_.track_vi_coast_s <= 0 && !p_.track_vi_motion_map) return;
     if (from_kf) {
+        if (p_.diag_vi_coast && out_ && vi_done_ && kf && !kf->bad) {
+            out_->event("vi_diag kf t=%.9f id=%ld has_imu=%d old_anchor_t=%.9f old_v=%.6f,%.6f,%.6f kf_v=%.6f,%.6f,%.6f\n",
+                        kf->t, kf->id, int(kf->has_imu), fr_t_, fr_v_.x(), fr_v_.y(), fr_v_.z(),
+                        kf->v.x(), kf->v.y(), kf->v.z());
+        }
         if (!vi_done_ || !kf || kf->bad || !kf->has_imu) {
             if (vi_done_ && p_.track_vi_pred_stale) fr_ok_ = false;  // no keyframe state: the frame state would run open loop
             return;
         }
         const SE3 T_wb = kf->T_cw.inv() * cam_.T_bc.inv();
         fr_Rwb_ = T_wb.R, fr_p_ = T_wb.t, fr_v_ = kf->v, fr_ba_ = kf->ba, fr_bg_ = kf->bg, fr_t_ = kf->t;
+        if (v) fr_v_ = *v;
+        if (ba) fr_ba_ = *ba;
+        if (bg) fr_bg_ = *bg;
         fr_ok_ = fr_v_.allFinite();
         return;
     }
@@ -456,8 +505,97 @@ void System::vi_frame_update(bool from_kf, const KeyFrame *kf)
     fr_Rwb_ = T_wb.R, fr_p_ = T_wb.t, fr_t_ = cur_.t;
 }
 
+bool System::vi_gap_velocity_step(const KeyFrame *prev, KeyFrame *kf)
+{
+    auto &d = diag_gap_velocity_;
+    if (!prev || prev->bad || kf->imu_break) {
+        d.intervals = 0;
+        return false;
+    }
+    const double dt = kf->t - prev->t;
+    if (d.intervals && (prev->t != d.last_t || d.loop_count != n_loop_accepted_ || d.gba_count != n_gba_committed_)) {
+        if (out_) out_->event("vi_diag gap_velocity_invalid gap_t=%.9f t=%.9f reason=chain_or_map_change\n", d.gap_t, kf->t);
+        d.intervals = 0;
+    }
+    if (dt > p_.vi_ba_max_dt) {
+        if (d.intervals) {
+            d.gap_t = d.last_t = kf->t;
+            d.intervals = 2;
+            if (out_) out_->event("vi_diag gap_velocity_deferred gap_t=%.9f anchor_t=%.9f gap_dt=%.9f mode=%d\n",
+                        d.gap_t, d.anchor_t, dt, p_.vi_gap_propagate);
+            return false;
+        }
+        if (!prev->has_imu || !prev->v.allFinite() || !prev->ba.allFinite() || !prev->bg.allFinite()) return false;
+        d.anchor_t = prev->t;
+        d.gap_t = d.last_t = kf->t;
+        d.anchor_R = (prev->T_cw.inv() * cam_.T_bc.inv()).R;
+        d.anchor_v = prev->v;
+        d.ba = prev->ba;
+        d.bg = prev->bg;
+        d.loop_count = n_loop_accepted_;
+        d.gba_count = n_gba_committed_;
+        d.intervals = 2;
+        if (out_) out_->event("vi_diag gap_velocity_anchor gap_t=%.9f anchor_t=%.9f gap_dt=%.9f mode=%d\n",
+                    d.gap_t, d.anchor_t, dt, p_.vi_gap_propagate);
+        return false;
+    }
+    if (!d.intervals) return false;
+    const auto unavailable = [&](const char *why) {
+        if (out_) out_->event("vi_diag gap_velocity_invalid gap_t=%.9f t=%.9f reason=%s\n", d.gap_t, kf->t, why);
+        d.intervals = p_.vi_gap_restart ? 2 : 0;
+        d.last_t = kf->t;
+        return false;
+    };
+    if (dt <= 1e-3) {
+        return unavailable("short_dt");
+    }
+    const auto imu = vi_imu_to(kf->t);
+    ImuPreint short_pre, anchor_pre;
+    const auto noise = imu_noise_default();
+    if (!preintegrate(imu, prev->t, kf->t, d.ba, d.bg, noise, &short_pre)) {
+        return unavailable("short_preintegrate");
+    }
+    const SE3 Ti = prev->T_cw.inv() * cam_.T_bc.inv(), Tj = kf->T_cw.inv() * cam_.T_bc.inv();
+    const Vec3 G(0, 0, 9.81);
+    const Vec3 vi = (Tj.t - Ti.t + 0.5 * G * dt * dt - Ti.R * short_pre.dp) / dt;
+    const Vec3 vj = vi - G * dt + Ti.R * short_pre.dv;
+    if (!vi.allFinite() || !vj.allFinite()) {
+        return unavailable("nonfinite_velocity");
+    }
+    const double adjacent = d.intervals == 1 ? (vi - d.last_v).norm() : std::numeric_limits<double>::quiet_NaN();
+    if (p_.diag_vi_gap_velocity && out_) {
+        const bool covered = preintegrate(imu, d.anchor_t, kf->t, d.ba, d.bg, noise, &anchor_pre);
+        Vec3 predicted = Vec3::Constant(std::numeric_limits<double>::quiet_NaN());
+        if (covered) predicted = d.anchor_v - G * anchor_pre.dt + d.anchor_R * anchor_pre.dv;
+        out_->event("vi_diag gap_velocity gap_t=%.9f t=%.9f anchor_t=%.9f step=%d short_dt=%.9f anchor_age=%.9f covered=%d "
+                "new_vx=%.9f new_vy=%.9f new_vz=%.9f pred_vx=%.9f pred_vy=%.9f pred_vz=%.9f "
+                "delta=%.9f adjacent_delta=%.9f\n", d.gap_t, kf->t, d.anchor_t, 3 - d.intervals, dt, kf->t - d.anchor_t,
+                int(covered), vj.x(), vj.y(), vj.z(), predicted.x(), predicted.y(), predicted.z(),
+                (vj - predicted).norm(), adjacent);
+    }
+    if (p_.vi_gap_restart && (vi.norm() >= 20.0 || vj.norm() >= 20.0)) return unavailable("speed_limit");
+    if (p_.vi_gap_restart && d.intervals == 1 && adjacent <= 0.25 && !prev->has_imu) {
+        // Do not seed earlier KFs, and never build an incoming IMU factor to this seed.
+        kf->v = vj;
+        kf->ba = d.ba;
+        kf->bg = d.bg;
+        kf->imu_break = true;
+        kf->has_imu = true;
+        d.intervals = 0;
+        if (out_) out_->event("vi gap restart t=%.9f id=%ld gap_t=%.9f anchor_t=%.9f adjacent=%.9f speed=%.9f\n",
+                              kf->t, kf->id, d.gap_t, d.anchor_t, adjacent, vj.norm());
+        return true;
+    }
+    d.last_v = vj;
+    d.last_t = kf->t;
+    // On disagreement retry with the most recent short estimate as the left interval.
+    if (!p_.vi_gap_restart || d.intervals == 2 || prev->has_imu) --d.intervals;
+    return false;
+}
+
 void System::vi_propagate(KeyFrame *prev, KeyFrame *kf)
 {
+    if ((p_.vi_gap_restart || (p_.diag_vi_gap_velocity && out_)) && vi_gap_velocity_step(prev, kf)) return;
     if (!prev || prev->bad || !prev->has_imu) return;
     // a keyframe gap beyond vi.ba_max_dt stops the IMU chain: every later keyframe lacks has_imu
     // and the VI BA stays off. vi.gap_propagate=1 keeps propagating (no IMU factor across the
@@ -478,6 +616,21 @@ void System::vi_propagate(KeyFrame *prev, KeyFrame *kf)
             kf->ba = prev->ba, kf->bg = prev->bg;
             kf->has_imu = true;
             kf->imu_gap = true;
+            kf->imu_recovery_age = 0;
+            kf->imu_recovery_ba = prev->ba;
+            if (p_.vi_gap_propagate == 3 && !diag_vi_sweep_active_ &&
+                (p_.diag_vi_pre_lba_handoff || p_.diag_vi_postgap_acc_mult != 1)) {
+                diag_vi_sweep_active_ = true;
+                diag_vi_sweep_gap_t_ = kf->t;
+                if (out_) out_->event("vi_diag sweep_started t=%.9f handoff=%d acc_mult=%.6f\n",
+                                      kf->t, p_.diag_vi_pre_lba_handoff, p_.diag_vi_postgap_acc_mult);
+            }
+            if (p_.vi_gap_propagate == 3 && p_.diag_vi_no_lba_imu_after_gp3 && !diag_vi_lba_imu_suppressed_) {
+                diag_vi_lba_imu_suppressed_ = true;
+                if (out_) out_->event("vi_diag lba_imu_disabled t=%.9f id=%ld\n", kf->t, kf->id);
+                if (out_ && p_.diag_vi_no_track_pred_after_gp3)
+                    out_->event("vi_diag track_pred_disabled t=%.9f id=%ld\n", kf->t, kf->id);
+            }
             return;
         }
         kf->imu_gap = true;
@@ -487,6 +640,13 @@ void System::vi_propagate(KeyFrame *prev, KeyFrame *kf)
     if (!preintegrate(imu, prev->t, kf->t, prev->ba, prev->bg, imu_noise_default(), &pre)) {
         if (out_) out_->event("vi chain break at %.3f: preintegrate failed (dt %.2f s)\n", kf->t, dt);
         return;
+    }
+    if (dt > p_.vi_ba_max_dt) {
+        kf->imu_recovery_age = 0;
+        kf->imu_recovery_ba = prev->ba;
+    } else if (prev->imu_recovery_age >= 0 && prev->imu_recovery_age < std::max(p_.vi_ba_gap_skip, 3) - 1) {
+        kf->imu_recovery_age = prev->imu_recovery_age + 1;
+        kf->imu_recovery_ba = prev->imu_recovery_ba;
     }
     if (prev->imu_gap && dt <= p_.vi_ba_max_dt) {
         prev->imu_gap = false;
@@ -517,6 +677,7 @@ void System::vi_propagate(KeyFrame *prev, KeyFrame *kf)
 // so the event cuts the trajectory for evaluation like a reset ("frame change at").
 void System::vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs, const char *what)
 {
+    if (p_.diag_vi_gap_velocity || p_.vi_gap_restart) diag_gap_velocity_.intervals = 0;
     if (!bg_ctx_) fr_ok_ = false;  // track.vi_pred: the frame state is set again from the next VI keyframe
     vi_scale_ok_ = false;
     const double s = r.scale;

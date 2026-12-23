@@ -210,11 +210,13 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
             return d;
         };
         for (KeyFrame *kj : free_kfs) {
+            if (imu->suppress_imu_factors) break;
             auto pi = pred.find(kj);
-            if (!kj->has_imu || kj->imu_break || pi == pred.end()) continue;
+            if (!kj->has_imu || kj->imu_break || kj->imu_gap || pi == pred.end()) continue;
             KeyFrame *ki = pi->second;
             const double idt = kj->t - ki->t;
             if (!ki->has_imu) continue;
+            if (kj->imu_recovery_age >= 0 && kj->imu_recovery_age < imu->gap_skip) continue;
             if (idt > imu->max_dt) {
                 st.n_imu_gap++;
                 continue;
@@ -222,8 +224,11 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
             ImuNoise n_eff = imu->noise;
             if (imu->acc_dt_k > 0.0 && idt > 0.0) n_eff.acc_n *= (1.0 + imu->acc_dt_k * idt);
             if (imu->acc_gap_k > 0.0 && kj->imu_after_gap) n_eff.acc_n *= (1.0 + imu->acc_gap_k);
+            const bool soft = imu->postgap_acc_mult != 1.0 && kj->t >= imu->postgap_t;
+            if (soft) n_eff.acc_n *= imu->postgap_acc_mult;
             ImuPreint pre;
             if (!preintegrate(*imu->imu, ki->t, kj->t, ki->ba, ki->bg, n_eff, &pre)) continue;
+            if (soft) st.n_imu_soft++;
             if (!poses.count(ki)) {  // predecessor outside the window: fixed
                 poses[ki].reset(new PoseBlock), poses[ki]->set(ki->T_cw), is_free[ki] = false;
                 prob.AddParameterBlock(poses[ki]->x, 7, &pman);
@@ -234,11 +239,16 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
             prob.AddResidualBlock(new ImuCost(pre, imu->T_bc, imu->G), iloss, poses[ki]->x, vi, poses[kj]->x, vj);
             st.n_imu++;
         }
+        if (imu->gap_bias_sigma > 0)
+            for (KeyFrame *k : free_kfs)
+                if (k->imu_recovery_age >= 0 && k->imu_recovery_age < 3 && vbs.count(k))
+                    prob.AddResidualBlock(new VbPriorCost(imu->gap_bias_sigma, 3, k->imu_recovery_ba),
+                                          nullptr, vbs[k].data());
         if (imu->zupt_sigma > 0)
             for (KeyFrame *k : free_kfs)
                 if (k->still && vbs.count(k)) {
                     ceres::LossFunction *zloss = imu->zupt_huber > 0 ? new ceres::HuberLoss(imu->zupt_huber) : nullptr;
-                    prob.AddResidualBlock(new ZeroVelCost(imu->zupt_sigma), zloss, vbs[k].data());
+                    prob.AddResidualBlock(new VbPriorCost(imu->zupt_sigma), zloss, vbs[k].data());
                 }
         if (imu->use_wheel)
             for (KeyFrame *k : free_kfs)
@@ -540,11 +550,13 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             return true;
         };
         for (KeyFrame *kj : free_kfs) {
+            if (imu->suppress_imu_factors) break;
             auto pi = pred.find(kj);
-            if (!kj->has_imu || kj->imu_break || pi == pred.end()) continue;
+            if (!kj->has_imu || kj->imu_break || kj->imu_gap || pi == pred.end()) continue;
             KeyFrame *ki = pi->second;
             const double idt = kj->t - ki->t;
             if (!ki->has_imu) continue;
+            if (kj->imu_recovery_age >= 0 && kj->imu_recovery_age < imu->gap_skip) continue;
             if (idt > imu->max_dt) {
                 st.n_imu_gap++;
                 continue;
@@ -552,8 +564,11 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             ImuNoise n_eff = imu->noise;
             if (imu->acc_dt_k > 0.0 && idt > 0.0) n_eff.acc_n *= (1.0 + imu->acc_dt_k * idt);
             if (imu->acc_gap_k > 0.0 && kj->imu_after_gap) n_eff.acc_n *= (1.0 + imu->acc_gap_k);
+            const bool soft = imu->postgap_acc_mult != 1.0 && kj->t >= imu->postgap_t;
+            if (soft) n_eff.acc_n *= imu->postgap_acc_mult;
             ImuPreint pre;
             if (!preintegrate(*imu->imu, ki->t, kj->t, ki->ba, ki->bg, n_eff, &pre)) continue;
+            if (soft) st.n_imu_soft++;
             if (!ci.count(ki)) add_cam(ki, false);  // predecessor outside the window: fixed
             const bool fi = !is_free[ki];
             kern::KImu f;
@@ -627,6 +642,11 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
                 P.wrels.push_back(lr);
             }
         }
+        if (imu->gap_bias_sigma > 0)
+            for (KeyFrame *k : free_kfs)
+                if (k->imu_recovery_age >= 0 && k->imu_recovery_age < 3 && vbi.count(k))
+                    P.zupts.push_back({vbi[k], 1.0 / imu->gap_bias_sigma, 0.0, 3,
+                                       {k->imu_recovery_ba.x(), k->imu_recovery_ba.y(), k->imu_recovery_ba.z()}});
         if (imu->zupt_sigma > 0)
             for (KeyFrame *k : free_kfs)
                 if (k->still && vbi.count(k)) P.zupts.push_back({vbi[k], 1.0 / imu->zupt_sigma, imu->zupt_huber});

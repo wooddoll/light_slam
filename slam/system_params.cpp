@@ -132,7 +132,9 @@ void SystemParams::declare(Config *c)
     c->declare("vi.check_max_kfs", "30", "vi.check_s: evenly subsample non-provisional check window to at most this many keyframes (0 = no cap)");
     c->declare("vi.ba", "0", "IMU factors (velocity, shared-rate biases) in the local BA after vi.init (1 = on)");
     c->declare("vi.ba_max_dt", "1.0", "vi.ba: longest keyframe gap with an IMU factor (s)");
+    c->declare("vi.ba_factor_max_dt", "0", "vi.ba: local BA-only IMU factor max_dt (s; 0 = use vi.ba_max_dt, < 0 = unlimited / IMU buffer-limited, keeping vi_propagate at vi.ba_max_dt)");
     c->declare("vi.gap_propagate", "0", "vi.ba: keyframe after a gap > vi.ba_max_dt still keeps has_imu (no IMU factor across the gap); 0 = chain stops there, 1 = preintegrate across gap, 2 = re-init velocity from visual pose delta, 3 = invert exact velocity on next short KF interval");
+    c->declare("vi.gap_restart", "0", "experimental synchronous GP0: seed a new IMU chain after two short estimates agree within 0.25 m/s at their shared KF");
     c->declare("track.vi_pred_stale", "0", "track.vi_pred: a VI keyframe without an IMU state stops the frame prediction until the next one (0 = keep integrating; M7 8.27: neutral)");
     c->declare("vi.imu_keep_s", "15", "IMU samples kept after the alignment (s)");
     c->declare("vi.realign", "0", "apply a stable, trusted vi.check_s alignment to the whole map (scale, gravity, velocities, biases; 1 = on)");
@@ -147,6 +149,8 @@ void SystemParams::declare(Config *c)
     c->declare("vi.ba_acc_k", "15", "vi.ba: accelerometer white noise inflation over the EuRoC datasheet 2.0e-3 (imu_noise_default: 15)");
     c->declare("vi.ba_acc_dt_k", "0", "vi.ba: scale acc_n by (1 + k * dt) per IMU factor (0 = off)");
     c->declare("vi.ba_acc_gap_k", "0", "vi.ba: scale acc_n by (1 + k) only on first IMU factor after a gap > vi.ba_max_dt (0 = off)");
+    c->declare("vi.ba_gap_skip", "0", "vi.ba: omit local IMU factors ending at the first N KFs from a recovery gap endpoint (0 = off)");
+    c->declare("vi.ba_gap_bias_sigma", "0", "vi.ba: accel bias prior sigma (m/s^2) at the recovery endpoint and next two KFs (0 = off)");
     c->declare("vi.ba_imu_huber", "0", "vi.ba: Huber loss delta on 15-DoF IMU factors (0 = L2; chi2_15 95% = 5.0)");
     c->declare("vi.ba_gyr_k", "7", "vi.ba: gyro white noise inflation over the EuRoC datasheet 1.6968e-4 (imu_noise_default: 7)");
     c->declare("vi.ba_fixed_max", "-1", "M5: cap fixed_kfs in local_ba when vi.ba is active (-1 = default ba.fixed, 1 = gauge anchor only)");
@@ -242,6 +246,12 @@ void SystemParams::declare(Config *c)
     c->declare("kfcull.cell_keep_dt", "0", "after VI init, skip redundancy and area KF culls that would leave the previous/next live KFs more than this apart in time (s; 0 = off)");
     c->declare("diag.map_dump", "0", "write map_dump.csv at every reset and at the end: keyframe poses, keypoints with descriptors and point ids, points with all descriptors (M4 revisit recall gate, tools/revisit_recall.py)");
     c->declare("diag.points", "0", "write points.csv (new points, final observations) for GT depth checks");
+    c->declare("diag.vi_coast", "0", "log VI prediction terms, tracking/relocation residuals and KF velocity updates (1 = on)");
+    c->declare("diag.vi_gap_velocity", "0", "compare pre-gap IMU-only velocity with two post-gap short-interval estimates; log only (synchronous VI BA)");
+    c->declare("diag.vi_no_lba_imu_after_gp3", "0", "diagnostic: omit local BA IMU factors from the first GP3 gap recovery onward; leave IMU state propagation enabled");
+    c->declare("diag.vi_no_track_pred_after_gp3", "0", "diagnostic: also omit VI tracking pose seeds and priors after the GP3 local BA IMU cutoff; keep state and coast output");
+    c->declare("diag.vi_pre_lba_handoff", "0", "GP3 diagnostic: use pre-local-BA values at the tracking handoff after gap (bit 1: velocity, bit 2: biases; synchronous only)");
+    c->declare("diag.vi_postgap_acc_mult", "1", "GP3 diagnostic: multiply accel measurement noise of local BA IMU factors ending at or after the first recovered gap");
     c->declare("map.save", "", "M5: save lightweight map binary on finish (empty = off)");
     c->declare("map.load", "", "M5: load lightweight map binary at start for re-session relocalization (empty = off)");
     c->declare("wheel.enable", "0", "M5: ground-robot wheel odometry weak coupling (1 = on)");
@@ -492,6 +502,9 @@ SystemParams SystemParams::from(const Config &c)
     p.kf_cell_protect = c.integer("kfcull.cell_protect") != 0;
     p.kf_cell_keep_dt = c.num("kfcull.cell_keep_dt");
     p.diag_points = c.integer("diag.points") != 0;
+    p.diag_vi_coast = c.integer("diag.vi_coast") != 0;
+    p.diag_vi_no_lba_imu_after_gp3 = c.integer("diag.vi_no_lba_imu_after_gp3") != 0;
+    p.diag_vi_no_track_pred_after_gp3 = c.integer("diag.vi_no_track_pred_after_gp3") != 0;
     p.diag_map_dump = c.integer("diag.map_dump") != 0;
     p.reloc_prev = c.integer("reloc.prev");
     p.reloc_lost = c.integer("reloc.lost");
@@ -663,7 +676,26 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_check_ba = c.integer("vi.check_ba") != 0;
     p.vi_ba = c.integer("vi.ba") != 0;
     p.vi_ba_max_dt = c.num("vi.ba_max_dt");
+    p.vi_ba_factor_max_dt = c.num("vi.ba_factor_max_dt");
     p.vi_gap_propagate = c.integer("vi.gap_propagate");
+    p.diag_vi_gap_velocity = c.integer("diag.vi_gap_velocity") != 0;
+    p.vi_gap_restart = c.integer("vi.gap_restart") != 0;
+    if (p.vi_gap_restart && (p.sys_async || !p.vi_init || !p.vi_ba || p.vi_gap_propagate != 0 ||
+                             !std::isfinite(p.vi_ba_max_dt) || p.vi_ba_max_dt <= 1e-3 ||
+                             !std::isfinite(p.vi_ba_factor_max_dt) || p.vi_ba_factor_max_dt < 0 ||
+                             p.vi_ba_factor_max_dt > p.vi_ba_max_dt))
+        throw std::runtime_error("vi.gap_restart needs synchronous GP0 with VI BA and 0 <= factor cap <= propagation cap");
+    if (p.diag_vi_gap_velocity && (p.sys_async || !p.vi_init || !p.vi_ba))
+        throw std::runtime_error("diag.vi_gap_velocity needs synchronous VI with local BA enabled");
+    p.diag_vi_pre_lba_handoff = c.integer("diag.vi_pre_lba_handoff");
+    p.diag_vi_postgap_acc_mult = c.num("diag.vi_postgap_acc_mult");
+    if (p.diag_vi_pre_lba_handoff < 0 || p.diag_vi_pre_lba_handoff > 3 ||
+        !std::isfinite(p.diag_vi_postgap_acc_mult) || p.diag_vi_postgap_acc_mult < 1 ||
+        ((p.diag_vi_pre_lba_handoff || p.diag_vi_postgap_acc_mult != 1) &&
+         (p.sys_async || p.vi_gap_propagate != 3 || p.diag_vi_no_lba_imu_after_gp3)))
+        throw std::runtime_error("VI handoff/accel sweep needs synchronous GP3 with local BA factors enabled and valid controls");
+    if (p.diag_vi_no_track_pred_after_gp3 && (!p.diag_vi_no_lba_imu_after_gp3 || p.vi_gap_propagate != 3))
+        throw std::runtime_error("diag.vi_no_track_pred_after_gp3 needs GP3 and diag.vi_no_lba_imu_after_gp3");
     p.track_vi_pred_stale = c.integer("track.vi_pred_stale") != 0;
     p.vi_imu_keep_s = c.num("vi.imu_keep_s");
     if (p.vi_ba && !p.vi_init) throw std::runtime_error("vi.ba needs vi.init");
@@ -671,6 +703,8 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_ba_acc_k = c.num("vi.ba_acc_k");
     p.vi_ba_acc_dt_k = c.num("vi.ba_acc_dt_k");
     p.vi_ba_acc_gap_k = c.num("vi.ba_acc_gap_k");
+    p.vi_ba_gap_skip = c.integer("vi.ba_gap_skip");
+    p.vi_ba_gap_bias_sigma = c.num("vi.ba_gap_bias_sigma");
     p.vi_ba_imu_huber = c.num("vi.ba_imu_huber");
     p.vi_ba_gyr_k = c.num("vi.ba_gyr_k");
     p.vi_ba_fixed_max = c.integer("vi.ba_fixed_max");

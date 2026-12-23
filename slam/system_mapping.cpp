@@ -91,8 +91,16 @@ void System::local_mapping(KeyFrame *kf)
             ib.noise.acc_n = 2.0e-3 * p_.vi_ba_acc_k, ib.noise.gyr_n = 1.6968e-4 * p_.vi_ba_gyr_k;
             ib.acc_dt_k = p_.vi_ba_acc_dt_k;
             ib.acc_gap_k = p_.vi_ba_acc_gap_k;
+            ib.gap_skip = p_.vi_ba_gap_skip;
+            ib.gap_bias_sigma = p_.vi_ba_gap_bias_sigma;
+            ib.suppress_imu_factors = diag_vi_lba_imu_suppressed_;
+            if (diag_vi_sweep_active_) {
+                ib.postgap_acc_mult = p_.diag_vi_postgap_acc_mult;
+                ib.postgap_t = diag_vi_sweep_gap_t_;
+            }
             ib.imu_huber = p_.vi_ba_imu_huber;
-            ib.max_dt = p_.vi_ba_max_dt;
+            ib.max_dt = p_.vi_ba_factor_max_dt < 0.0 ? 1e9
+                      : (p_.vi_ba_factor_max_dt > 0.0 ? p_.vi_ba_factor_max_dt : p_.vi_ba_max_dt);
             ib.max_fixed = p_.vi_ba_fixed_max;
             if (p_.vi_zupt) {
                 ib.zupt_sigma = p_.vi_zupt_sigma;
@@ -126,7 +134,32 @@ void System::local_mapping(KeyFrame *kf)
                 ib.lidar2d_ba_huber = p_.lidar2d_ba_huber;
             }
         }
+        const bool diag_ba = p_.diag_vi_coast && out_ && vi_done_;
+        SE3 pre_ba;
+        Vec3 pre_v = Vec3::Zero(), pre_ba_bias = Vec3::Zero();
+        if (diag_ba) {
+            pre_ba = kf->T_cw.inv() * cam_.T_bc.inv();
+            pre_v = kf->v;
+            pre_ba_bias = kf->ba;
+        }
+        auto &handoff = diag_lba_handoff_;
+        handoff.valid = use_imu && kf->has_imu && diag_vi_sweep_active_ && p_.diag_vi_pre_lba_handoff;
+        if (handoff.valid) handoff.v0 = kf->v, handoff.ba0 = kf->ba, handoff.bg0 = kf->bg;
         const BaStats st = local_ba(map_, kf, cam_, pyr_, p_.ba, use_imu ? &ib : nullptr);
+        if (handoff.valid) handoff.v1 = kf->v, handoff.ba1 = kf->ba, handoff.bg1 = kf->bg;
+        if (diag_ba) {
+            const SE3 post_ba = kf->T_cw.inv() * cam_.T_bc.inv();
+            const Vec3 dp = post_ba.t - pre_ba.t;
+            const double dr = Eigen::AngleAxisd(pre_ba.R.transpose() * post_ba.R).angle() * 180.0 / M_PI;
+            out_->event("vi_diag lba t=%.9f id=%ld has_imu=%d n_imu=%d n_imu_gap=%d n_obs=%d rejected=%d scale=%.9f "
+                        "dp=%.9f,%.9f,%.9f dr_deg=%.9f v0=%.6f,%.6f,%.6f v1=%.6f,%.6f,%.6f "
+                        "ba0=%.6f,%.6f,%.6f ba1=%.6f,%.6f,%.6f\n",
+                        kf->t, kf->id, int(kf->has_imu), st.n_imu, st.n_imu_gap, st.n_obs, int(st.rejected), st.scale_ratio,
+                        dp.x(), dp.y(), dp.z(), dr, pre_v.x(), pre_v.y(), pre_v.z(), kf->v.x(), kf->v.y(), kf->v.z(),
+                        pre_ba_bias.x(), pre_ba_bias.y(), pre_ba_bias.z(), kf->ba.x(), kf->ba.y(), kf->ba.z());
+        }
+        if (st.n_imu_soft && out_)
+            out_->event("vi_diag lba_soft t=%.9f n_soft=%d n_imu=%d\n", kf->t, st.n_imu_soft, st.n_imu);
         static const bool wheel_dbg = std::getenv("LS_WHEEL_DEBUG") != nullptr;
         if (wheel_dbg && use_imu && has_wheel_) {
             // wheel-gyro vs BA displacement from the time predecessor (stderr; offline GT comparison)

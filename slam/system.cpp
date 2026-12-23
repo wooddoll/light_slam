@@ -539,7 +539,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     } else if (state_ == State::Ok) {
         // the projection search needs ORB keypoints in the last frame (a KLT frame has none)
         tracked = have_vel_ && !last_.f->desc.empty() ? track_motion() : false;
-        if (!tracked && (have_vel_ || (p_.track_vi_motion_map && pred_ok_)) && last_.f->desc.empty() && p_.klt_motion_map)
+        if (!tracked && (have_vel_ || (p_.track_vi_motion_map && vi_track_pred_ok())) && last_.f->desc.empty() && p_.klt_motion_map)
             tracked = track_motion_map();
         out_->value("track_path", tracked ? 1 : 2);
         if (!tracked) tracked = track_reference();
@@ -547,7 +547,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     } else {
         // with relocalization on, re-acquiring after a loss needs the stricter inlier count too
         const int need = p_.reloc_kfs > 0 ? p_.reloc_min_inliers : p_.min_inliers;
-        if (p_.track_vi_coast_s > 0 && pred_ok_ && cur_.t - fr_t_ <= p_.track_vi_coast_s && last_kf_ && !last_kf_->bad) {
+        if (p_.track_vi_coast_s > 0 && vi_track_pred_ok() && cur_.t - fr_t_ <= p_.track_vi_coast_s && last_kf_ && !last_kf_->bad) {
             std::vector<MapPoint *> pts;
             std::vector<KeyFrame *> kfs = last_kf_->best_covis(15);
             kfs.push_back(last_kf_);
@@ -621,6 +621,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     if (tracked && state_ == State::Ok && pred_ok_) out_->value("vi_pred_dp", (cur_.T_cw.center() - pred_prior_.T_cw.center()).norm());
     n_suspect_ = suspect ? n_suspect_ + 1 : 0;
     out_->value("suspect", suspect ? 1 : 0);
+    if (p_.diag_vi_coast) log_vi_coast_frame(tracked, coast_rec, suspect);
     if (tracked && !svo_bridged) vi_frame_update(false, nullptr);
     if (tracked && suspect) {
         lost_count_ = 0;
@@ -677,6 +678,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                 if (p_.lidar2d_loop) kf->lidar_pts = last_lidar_pts_kf_;
             }
             if (lost_reloc_hit_) {
+                diag_gap_velocity_.intervals = 0;
                 kf->imu_break = true;
                 if (vi_done_ && p_.vi_ba) {
                     const std::vector<KeyFrame *> all_kfs = map_.keyframes();
@@ -789,6 +791,11 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         const bool coast_vel_ok = !(p_.health_max_vel > 0.0 && fr_v_.norm() > p_.health_max_vel) &&
                                   !(p_.health_max_dp > 0.0 && coast_dt > 0.0 && (T_wb_c_check.t - fr_p_).norm() > p_.health_max_dp);
         const bool coasting = p_.track_vi_coast_s > 0 && coast_dt > 0.0 && coast_dt <= p_.track_vi_coast_s && coast_vel_ok;
+        if (p_.diag_vi_coast && out_ && coast_dt > 0.0) {
+            out_->event("vi_diag coast t=%.9f dt=%.6f lost_frames=%d gate_ok=%d output=%d speed=%.6f displacement=%.6f\n",
+                        cur_.t, coast_dt, lost_count_, int(coast_vel_ok), int(coasting && p_.track_coast_output),
+                        fr_v_.norm(), (T_wb_c_check.t - fr_p_).norm());
+        }
         if (coasting && (p_.track_coast_output || p_.out_state)) {
             const SE3 T_wb_c = pred_prior_.T_cw.inv() * cam_.T_bc.inv();
             const Mat3 cov_p = (have_cov_ ? Mat3(last_cov_wb_.topLeftCorner<3, 3>()) : Mat3(Mat3::Identity() * 1e-4)) +
@@ -1202,6 +1209,7 @@ void System::reset(const std::string &reason)
     lost_count_ = 0;
     n_suspect_ = 0;
     vi_done_ = false;
+    diag_gap_velocity_.intervals = 0;
     vi_prov_ = false;
     vi_scale_ok_ = false;
     vi_check_after_t_ = 0;

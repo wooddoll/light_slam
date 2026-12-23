@@ -61,6 +61,8 @@ struct KImu {
 struct KZupt {
     int vb;
     double w, huber;  // huber <= 0: plain least squares
+    int offset = 0;   // 0: velocity, 3: accel bias
+    double target[3] = {};
 };
 struct KWheel {
     int cam, vb;

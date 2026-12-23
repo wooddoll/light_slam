@@ -286,22 +286,25 @@ private:
 };
 
 // zero-velocity prior on a [v, b_a, b_g] block (ZUPT, M3 step 4c): r = v / sigma
-class ZeroVelCost : public ceres::SizedCostFunction<3, 9> {
+class VbPriorCost : public ceres::SizedCostFunction<3, 9> {
 public:
-    explicit ZeroVelCost(double sigma) : w_(1.0 / sigma) {}
+    explicit VbPriorCost(double sigma, int offset = 0, const Vec3 &target = Vec3::Zero())
+        : w_(1.0 / sigma), offset_(offset), target_(target) {}
     bool Evaluate(double const *const *x, double *r, double **J) const override
     {
-        for (int k = 0; k < 3; k++) r[k] = w_ * x[0][k];
+        for (int k = 0; k < 3; k++) r[k] = w_ * (x[0][offset_ + k] - target_[k]);
         if (J && J[0]) {
             Eigen::Map<Eigen::Matrix<double, 3, 9, Eigen::RowMajor>> M(J[0]);
             M.setZero();
-            M.leftCols<3>() = w_ * Mat3::Identity();
+            M.middleCols<3>(offset_) = w_ * Mat3::Identity();
         }
         return true;
     }
 
 private:
     double w_;
+    int offset_;
+    Vec3 target_;
 };
 
 // Wheel odometry + non-holonomic soft velocity constraint (M5, ground robot):

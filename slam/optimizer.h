@@ -69,10 +69,14 @@ struct ImuBa {
     ImuNoise noise;
     double acc_dt_k = 0.0;    // > 0: scale acc_n by (1 + acc_dt_k * dt) per IMU factor
     double acc_gap_k = 0.0;   // > 0: scale acc_n by (1 + acc_gap_k) only on first IMU factor after a gap
+    int gap_skip = 0;
+    double gap_bias_sigma = 0.0;
+    bool suppress_imu_factors = false;
+    double postgap_acc_mult = 1.0, postgap_t = 0.0;
     double imu_huber = 0.0;   // > 0: Huber loss delta on 15-DoF IMU preintegration factors (0 = L2)
     double max_dt = 1.0;
     double zupt_sigma = 0;    // > 0: zero-velocity prior (m/s) on free keyframes marked still
-    double zupt_huber = 0.0;  // > 0: Huber loss on ZeroVelCost
+    double zupt_huber = 0.0;  // > 0: Huber loss on the zero-velocity prior
     int max_fixed = -1;       // >= 0: cap fixed_kfs in local_ba (e.g. 1 = gauge anchor only, no scale lock)
     bool use_wheel = false;   // M5: wheel odometry + non-holonomic soft velocity constraint
     SE3 T_bi;                 // base_link <- imu
@@ -99,6 +103,7 @@ struct ImuBa {
 struct BaStats {
     int n_free = 0, n_fixed = 0, n_points = 0, n_obs = 0, n_outliers = 0, n_imu = 0;
     int n_imu_gap = 0;  // free keyframes whose IMU factor was dropped because the predecessor gap > max_dt
+    int n_imu_soft = 0;
     double cost0 = 0, cost1 = 0;
     double scale_ratio = 1.0;  // free keyframe chain length after / before (scale change by this BA)
     bool rejected = false;

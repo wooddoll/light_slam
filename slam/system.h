@@ -148,9 +148,11 @@ struct SystemParams {
     bool vi_check_ba = true;      // the check estimates the accelerometer bias
     // health gate on the checks (M3 step 3c): a map whose IMU scale jumps between consecutive
     // checks (|log ratio| > vi_gate_jump, check gravity < vi_gate_grav) or turns non-positive is reset
-    bool vi_ba = false;           // IMU factors in the local BA after the alignment (M3 step 4)
-    double vi_ba_max_dt = 1.0;    // longest keyframe gap with an IMU factor (s)
+    bool vi_ba = false;             // IMU factors in the local BA after the alignment (M3 step 4)
+    double vi_ba_max_dt = 1.0;      // longest keyframe gap for vi_propagate (and local BA when vi_ba_factor_max_dt == 0)
+    double vi_ba_factor_max_dt = 0; // local BA-only IMU factor max_dt (0 = use vi.ba_max_dt, < 0 = unlimited / buffer-limited)
     int vi_gap_propagate = 0;          // 0 = chain stops, 1 = preintegrate across gap, 2 = visual delta v, 3 = short-interval exact v init
+    bool vi_gap_restart = false;       // experimental GP0 restart after two consistent short intervals
     bool track_vi_pred_stale = false;  // no keyframe IMU state: stop the frame prediction
     double vi_imu_keep_s = 15;    // IMU kept after the alignment (local BA reach)
     // delayed refinement (M3 step 4b): a stable, trusted check (two consecutive scales within
@@ -168,6 +170,9 @@ struct SystemParams {
     double vi_ba_acc_k = 15, vi_ba_gyr_k = 7;  // vi.ba noise inflation (imu_noise_default)
     double vi_ba_acc_dt_k = 0.0;               // > 0: scale acc_n by (1 + k * dt) per IMU factor
     double vi_ba_acc_gap_k = 0.0;              // > 0: scale acc_n by (1 + k) only on first IMU factor after a gap
+    int vi_ba_gap_skip = 0;
+    double vi_ba_gap_bias_sigma = 0.0;
+    bool diag_vi_no_lba_imu_after_gp3 = false;
     double vi_ba_imu_huber = 0.0;              // > 0: Huber delta on 15-DoF IMU factors in local BA (0 = L2)
     int vi_ba_fixed_max = -1;                  // >= 0: cap fixed_kfs in local_ba when vi.ba is active
     double vi_init_ba_prior = 0.0;             // > 0: MAP prior sigma on ba in vi_init_align (when estimate_ba)
@@ -199,6 +204,11 @@ struct SystemParams {
     double vi_scale_prov_max_s = 60.0; // confirmed after this long anyway (s)
     int vi_scale_prov_kfs = 40;       // keyframes (evenly subsampled) of the cumulative alignment
     bool diag_points = false;  // points.csv: new points and final observations (GT depth check)
+    bool diag_vi_coast = false;  // events.log: VI prediction terms and frame/KF velocity updates
+    bool diag_vi_gap_velocity = false;  // compare shadow post-gap velocities without applying them
+    bool diag_vi_no_track_pred_after_gp3 = false;
+    int diag_vi_pre_lba_handoff = 0;  // 1: velocity, 2: biases, 3: both
+    double diag_vi_postgap_acc_mult = 1.0;
     bool diag_map_dump = false;  // map_dump.csv for the M4 revisit recall gate
     // M4: relocalize into a frozen previous map after a reset (reports/M4.md 3)
     // 0: off, 1: during NotInit, 2: also on keyframe frames of a young unaligned map (!vi_done_)
@@ -478,15 +488,19 @@ private:
     void vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs, const char *what);
     std::vector<ImuSample> vi_imu_to(double t) const;  // IMU buffer, held to t when the last sample is just before it
     void vi_propagate(KeyFrame *prev, KeyFrame *kf);
+    bool vi_gap_velocity_step(const KeyFrame *prev, KeyFrame *kf);
     // M3 5b: IMU state of the last tracked frame (pose, velocity, biases), set from each new VI
     // keyframe and carried frame to frame by the IMU; the predicted pose of the current frame
     void vi_frame_predict();
+    void log_vi_coast_frame(bool tracked, bool coast_rec, bool suspect);
     int opt_pose();
     int n_prior_used_ = 0;
     int n_coast_rec_ = 0;
     int n_dc_skip_ = 0;  // kf.decouple: re-find frames that made no keyframe
-    void vi_frame_update(bool from_kf, const KeyFrame *kf);
-    const PosePrior *vi_prior() const { return pred_ok_ && p_.track_vi_prior_r > 0 ? &pred_prior_ : nullptr; }
+    void vi_frame_update(bool from_kf, const KeyFrame *kf, const Vec3 *v = nullptr,
+                         const Vec3 *ba = nullptr, const Vec3 *bg = nullptr);
+    bool vi_track_pred_ok() const { return pred_ok_ && !(p_.diag_vi_no_track_pred_after_gp3 && diag_vi_lba_imu_suppressed_); }
+    const PosePrior *vi_prior() const { return vi_track_pred_ok() && p_.track_vi_prior_r > 0 ? &pred_prior_ : nullptr; }
     bool fr_ok_ = false, pred_ok_ = false;
     double fr_t_ = 0;
     Mat3 fr_Rwb_ = Mat3::Identity();
@@ -495,6 +509,20 @@ private:
     PosePrior pred_prior_;  // IMU state of a new keyframe from its predecessor
     std::deque<ImuSample> vi_imu_;
     bool vi_done_ = false;
+    struct DiagGapVelocity {
+        int intervals = 0;
+        int loop_count = 0, gba_count = 0;
+        double anchor_t = 0, gap_t = 0, last_t = 0;
+        Mat3 anchor_R;
+        Vec3 anchor_v, ba, bg, last_v;
+    } diag_gap_velocity_;
+    bool diag_vi_lba_imu_suppressed_ = false;  // latched for the rest of the run after the first GP3 gap recovery
+    bool diag_vi_sweep_active_ = false;
+    double diag_vi_sweep_gap_t_ = 0;
+    struct DiagLbaHandoff {
+        bool valid = false;
+        Vec3 v0, ba0, bg0, v1, ba1, bg1;
+    } diag_lba_handoff_;
     double vi_next_check_ = 0;
     double vi_ex_log_t_ = -1e18;  // vi.init_excite: last "waiting" event
     bool vi_prov_ = false;        // vi.scale_prov: the map scale is provisional

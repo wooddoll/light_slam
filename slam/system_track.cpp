@@ -19,7 +19,7 @@ namespace ls {
 
 SE3 System::predict() const
 {
-    if (pred_ok_ && p_.track_vi_pred_mode == 1) return pred_prior_.T_cw;  // track.vi_pred 1: the IMU prediction is the motion model
+    if (vi_track_pred_ok() && p_.track_vi_pred_mode == 1) return pred_prior_.T_cw;  // track.vi_pred 1: the IMU prediction is the motion model
     SE3 Tw;
     if (wheel_predict(&Tw)) return Tw;
     SE3 v = vel_;
@@ -49,7 +49,7 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
 {
     const auto t0 = std::chrono::steady_clock::now();
     SE3 Tw;
-    const SE3 Tp = have_vel_ || (pred_ok_ && p_.track_vi_pred_mode == 1) || wheel_predict(&Tw) ? predict() : last_.T_cw;
+    const SE3 Tp = have_vel_ || (vi_track_pred_ok() && p_.track_vi_pred_mode == 1) || wheel_predict(&Tw) ? predict() : last_.T_cw;
     std::vector<cv::Point2f> p1 = klt_pts_;
     int flags = 0;
     if (p_.klt_predict && have_vel_) {
@@ -460,7 +460,7 @@ bool System::track_motion_map()
     std::vector<MapPoint *> pts;
     for (MapPoint *p : last_.mps)
         if (p && !p->bad) pts.push_back(p);
-    const SE3 T = p_.track_vi_motion_map && pred_ok_ ? pred_prior_.T_cw : predict();
+    const SE3 T = p_.track_vi_motion_map && vi_track_pred_ok() ? pred_prior_.T_cw : predict();
     // radius th x (2.5 or 4) x level scale: th 4 is about the motion model's 15 px
     return track_projection(T, pts, {4.0, 8.0});
 }

@@ -508,9 +508,10 @@ struct Ba {
             total += f.huber > 0.0 ? huber_rho(q, T(f.huber)) : q;
         }
         for (const KZupt &z : P.zupts) {
-            const T *v = s.vb + 9 * z.vb;
+            const T *v = s.vb + 9 * z.vb + z.offset;
             const T w = T(z.w);
-            const T q = w * w * (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            const T x = v[0] - T(z.target[0]), y = v[1] - T(z.target[1]), zz = v[2] - T(z.target[2]);
+            const T q = w * w * (x * x + y * y + zz * zz);
             total += huber_rho(q, T(z.huber));
         }
         for (const KWheel &f : P.wheels) {
@@ -655,12 +656,12 @@ struct Ba {
                 acc_res_packed(S, Dc, gc, 15, r, 4, cols, dims, Js, dims);
             }
             for (const KZupt &z : P.zupts) {
-                const T *v = cur.vb + 9 * z.vb;
+                const T *v = cur.vb + 9 * z.vb + z.offset;
                 const T w = T(z.w);
-                T r[3] = {w * v[0], w * v[1], w * v[2]};
+                T r[3] = {w * (v[0] - T(z.target[0])), w * (v[1] - T(z.target[1])), w * (v[2] - T(z.target[2]))};
                 T J[27];
                 for (int k = 0; k < 27; k++) J[k] = T(0.0);
-                for (int k = 0; k < 3; k++) J[9 * k + k] = w;
+                for (int k = 0; k < 3; k++) J[9 * k + k + z.offset] = w;
                 const T sw = huber_sqrt_w(r[0] * r[0] + r[1] * r[1] + r[2] * r[2], T(z.huber));
                 for (int k = 0; k < 3; k++) r[k] = r[k] * sw;
                 for (int k = 0; k < 27; k++) J[k] = J[k] * sw;
@@ -897,11 +898,11 @@ struct Ba {
                 acc_res_packed(S, Dc, gc, 15, r, 4, cols, dims, Js, dims);
             }
             for (const KZupt &f : P.zupts) {
-                const int c = vb_col[f.vb];
-                if (c < 0) continue;
-                const T *v = cur.vb + 9 * f.vb;
+                if (vb_col[f.vb] < 0) continue;
+                const int c = vb_col[f.vb] + f.offset;
+                const T *v = cur.vb + 9 * f.vb + f.offset;
                 const T w = T(f.w);
-                T r[3] = {w * v[0], w * v[1], w * v[2]};
+                T r[3] = {w * (v[0] - T(f.target[0])), w * (v[1] - T(f.target[1])), w * (v[2] - T(f.target[2]))};
                 const T sw = huber_sqrt_w(r[0] * r[0] + r[1] * r[1] + r[2] * r[2], T(f.huber));
                 const T ww = w * sw;
                 for (int k = 0; k < 3; k++) {
@@ -1187,11 +1188,12 @@ struct Ba {
             for (const KZupt &f : P.zupts) {
                 const int c = vb_col[f.vb];
                 if (c < 0) continue;
-                const T *v = cur.vb + 9 * f.vb;
+                const T *v = cur.vb + 9 * f.vb + f.offset;
                 const T w = T(f.w);
-                const T sw = huber_sqrt_w(w * w * (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]), T(f.huber));
+                const T x = v[0] - T(f.target[0]), y = v[1] - T(f.target[1]), z = v[2] - T(f.target[2]);
+                const T sw = huber_sqrt_w(w * w * (x * x + y * y + z * z), T(f.huber));
                 for (int k = 0; k < 3; k++) {
-                    const T u = w * sw * vv(c, k);
+                    const T u = w * sw * vv(c, k + f.offset);
                     jv2 += u * u;
                 }
             }

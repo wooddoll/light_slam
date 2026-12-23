@@ -66,6 +66,7 @@ void System::run_kf_backend(KeyFrame *kf)
 {
     const auto viz_start = viz_ ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     if (p_.loop_gba > 0) loop_try_commit_gba(kf);
+    diag_lba_handoff_.valid = false;
     local_mapping(kf);
     if (!p_.sys_async && p_.init_multi > 0 && p_.init_reuse_s > 0) {
         Frame f;
@@ -103,8 +104,15 @@ void System::run_kf_backend(KeyFrame *kf)
         try_merge_submaps(kf);
     if (p_.loop_enable && vi_done_ && vi_reset_.empty() && !kf->bad) loop_step(kf);
     if (!bg_ctx_) {  // async: the foreground takes the keyframe state at the hand-over
-        if (p_.track_vi_bg && vi_done_ && !kf->bad && kf->has_imu && kf->bg.allFinite() && kf->bg.norm() < 0.5) gyro_bias_ = kf->bg;
-        vi_frame_update(true, kf);
+        const auto &h = diag_lba_handoff_;
+        // Do not undo a VI realignment or loop correction made after local BA.
+        const bool pre_v = h.valid && (p_.diag_vi_pre_lba_handoff & 1) && kf->v == h.v1;
+        const bool pre_bias = h.valid && (p_.diag_vi_pre_lba_handoff & 2) && kf->ba == h.ba1 && kf->bg == h.bg1;
+        const Vec3 &bg = pre_bias ? h.bg0 : kf->bg;
+        if (p_.track_vi_bg && vi_done_ && !kf->bad && kf->has_imu && bg.allFinite() && bg.norm() < 0.5) gyro_bias_ = bg;
+        if (h.valid && out_ && vi_done_ && !kf->bad && kf->has_imu)
+            out_->event("vi_diag handoff t=%.9f pre_v=%d pre_bias=%d\n", kf->t, int(pre_v), int(pre_bias));
+        vi_frame_update(true, kf, pre_v ? &h.v0 : nullptr, pre_bias ? &h.ba0 : nullptr, pre_bias ? &h.bg0 : nullptr);
     }
     if (viz_) viz_->on_timing(VizTimingLane::Keyframe, static_cast<float>(ms_since(viz_start)));
 }
