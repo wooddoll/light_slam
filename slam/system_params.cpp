@@ -69,6 +69,7 @@ void SystemParams::declare(Config *c)
     c->declare("cam.kb4_lut", "0", "KB4 fisheye 1D 1024-entry float32 undistortion LUT (4 KB, 1 = on)");
     c->declare("cam.kb4_max_r", "0", "KB4 fisheye circular valid lens mask radius in normalized r_d/f (0 = off; e.g. 1.22 masks T265 lens barrel rim at ~1.35)");
     c->declare("cam.kb4_max_fov_deg", "0", "KB4 fisheye circular valid lens mask full FoV in degrees (0 = off; e.g. 165 or 170 for T265)");
+    c->declare("cam.kb4_obs_weight", "0", "Scale KB4 visual residuals by the local undistortion noise gain (0 = off, 1 = full covariance-trace approximation)");
     c->declare("reloc.pnp_kernel", "opencv", "M7-8 6-DoF reloc PnP: opencv | own (Lambda Twist P3P + MSAC RANSAC)");
     c->declare("sys.async", "0", "async KF backend thread (KLT+pose-only runs wait-free on foreground; 0 = sync deterministic)");
     c->declare("sys.async_sim_ms", "0", "sys.async: simulate the backend deterministically on one thread with this latency (ms; 0 = real thread)");
@@ -428,6 +429,7 @@ SystemParams SystemParams::from(const Config &c)
     p.cam_kb4_lut = c.integer("cam.kb4_lut") != 0;
     p.cam_kb4_max_r = std::max(0.0, c.num("cam.kb4_max_r"));
     p.cam_kb4_max_fov_deg = std::max(0.0, c.num("cam.kb4_max_fov_deg"));
+    p.cam_kb4_obs_weight = std::max(0.0, std::min(1.0, c.num("cam.kb4_obs_weight")));
     p.pnp_kernel = c.str("reloc.pnp_kernel");
     p.sys_async = c.integer("sys.async") != 0;
     p.sys_async_sim_ms = c.num("sys.async_sim_ms");

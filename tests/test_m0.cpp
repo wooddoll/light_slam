@@ -164,6 +164,22 @@ static void test_camera_distort()
     kb.fx = 285.722, kb.fy = 286.759, kb.cx = 420.135, kb.cy = 403.394;
     kb.d[0] = -0.00659769, kb.d[1] = 0.0473251, kb.d[2] = -0.0458259, kb.d[3] = 0.00897727;
     check_model(kb, 1.2, 1.1, 1e-2);
+
+    ls::PinholeCamera kb_plain, kb_weighted, kb_full;
+    kb_plain.init(kb);
+    kb_weighted.init(kb, "opencv", false, 0.0, 0.0, 0.5);
+    kb_full.init(kb, "opencv", false, 0.0, 0.0, 1.0);
+    CHECK(kb_plain.obs_sigma_scale(kb.cx + 300.0, kb.cy + 250.0) == 1.0);
+    const double center_sigma = kb_weighted.obs_sigma_scale(kb.cx, kb.cy);
+    const double edge_sigma = kb_weighted.obs_sigma_scale(kb.cx + 300.0, kb.cy + 250.0);
+    const double full_edge_sigma = kb_full.obs_sigma_scale(kb.cx + 300.0, kb.cy + 250.0);
+    CHECK(std::fabs(center_sigma - 1.0) < 1e-8);
+    CHECK(edge_sigma > center_sigma);
+    CHECK(full_edge_sigma > edge_sigma);
+
+    ls::PinholeCamera rt_weighted;
+    rt_weighted.init(rt, "opencv", false, 0.0, 0.0, 1.0);
+    CHECK(std::fabs(rt_weighted.obs_sigma_scale(rt.cx + 200.0, rt.cy + 100.0) - 1.0) < 1e-8);
 }
 
 int main()

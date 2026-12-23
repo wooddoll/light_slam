@@ -446,7 +446,8 @@ void System::loop_launch_gba(KeyFrame *kf, const std::vector<std::pair<int, MapP
             go.kf_idx = it->second;
             go.pt_idx = pi;
             go.uv = ok->f->kpu[o.second];
-            go.inv_s = 1.0 / pyr_.s[ok->f->kps[o.second].octave];
+            const cv::Point2f &raw = ok->f->kps[o.second].pt;
+            go.inv_s = 1.0 / (pyr_.s[ok->f->kps[o.second].octave] * cam_.obs_sigma_scale(raw.x, raw.y));
             snap.obs.push_back(go);
             n_valid_obs++;
         }
@@ -476,7 +477,8 @@ void System::loop_launch_gba(KeyFrame *kf, const std::vector<std::pair<int, MapP
             go.kf_idx = ci;
             go.pt_idx = pit->second;
             go.uv = kf->f->kpu[kp_i];
-            go.inv_s = 1.0 / pyr_.s[kf->f->kps[kp_i].octave];
+            const cv::Point2f &raw = kf->f->kps[kp_i].pt;
+            go.inv_s = 1.0 / (pyr_.s[kf->f->kps[kp_i].octave] * cam_.obs_sigma_scale(raw.x, raw.y));
             snap.obs.push_back(go);
         }
     }

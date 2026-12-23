@@ -17,8 +17,9 @@ namespace ls {
 class PinholeCamera {
 public:
     void init(const Camera &c, const std::string &kernel = "opencv", bool kb4_lut = false,
-              double kb4_max_r = 0.0, double kb4_max_fov_deg = 0.0);
+              double kb4_max_r = 0.0, double kb4_max_fov_deg = 0.0, double kb4_obs_weight = 0.0);
     std::vector<Vec2> undistort(const std::vector<cv::KeyPoint> &kps) const;
+    double obs_sigma_scale(double raw_x, double raw_y) const;
 
     Vec2 project(const Vec3 &Xc) const { return Vec2(fx * Xc.x() / Xc.z() + cx, fy * Xc.y() / Xc.z() + cy); }
     Vec2 project_distorted(const Vec3 &Xc) const;
@@ -43,6 +44,7 @@ private:
     CamModel model_ = CamModel::Radtan;
     std::string kernel_ = "opencv";  // M7-8: opencv | own (pure cmath RADTAN/KB4 Newton)
     bool kb4_lut_on_ = false;        // 1D 1024-entry float32 LUT + 1-step Newton polish (4 KB)
+    double kb4_obs_weight_ = 0.0;    // blend toward propagated raw-pixel noise at peripheral KB4 radii
     double kb4_td_max_ = 0.0;
     double kb4_inv_step_ = 0.0;
     double valid_r_px_ = 0.0;        // KB4 circular lens mask radius in level-0 pixels (0 = off)

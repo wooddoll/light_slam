@@ -44,7 +44,7 @@ void System::kernel_report()
 
 System::System(const Camera &cam, const SystemParams &p, Output *out) : p_(p), matcher_(cam_, pyr_, p.match), out_(out)
 {
-    cam_.init(cam, p_.cam_kernel, p_.cam_kb4_lut, p_.cam_kb4_max_r, p_.cam_kb4_max_fov_deg);
+    cam_.init(cam, p_.cam_kernel, p_.cam_kb4_lut, p_.cam_kb4_max_r, p_.cam_kb4_max_fov_deg, p_.cam_kb4_obs_weight);
     pyr_.init(p.orb.scale, p.orb.levels);
     set_pose_kernel(p_.pose_kernel);
     if (p_.sys_async && p_.sys_async_sim_ms <= 0) bg_thread_ = std::thread(&System::bg_worker_loop, this);

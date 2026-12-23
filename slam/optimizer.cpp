@@ -170,9 +170,13 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
             ceres::ResidualBlockId id;
             if (inv) {
                 PoseBlock *hb = poses[host[i]].get();
-                id = prob.AddResidualBlock(new ReprojInvDepth(Proj(u, 1.0 / pyr.s[oc], cam), bearing[i]), loss, hb->x, pb->x, &rho[i]);
+                const cv::Point2f &raw = o.first->f->kps[o.second].pt;
+                const double inv_s = 1.0 / (pyr.s[oc] * cam.obs_sigma_scale(raw.x, raw.y));
+                id = prob.AddResidualBlock(new ReprojInvDepth(Proj(u, inv_s, cam), bearing[i]), loss, hb->x, pb->x, &rho[i]);
             } else {
-                id = prob.AddResidualBlock(new ReprojXYZ(Proj(u, 1.0 / pyr.s[oc], cam)), loss, pb->x, X[i].data());
+                const cv::Point2f &raw = o.first->f->kps[o.second].pt;
+                const double inv_s = 1.0 / (pyr.s[oc] * cam.obs_sigma_scale(raw.x, raw.y));
+                id = prob.AddResidualBlock(new ReprojXYZ(Proj(u, inv_s, cam)), loss, pb->x, X[i].data());
             }
             obs.push_back({id, mp, o.first, o.second});
             n_res++;
@@ -271,7 +275,8 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
         const Vec3 Xc = T * point_of(pidx[o.p]);
         if (Xc.z() <= 0) return true;
         const int oc = o.k->f->kps[o.idx].octave;
-        const double th = p.outlier_px * pyr.s[oc];
+        const cv::Point2f &raw = o.k->f->kps[o.idx].pt;
+        const double th = p.outlier_px * pyr.s[oc] * cam.obs_sigma_scale(raw.x, raw.y);
         return (cam.project(Xc) - o.k->f->kpu[o.idx]).squaredNorm() > th * th;
     };
 
@@ -348,7 +353,8 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
         if (!out[j]) {
             const Vec3 Xc = obs[j].k->T_cw * obs[j].p->X;
             const int oc = obs[j].k->f->kps[obs[j].idx].octave;
-            const double th = p.outlier_px * pyr.s[oc];
+            const cv::Point2f &raw = obs[j].k->f->kps[obs[j].idx].pt;
+            const double th = p.outlier_px * pyr.s[oc] * cam.obs_sigma_scale(raw.x, raw.y);
             out[j] = Xc.z() <= 0 || (cam.project(Xc) - obs[j].k->f->kpu[obs[j].idx]).squaredNorm() > th * th;
         }
         if (out[j] && !obs[j].p->bad) {
@@ -454,7 +460,10 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             const int oc = o.first->f->kps[o.second].octave;
             const Vec2 &u = o.first->f->kpu[o.second];
             kern::KObs ko;
-            ko.pt = pi, ko.cam = it->second, ko.u = u.x(), ko.v = u.y(), ko.inv_s = 1.0 / pyr.s[oc];
+            const cv::Point2f &raw = o.first->f->kps[o.second].pt;
+            const double inv_octave = 1.0 / pyr.s[oc];
+            ko.pt = pi, ko.cam = it->second, ko.u = u.x(), ko.v = u.y();
+            ko.inv_s = inv_octave / cam.obs_sigma_scale(raw.x, raw.y);
             if (!host_obs) {
                 P.obs.push_back(ko);
                 obs.push_back({mp, o.first, o.second});
@@ -463,7 +472,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             }
             if (g_stereo && o.first->f->has_depth(o.second)) {
                 const Vec2 &ur = o.first->f->kpr[o.second];
-                ko.u = ur.x(), ko.v = ur.y(), ko.right = 1;
+                ko.u = ur.x(), ko.v = ur.y(), ko.inv_s = inv_octave, ko.right = 1;
                 P.obs.push_back(ko);
                 obs.push_back({mp, o.first, o.second});
                 obs_right.push_back(1);
@@ -662,7 +671,9 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
         const Vec3 Xc = pose_of(o.k) * point_of(pidx[o.p]);
         if (Xc.z() <= 0) return true;
         const int oc = o.k->f->kps[o.idx].octave;
-        const double th = p.outlier_px * pyr.s[oc];
+        const cv::Point2f &raw = o.k->f->kps[o.idx].pt;
+        const double sigma = obs_right[j] ? 1.0 : cam.obs_sigma_scale(raw.x, raw.y);
+        const double th = p.outlier_px * pyr.s[oc] * sigma;
         if (obs_right[j]) return right_err2(pose_of(o.k), point_of(pidx[o.p]), o.k, o.idx) > th * th;
         return (cam.project(Xc) - o.k->f->kpu[o.idx]).squaredNorm() > th * th;
     };
@@ -786,7 +797,8 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
         if (!out[j]) {
             const Vec3 Xc = obs[j].k->T_cw * obs[j].p->X;
             const int oc = obs[j].k->f->kps[obs[j].idx].octave;
-            const double th = p.outlier_px * pyr.s[oc];
+            const cv::Point2f &raw = obs[j].k->f->kps[obs[j].idx].pt;
+            const double th = p.outlier_px * pyr.s[oc] * cam.obs_sigma_scale(raw.x, raw.y);
             out[j] = Xc.z() <= 0 || (cam.project(Xc) - obs[j].k->f->kpu[obs[j].idx]).squaredNorm() > th * th;
         }
         if (out[j] && !obs[j].p->bad) {
@@ -836,7 +848,9 @@ static int optimize_pose_kern(Frame &f, const PinholeCamera &cam, const Pyramid 
         kern::KPoseObs o;
         const Vec3 &X = f.mps[i]->X;
         o.X[0] = X.x(), o.X[1] = X.y(), o.X[2] = X.z();
-        o.u = f.f->kpu[i].x(), o.v = f.f->kpu[i].y(), o.inv_s = 1.0 / pyr.s[f.f->kps[i].octave];
+        const cv::Point2f &raw = f.f->kps[i].pt;
+        o.u = f.f->kpu[i].x(), o.v = f.f->kpu[i].y();
+        o.inv_s = 1.0 / (pyr.s[f.f->kps[i].octave] * cam.obs_sigma_scale(raw.x, raw.y));
         o.bearing_only = f.mps[i]->bearing_only;
         P.obs.push_back(o);
     }
@@ -885,7 +899,9 @@ static int optimize_pose_kern(Frame &f, const PinholeCamera &cam, const Pyramid 
         for (int i : idx) {
             const Vec3 Xc = f.mps[i]->bearing_only ? Vec3(T.R * f.mps[i]->X) : (T * f.mps[i]->X);
             const int oc = f.f->kps[i].octave;
-            const double chi2 = Xc.z() <= 0 ? 1e9 : (cam.project(Xc) - f.f->kpu[i]).squaredNorm() * pyr.inv_s2[oc];
+            const cv::Point2f &raw = f.f->kps[i].pt;
+            const double inv_scale = 1.0 / (pyr.s[oc] * cam.obs_sigma_scale(raw.x, raw.y));
+            const double chi2 = Xc.z() <= 0 ? 1e9 : (cam.project(Xc) - f.f->kpu[i]).squaredNorm() * inv_scale * inv_scale;
             outl[i] = chi2 > huber2;
             inliers += !outl[i];
         }
@@ -923,10 +939,13 @@ int optimize_pose(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double
         for (int i : idx) {
             if (outl[i]) continue;
             const int oc = f.f->kps[i].octave;
-            if (f.mps[i]->bearing_only)
-                prob.AddResidualBlock(new ReprojBearingOnly(Proj(f.f->kpu[i], 1.0 / pyr.s[oc], cam), f.mps[i]->X), &loss, pb.x);
-            else
-                prob.AddResidualBlock(new ReprojFixedPoint(Proj(f.f->kpu[i], 1.0 / pyr.s[oc], cam), f.mps[i]->X), &loss, pb.x);
+            const cv::Point2f &raw = f.f->kps[i].pt;
+            const double inv_s = 1.0 / (pyr.s[oc] * cam.obs_sigma_scale(raw.x, raw.y));
+            if (f.mps[i]->bearing_only) {
+                prob.AddResidualBlock(new ReprojBearingOnly(Proj(f.f->kpu[i], inv_s, cam), f.mps[i]->X), &loss, pb.x);
+            } else {
+                prob.AddResidualBlock(new ReprojFixedPoint(Proj(f.f->kpu[i], inv_s, cam), f.mps[i]->X), &loss, pb.x);
+            }
             n++;
         }
         if (n < 3) break;
@@ -939,7 +958,9 @@ int optimize_pose(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double
         for (int i : idx) {
             const Vec3 Xc = f.mps[i]->bearing_only ? Vec3(T.R * f.mps[i]->X) : (T * f.mps[i]->X);
             const int oc = f.f->kps[i].octave;
-            const double chi2 = Xc.z() <= 0 ? 1e9 : (cam.project(Xc) - f.f->kpu[i]).squaredNorm() * pyr.inv_s2[oc];
+            const cv::Point2f &raw = f.f->kps[i].pt;
+            const double inv_scale = 1.0 / (pyr.s[oc] * cam.obs_sigma_scale(raw.x, raw.y));
+            const double chi2 = Xc.z() <= 0 ? 1e9 : (cam.project(Xc) - f.f->kpu[i]).squaredNorm() * inv_scale * inv_scale;
             outl[i] = chi2 > huber2;
             inliers += !outl[i];
         }
@@ -964,7 +985,8 @@ bool compute_pose_cov(const Frame &f, const PinholeCamera &cam, const Pyramid &p
         const Vec3 Xc = is_bo ? Vec3(R * Xw) : Vec3(R * Xw + t);
         if (Xc.z() < 1e-6) continue;
         const int oc = f.f->kps[i].octave;
-        const Proj proj(f.f->kpu[i], 1.0 / pyr.s[oc], cam);
+        const cv::Point2f &raw = f.f->kps[i].pt;
+        const Proj proj(f.f->kpu[i], 1.0 / (pyr.s[oc] * cam.obs_sigma_scale(raw.x, raw.y)), cam);
         double r[2];
         Eigen::Matrix<double, 2, 3> Jp;
         proj.eval(Xc, r, &Jp);

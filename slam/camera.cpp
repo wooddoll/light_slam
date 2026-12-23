@@ -8,11 +8,13 @@
 
 namespace ls {
 
-void PinholeCamera::init(const Camera &c, const std::string &kernel, bool kb4_lut, double kb4_max_r, double kb4_max_fov_deg)
+void PinholeCamera::init(const Camera &c, const std::string &kernel, bool kb4_lut, double kb4_max_r, double kb4_max_fov_deg,
+                         double kb4_obs_weight)
 {
     model_ = c.model;
     kernel_ = kernel;
     kb4_lut_on_ = (kb4_lut && model_ == CamModel::KB4);
+    kb4_obs_weight_ = model_ == CamModel::KB4 ? std::clamp(kb4_obs_weight, 0.0, 1.0) : 0.0;
     kb4_lut_.clear();
     width = c.width, height = c.height;
     fx = c.fx, fy = c.fy, cx = c.cx, cy = c.cy;
@@ -85,6 +87,39 @@ void PinholeCamera::init(const Camera &c, const std::string &kernel, bool kb4_lu
     }
     min_x = std::max(min_x, -1.0 * width), max_x = std::min(max_x, 2.0 * width);
     min_y = std::max(min_y, -1.0 * height), max_y = std::min(max_y, 2.0 * height);
+}
+
+double PinholeCamera::obs_sigma_scale(double raw_x, double raw_y) const
+{
+    if (kb4_obs_weight_ <= 0.0) return 1.0;
+    const double mx = (raw_x - cx) / fx, my = (raw_y - cy) / fy;
+    const double td = std::hypot(mx, my);
+    if (td < 1e-8) return 1.0;
+
+    double theta = td;
+    for (int i = 0; i < 20; i++) {
+        const double t2 = theta * theta, t4 = t2 * t2;
+        const double f = theta * (1.0 + d_[0] * t2 + d_[1] * t4 + d_[2] * t4 * t2 + d_[3] * t4 * t4) - td;
+        const double df = 1.0 + t2 * (3.0 * d_[0] + t2 * (5.0 * d_[1] + t2 * (7.0 * d_[2] + t2 * 9.0 * d_[3])));
+        if (!(df > 1e-6)) return 1.0;
+        const double step = f / df;
+        theta = std::clamp(theta - step, 0.0, 1.569);
+        if (std::abs(step) < 1e-10) break;
+    }
+
+    const double t2 = theta * theta, t4 = t2 * t2;
+    const double dtd = 1.0 + t2 * (3.0 * d_[0] + t2 * (5.0 * d_[1] + t2 * (7.0 * d_[2] + t2 * 9.0 * d_[3])));
+    if (!(dtd > 1e-6)) return 1.0;
+    const double radial = 1.0 / (std::cos(theta) * std::cos(theta) * dtd);
+    const double tangential = std::tan(theta) / td;
+    const double ex = mx / td, ey = my / td, delta = radial - tangential;
+    const double j00 = tangential + delta * ex * ex;
+    const double j01 = (fx / fy) * delta * ex * ey;
+    const double j10 = (fy / fx) * delta * ex * ey;
+    const double j11 = tangential + delta * ey * ey;
+    const double gain = std::sqrt(0.5 * (j00 * j00 + j01 * j01 + j10 * j10 + j11 * j11));
+    if (!std::isfinite(gain)) return 1.0;
+    return 1.0 + kb4_obs_weight_ * (std::max(1.0, gain) - 1.0);
 }
 
 std::vector<Vec2> PinholeCamera::undistort(const std::vector<cv::KeyPoint> &kps) const
