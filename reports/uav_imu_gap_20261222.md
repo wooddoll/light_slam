@@ -57,3 +57,8 @@ VI 원시 버퍼는 정렬 후 기본 15초에 1초 여유를 더해 보관하�
 | 같은 트리의 `v102_diag`, `postgap_lba`, `postgap_track_pred`, `handoff_sweep` | 각각 2/4/1/18회; 하위 `run.log`, `metric.csv`, 구간/검사 CSV |
 | 같은 트리의 `gap_velocity`, `gap_velocity_v2` | 초기 검사 실패 보존, V2 6회 `UAV_GAP_VELOCITY_V2_DONE`; `checks.csv`, `velocity.csv` |
 | 같은 트리의 `gap_restart` | 9회 `UAV_GAP_RESTART_DONE`; `run.log`, `checks.csv`, `metric.csv`, `sim3.csv`, `window.csv` |
+
+## 5. 2026-12-23 후속: 동일 Local BA Shadow 대조 및 `ba` 수렴 가속 판정
+
+- **동일 입력 Shadow 대조 (`LS_BA_IMU_SHADOW`):** `MH_03` `o0_s3`/`o3_s2` (`GP3`)의 `POST 15–30 s` 구간에서 동일 BA 입력에 IMU 인자만 넣으면 최신 KF 스텝이 `+1.38~+1.60%` 과대 변위로 밀렸다(`V1_02/o2_s3`는 수축 방어 `+2.33%`). 원인은 `vi_init`의 `ba=0` 출발 대비 `MH_03` GT `ba=(-0.023,+0.126,+0.057) m/s²` 오차(`0.15 m/s²`)가 `acc_w=3e-3` + 고정 선행 경계 때문에 15~40초간 수렴하지 못해 지도 스케일을 래칫 고착시키는 현상이었다(원시 IMU 0.3 s GT 적분 편향: GT `ba` `−0.16%` vs 추정 `ba` `+1.42%`).
+- **전체 클린 32종 판정 (`vi.ba_acc_w_k=10`, `vi.ba_bnd_wa_k=20`, 96 runs):** `MH_03`/`MH_05`/`V1_02` 파일럿 30회에서는 크게 개선되었으나, 전체 클린 32종에서 저여기 구간(`indoor_forward_6/9`, `V2_01`, UGV `cafe1-2`/`office1-4`)의 `ba`–스케일 공선성으로 UAV·UGV 모두 리셋·붕괴·루프 FA가 악화되어 **기각(기본 `1.0` 유지, 프리셋 미변경)**했다. 상세 수치: `results/M7/judge_ba_accw_20261223_report.md`.

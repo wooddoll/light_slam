@@ -587,6 +587,7 @@ void System::vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs,
         gb_R_wb_ = Rg * gb_R_wb_;
     }
     const double t_now = bg_ctx_ ? bg_kf_t_ : cur_.t;
+    if (!vi_done_) vi_init_t_ = t_now;
     vi_done_ = true;
     vi_next_check_ = t_now + p_.vi_check_s;
     if (std::string(what) == "vi init" && prev_map_.n_keyframes() > 0) discard_prev_map();

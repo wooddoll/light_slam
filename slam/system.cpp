@@ -1202,6 +1202,7 @@ void System::reset(const std::string &reason)
     lost_count_ = 0;
     n_suspect_ = 0;
     vi_done_ = false;
+    vi_init_t_ = 0.0;
     vi_prov_ = false;
     vi_scale_ok_ = false;
     vi_check_after_t_ = 0;
