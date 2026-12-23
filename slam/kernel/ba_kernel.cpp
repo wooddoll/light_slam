@@ -85,6 +85,49 @@ struct St {
 };
 
 template <class T>
+inline void visual_residual(bool spherical, T fx, T fy, T cx, T cy, const T X[3], T u, T v, T scale,
+                            T r[2], T P2[6])
+{
+    if (!spherical) {
+        const T iz = T(1.0) / X[2];
+        r[0] = (fx * X[0] * iz + cx - u) * scale;
+        r[1] = (fy * X[1] * iz + cy - v) * scale;
+        if (P2) {
+            P2[0] = fx * iz * scale, P2[1] = T(0.0), P2[2] = -fx * X[0] * iz * iz * scale;
+            P2[3] = T(0.0), P2[4] = fy * iz * scale, P2[5] = -fy * X[1] * iz * iz * scale;
+        }
+        return;
+    }
+    const T bx = (u - cx) / fx, by = (v - cy) / fy;
+    const T bl = vsqrt(bx * bx + by * by + T(1.0));
+    const T bz = T(1.0) / bl;
+    const T ox = bx * bz, oy = by * bz, oz = bz;
+    T e1x = oz, e1z = -ox;
+    const T exn = vsqrt(e1x * e1x + e1z * e1z);
+    if (exn > T(1e-9)) {
+        e1x /= exn, e1z /= exn;
+    } else {
+        e1x = T(1.0), e1z = T(0.0);
+    }
+    const T e2x = oy * e1z, e2y = oz * e1x - ox * e1z, e2z = -oy * e1x;
+    const T nl = vsqrt(X[0] * X[0] + X[1] * X[1] + X[2] * X[2]);
+    const T nx = X[0] / nl, ny = X[1] / nl, nz = X[2] / nl;
+    const T fs = vsqrt(fx * fy) * scale;
+    r[0] = (e1x * nx + e1z * nz) * fs;
+    r[1] = (e2x * nx + e2y * ny + e2z * nz) * fs;
+    if (!P2) return;
+    const T in = T(1.0) / nl;
+    for (int k = 0; k < 3; k++) {
+        const T nk = k == 0 ? nx : (k == 1 ? ny : nz);
+        const T d0 = (T(k == 0 ? 1.0 : 0.0) - nx * nk) * in;
+        const T d1 = (T(k == 1 ? 1.0 : 0.0) - ny * nk) * in;
+        const T d2 = (T(k == 2 ? 1.0 : 0.0) - nz * nk) * in;
+        P2[k] = (e1x * d0 + e1z * d2) * fs;
+        P2[3 + k] = (e2x * d0 + e2y * d1 + e2z * d2) * fs;
+    }
+}
+
+template <class T>
 struct Ba {
     const KProblem &P;
     int nc, nv, np, no, pd, N = 0;
@@ -159,14 +202,10 @@ struct Ba {
         } else {
             for (int k = 0; k < 3; k++) Xp[k] = Xc[k];
         }
-        const T iz = T(1.0) / Xp[2];
         const T sc_ = obs_scale(j);
-        r[0] = (fx * Xp[0] * iz + cx - ou[j]) * sc_;
-        r[1] = (fy * Xp[1] * iz + cy - ov[j]) * sc_;
+        T P2[6];
+        visual_residual(P.spherical, fx, fy, cx, cy, Xp, ou[j], ov[j], sc_, r, Jt ? P2 : nullptr);
         if (!Jt) return true;
-        T P2[6];  // d r / d Xc
-        P2[0] = fx * iz * sc_, P2[1] = T(0.0), P2[2] = -fx * Xp[0] * iz * iz * sc_;
-        P2[3] = T(0.0), P2[4] = fy * iz * sc_, P2[5] = -fy * Xp[1] * iz * iz * sc_;
         if (rt) {
             T Q[6];
             for (int i = 0; i < 2; i++)
@@ -1672,11 +1711,9 @@ struct Po {
             for (int k = 0; k < 3; k++) Xc[k] = Xr[k] + trl[k];
             if (!(Xc[2] > T(1e-9))) return false;
         }
-        const T iz = T(1.0) / Xc[2];
-        r[0] = (fx * Xc[0] * iz + cx - u[i]) * s[i];
-        r[1] = (fy * Xc[1] * iz + cy - v[i]) * s[i];
+        T P2[6];
+        visual_residual(P.spherical, fx, fy, cx, cy, Xc, u[i], v[i], s[i], r, J ? P2 : nullptr);
         if (!J) return true;
-        T P2[6] = {fx * iz * s[i], T(0.0), -fx * Xc[0] * iz * iz * s[i], T(0.0), fy * iz * s[i], -fy * Xc[1] * iz * iz * s[i]};
         if (rt) {
             T Q[6];
             for (int a = 0; a < 2; a++)

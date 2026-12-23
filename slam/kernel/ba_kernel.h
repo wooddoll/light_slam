@@ -79,6 +79,7 @@ struct KWheelRel {
 struct KProblem {
     double fx = 0, fy = 0, cx = 0, cy = 0;
     double huber = 0;   // visual Huber delta (sqrt of the chi2 threshold)
+    bool spherical = false;
     int point_dim = 3;  // 3 xyz, 1 invdepth
     double rho_min = 1e-6;
     double R_cb[9], t_cb[3], G[3];  // T_cb = T_bc^-1, gravity (IMU factors)
@@ -142,6 +143,7 @@ struct KPosePrior {
 };
 struct KPoseProblem {
     double fx = 0, fy = 0, cx = 0, cy = 0, huber = 0;
+    bool spherical = false;
     double R[9], t[3];
     double R_rl[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, t_rl[3] = {0, 0, 0};
     std::vector<KPoseObs> obs;

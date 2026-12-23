@@ -54,6 +54,7 @@ void SystemParams::declare(Config *c)
     c->declare("ba.cull_sigma", "0", "M7-9 own kernel: cull <=3-obs points with Schur sigma = sqrt(tr(Hpp^-1)) > this (m, 0 = off)");
     c->declare("ba.max_pts_grid", "0", "M7-11b: spatially balanced 8x6 grid cap on local BA points (0 = off)");
     c->declare("ba.grid_depth_bal", "0", "dev_plan 2.10: interleave Middle & Far before Close in each ba.max_pts_grid 8x6 cell (1 = on)");
+    c->declare("ba.grid_valid_roi", "0", "fit ba.max_pts_grid cells to the KB4 valid-circle bounding box instead of the full image (1 = on)");
     c->declare("ba.dogleg", "0", "Powell Dogleg trust-region BA solver (0 = LM, 1 = camera-space radius, 2 = full-space radius incl. points)");
     c->declare("track.pose_kernel", "ceres", "M7 pose-only solver: ceres | f64 | f32 | f32c (own kernel)");
     c->declare("track.pose_passes", "2", "pose-only outlier reclassification passes (default 2, ORB-SLAM3 = 4)");
@@ -69,6 +70,7 @@ void SystemParams::declare(Config *c)
     c->declare("cam.kb4_lut", "0", "KB4 fisheye 1D 1024-entry float32 undistortion LUT (4 KB, 1 = on)");
     c->declare("cam.kb4_max_r", "0", "KB4 fisheye circular valid lens mask radius in normalized r_d/f (0 = off; e.g. 1.22 masks T265 lens barrel rim at ~1.35)");
     c->declare("cam.kb4_max_fov_deg", "0", "KB4 fisheye circular valid lens mask full FoV in degrees (0 = off; e.g. 165 or 170 for T265)");
+    c->declare("cam.kb4_spherical_residual", "0", "KB4 unit-ray tangent-plane visual residual (1 = on; 0 = pinhole reprojection)");
     c->declare("reloc.pnp_kernel", "opencv", "M7-8 6-DoF reloc PnP: opencv | own (Lambda Twist P3P + MSAC RANSAC)");
     c->declare("sys.async", "0", "async KF backend thread (KLT+pose-only runs wait-free on foreground; 0 = sync deterministic)");
     c->declare("sys.async_sim_ms", "0", "sys.async: simulate the backend deterministically on one thread with this latency (ms; 0 = real thread)");
@@ -105,6 +107,8 @@ void SystemParams::declare(Config *c)
     c->declare("gftt.radius", "1.0", "gftt: local map search radius factor");
     c->declare("gftt.quality", "0.01", "gftt: relative minimum eigenvalue");
     c->declare("gftt.fast", "0", "gftt: > 0 = FAST threshold; corners are FAST candidates ranked by the Shi-Tomasi score (no full-image eigenvalue pass)");
+    c->declare("gftt.grid_valid_roi", "0", "fraction of new GFTT corners selected with adaptive per-cell caps in an 8x6 grid over the KB4 valid-circle bounding box (0..1; own kernel)");
+    c->declare("gftt.kb4_patch", "0", "sample own-kernel BRIEF pattern on a rectified pinhole patch for KB4 fisheye (1 = on)");
     c->declare("front.klt", "0", "KLT bridge: ORB only on keyframe frames, map point KLT tracks between (1 = on)");
     c->declare("klt.fb_px", "0.5", "KLT forward-backward limit (px; 0 = no backward pass)");
     c->declare("klt.win", "21", "KLT window (px)");
@@ -407,6 +411,7 @@ SystemParams SystemParams::from(const Config &c)
     p.ba.cull_sigma = c.num("ba.cull_sigma");
     p.ba.max_pts_grid = c.integer("ba.max_pts_grid");
     p.ba.grid_depth_bal = c.integer("ba.grid_depth_bal") != 0;
+    p.ba.grid_valid_roi = c.integer("ba.grid_valid_roi") != 0;
     p.ba.dogleg = c.integer("ba.dogleg");
     p.pose_kernel = c.str("track.pose_kernel");
     p.track_pose_passes = std::max(1, c.integer("track.pose_passes"));
@@ -428,6 +433,7 @@ SystemParams SystemParams::from(const Config &c)
     p.cam_kb4_lut = c.integer("cam.kb4_lut") != 0;
     p.cam_kb4_max_r = std::max(0.0, c.num("cam.kb4_max_r"));
     p.cam_kb4_max_fov_deg = std::max(0.0, c.num("cam.kb4_max_fov_deg"));
+    p.cam_kb4_spherical_residual = c.integer("cam.kb4_spherical_residual") != 0;
     p.pnp_kernel = c.str("reloc.pnp_kernel");
     p.sys_async = c.integer("sys.async") != 0;
     p.sys_async_sim_ms = c.num("sys.async_sim_ms");
@@ -733,6 +739,8 @@ SystemParams SystemParams::from(const Config &c)
     p.gftt_p.min_dist = c.num("gftt.min_dist");
     p.gftt_p.quality = c.num("gftt.quality");
     p.gftt_p.fast = c.integer("gftt.fast");
+    p.gftt_p.grid_valid_roi = std::clamp(c.num("gftt.grid_valid_roi"), 0.0, 1.0);
+    p.gftt_p.kb4_patch = c.integer("gftt.kb4_patch") != 0;
     p.gftt_keep = c.integer("gftt.keep_tracks") != 0;
     p.gftt_radius = c.num("gftt.radius");
     p.gftt_p.levels = c.integer("gftt.levels");

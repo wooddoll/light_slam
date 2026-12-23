@@ -89,7 +89,7 @@
 | 섹션 | 계층 ID 범위 | 개수 | 포함 프리픽스 / 주제 |
 |---|---|---:|---|
 | 4.1 실행·출력·진단·스레딩 | `4.1.1`–`4.1.10` | 12 | `run.*`, `gt.*`, `out.*`, `diag.*`, `sys.*` |
-| 4.2 영상·카메라·프론트엔드 | `4.2.1`–`4.2.35` | 44 | `img.*`, `cam.*`, `front.*`, `orb.*`, `gftt.*`, `klt.*` |
+| 4.2 영상·카메라·프론트엔드 | `4.2.1`–`4.2.35` | 48 | `img.*`, `cam.*`, `front.*`, `orb.*`, `gftt.*`, `klt.*` |
 | 4.3 매칭·추적·건강 게이트 | `4.3.1`–`4.3.28` | 37 | `match.*`, `track.*`, `health.*` |
 | 4.4 초기화 | `4.4.1`–`4.4.7` | 13 | `init.*` |
 | 4.5 키프레임·삼각측량·컬링·맵 | `4.5.1`–`4.5.25` | 40 | `kf.*`, `tri.*`, `fuse.*`, `cull.*`, `kfcull.*`, `map.*` |
@@ -120,7 +120,7 @@
 
 ---
 
-### 4.2 영상·카메라·프론트엔드 (`img.*`, `cam.*`, `front.*`, `orb.*`, `gftt.*`, `klt.*` — 44개, `4.2.1`–`4.2.35`)
+### 4.2 영상·카메라·프론트엔드 (`img.*`, `cam.*`, `front.*`, `orb.*`, `gftt.*`, `klt.*` — 48개, `4.2.1`–`4.2.35`)
 
 | ID | 옵션 | 기본값 | M7 (EuRoC / Robot / Wheel) | 상태 | 목적 | 구현 위치 | 데이터셋별 A/B 결과 및 적용/비적용 이유 |
 |---|---|---|---|---|---|---|---|
@@ -136,6 +136,8 @@
 | `4.2.7.1` | ↳ `front.grav_brief` | `0` | `0` / `0` / `0` | `기각` | 자체 `feat_kernel`에서 중력 정렬 BRIEF 패치 회전 적용 (`0`=upright) | `slam/kernel/feat_kernel.cpp`: `feat_extract_gftt_brief`; `slam/orb_features.cpp`: `extract_gftt`; `slam/system.cpp`: `track` | **M7 §8.8** (EuRoC 3 + 로봇 2): EuRoC 루프 수 197→63(−68%) 감소 및 `V1_03` 2 FA 발생; 로봇 `cid_office_3` 리셋 0→1. upright BRIEF가 일관되게 우월해 기각. |
 | `4.2.8` | `cam.kernel` | `opencv` | **`own`** / **`own`** / **`own`** | `채택(M7)` | 카메라 왜곡 보정 커널 (`opencv` \| `own` 순수 `cmath` RADTAN/KB4 Newton) | `slam/camera.cpp`: `PinholeCamera::init`, `undistort`; `slam/system.cpp`: `System::System` | **M7 §7.2**: OpenCV 런타임 의존 제거 풀스택에서 `0` 회귀·수치 동등성 검증되어 채택. |
 | `4.2.9` | `cam.kb4_lut` | `0` | `0` / `0` / `0` | `opt-in` | KB4 어안 카메라 1D 1024-entry float32 왜곡 보정 LUT (4 KB, `1`=on) | `slam/camera.cpp`: `PinholeCamera::init`, `undistort`; `slam/system.cpp`: `System::System` | **M7 §8.7**: `test_m7` `1.66e-8 px` 오차. `office1-4` `ate6 0.041 m` 동일, `total_ms` p50 −4.4% / p90 −9.8%, `klt_ms` −2.8%. KB4 카메라용 opt-in. |
+| `4.2.9.1` | ↳ `cam.kb4_max_fov_deg` | `0` | `0` / `0` / `0` | `기각` | KB4 전면 특징점 검출을 지정 full-FoV 원 내부로 제한 (`0`=off) | `slam/camera.cpp`: `PinholeCamera::init`; `slam/kernel/feat_kernel.cpp`: `detect_gftt_level` | **2026-12-23 OpenLORIS 판별 4종:** baseline/165°/168°/170°/172° 리셋은 `3/5/6/3/3`. 170°·172°는 baseline 리셋 수를 되찾지만 `home1-3` ATE `0.199→0.295/0.312 m` 악화, `cafe1-2 sdrift90 27.8→32.6/33.7%`로 붕괴 기준 초과. 165°는 `cafe1-2` 드리프트는 유지했으나 `home1-3` 리셋 2개 추가. 실제 반사광 경계 근처로 넓혀도 강건한 허용각이 없으므로 기본 `0` 유지. |
+| `4.2.9.2` | ↳ `cam.kb4_spherical_residual` | `0` | `0` / `0` / `0` | `기각` | KB4 시각 잔차를 pinhole 픽셀 대신 unit-ray tangent plane으로 계산해 외곽 `tan(theta)` 증폭 완화 | `slam/ba_costs.h`: `Proj`; `slam/kernel/ba_kernel.cpp`, `gba_kernel.cpp`: pose/BA/GBA | **2026-12-23 OpenLORIS 판별 4종:** analytic Jacobian 검증 후 pilot. `office1-1` 리셋 `3→0`이나 ATE `0.0049→0.0553 m`; `home1-3` 리셋 `0→1`·ATE `0.199→0.265 m`; `cafe1-2 sdrift90 27.8→34.1%` 붕괴, `office1-3` ATE `0.021→0.044 m`로 기각. 기본 `0` 유지. |
 | `4.2.10` | `front.detector` | `orb` | **`gftt`** / **`gftt`** / **`gftt`** | `채택(M7)` | 특징점 검출기 (`orb` \| `gftt` + upright BRIEF; `gftt` 시 `front.klt` 강제 활성) | `slam/system_reloc.cpp`: `finish_reloc_prev`; `slam/system_track.cpp`: `klt_seed`, `klt_track`, `search_local_points`; `slam/system.cpp`: `track` | **M2 §5.2**: EuRoC 11 clean에서 3레벨 GFTT 적용 시 M1 ORB 대비 ATE −43%, RPE 1 m −42%, sdrift90 −48%, 붕괴 0 달성. `m2_gftt.cfg` 채택. |
 | `4.2.11` | `gftt.n` | `400` | **`800`** / **`800`** / **`800`** | `채택(M7)` | 이미지당 목표 GFTT 키포인트 수 (트랙 + 신규 코너) | `slam/kernel/feat_kernel.cpp`: `feat_extract_gftt_brief`; `slam/orb_features.cpp`: `extract_gftt` | **M2 §5.3, §6.1**: `400`은 저텍스처 붕괴(4초 만에 스케일 30배 축소), `1200`은 `V1_03` 섭동 붕괴 5/10 발생. `800`에서 안정성 최적. |
 | `4.2.12` | `gftt.min_dist` | `12` | **`8`** / **`8`** / **`8`** | `채택(M7)` | 신규 코너 간 및 기존 트랙 주변 최소 거리 (px) | `slam/kernel/feat_kernel.cpp`: `feat_extract_gftt_brief`; `slam/orb_features.cpp`: `extract_gftt` | **M2 §5.2–5.3**: 800점 균일 확보를 위해 `12`에서 `8` px로 완화(`m2_gftt.cfg`). |
@@ -145,6 +147,8 @@
 | `4.2.15` | `gftt.radius` | `1.0` | **`2`** / **`2`** / **`2`** | `채택(M7)` | `gftt` 모드 로컬 맵 투영 탐색 반경 배율 | `slam/system_track.cpp`: `System::search_local_points` | **M2 §5.2**: 단일 레벨 대비 `radius=2` 적용 시 리셋 59→50, RPE 1 m +7%→−6% 개선(`m2_gftt.cfg`). |
 | `4.2.16` | `gftt.quality` | `0.01` | **`0.005`** / **`0.005`** / **`0.005`** | `채택(M7)` | Shi-Tomasi 최소 고유값 상대 임계값 | `slam/kernel/feat_kernel.cpp`: `feat_extract_gftt_brief`; `slam/orb_features.cpp`: `extract_gftt` | **M2 §5.2–5.3**: 저텍스처 구간 800점 확보를 위해 `0.01→0.005` 채택(`m2_gftt.cfg`). |
 | `4.2.17` | `gftt.fast` | `0` | `0` / `0` / `0` | `기각` | `>0`일 때 FAST 임계값으로 후보 추출 후 Shi-Tomasi 순위화 (OpenCV 분기 전용) | `slam/orb_features.cpp`: `extract_gftt` | **M2 §5.5**: 추출 20.1→8.8 ms 단축되나 clean 11 ATE +67%, `V1_03`/`V2_03` 붕괴, 섭동 리셋 40→137로 기각. 자체 커널(`own`)에서는 미지원. |
+| `4.2.17.1` | ↳ `gftt.grid_valid_roi` | `0` | `0` / `0` / `0` | `기각` | 신규 GFTT 코너의 지정 비율을 KB4 유효 원 경계 사각형의 8×6 격자별 상한을 적용해 응답 순으로 선택 (`0`=off; 자체 커널) | `slam/kernel/feat_kernel.cpp`: `detect_gftt_level` | **2026-12-23 ROI 격자 A/B**: 165° 마스크 단독은 OpenLORIS 14종 리셋 `6→9`. 완전 균등 격자는 리셋 `5`·RPE5 `4.21%`까지 개선했으나 `cafe1-2 sdrift90 36.2%` 붕괴. 혼합 `0.10`은 pilot 4종에서 통과했으나 전체 14종에서 `office1-3` coverage `0`·붕괴 1. 응답 순+셀 상한의 적응형 버전도 `0.10/1.0` 모두 `cafe1-2 sdrift90 33.4/32.6%`로 실패하고 `0.10`은 `office1-3`까지 리셋 1. 유효 영역만 격자로 강제 분산하는 전략은 저텍스처 또는 스케일 민감 구간에서 불안정하므로 기본 `0` 유지. |
+| `4.2.17.2` | ↳ `gftt.kb4_patch` | `0` | `0` / `0` / `0` | `기각` | 자체 BRIEF 256-pair 샘플을 pinhole 평면 31×31 패치에서 KB4 원시 영상으로 역투영 | `slam/kernel/feat_kernel.cpp`: `compute_brief_kb4`; `slam/orb_features.cpp`: `extract_gftt` | **2026-12-23 OpenLORIS 판별 4종:** `home1-3` 리셋 `0→4`, `office1-3` coverage `0.56→0`, `cafe1-2 sdrift90 27.8→32.8%` 붕괴. `seed_m` 중앙값도 3개 시퀀스에서 감소하고 `orb_ms` `16→36 ms`로 2배 이상 증가. 기본 `0` 유지. |
 | `4.2.18` | `front.klt` | `0` | `0` / `0` / `0` | `기각` | ORB 키프레임 + 비키프레임 KLT 브리지 (`1`=on; `detector=gftt` 시 내부 강제 on) | `slam/system_reloc.cpp`: `finish_reloc_prev`; `slam/system.cpp`: `track` | **M2 §5.1**: ORB+KLT 조합(`front.klt=1`)은 상위 옥타브 FAST가 LK에 부적합해 리셋 증가로 기각. GFTT 모드에서 내부 강제 활성. |
 | `4.2.19` | `klt.fb_px` | `0.5` | `0.5` / `0.5` / `0.5` | `기본(인프라)` | KLT 전방-후방(FB) 일관성 허용 오차 (px; `0`=후방 패스 생략) | `slam/kernel/klt_kernel.cpp`: `klt_track_fb`; `slam/system_init.cpp`: `initialize_sfm`; `slam/system_track.cpp`: `klt_track` | 아웃라이어 트랙 차단용 기본 FB 임계값 `0.5 px` 유지. |
 | `4.2.20` | `klt.win` | `21` | `21` / `21` / `21` | `기본(인프라)` | OpenCV KLT 탐색 윈도우 크기 (px) | `slam/system_init.cpp`: `initialize_sfm`; `slam/system_track.cpp`: `klt_track`; `slam/system.cpp`: `track` | **M2 §8**: `15`+`fb_levels=1` 시 `V2_03 sdrift90` 58%로 기각, OpenCV 기준 `21` 유지. M7(`klt.kernel=own`)에서는 `klt.own_win=15` 사용. |
@@ -302,6 +306,7 @@
 | `4.6.8.4` | ↳ `ba.dogleg` | `0` | `0` / `0` / `0` | `기각` | 자체 BA 커널 Powell Dogleg 신뢰영역 솔버 (`0`=LM) | `slam/kernel/ba_kernel.cpp`: `ba_solve`; `slam/optimizer.cpp`: `run_ba_kern` | **M7 §8.7**: `ba_ms` −25~40% 단축되나 저시차 점 고정 `mu_gn=1e-6`에서 `Hpp` 특이로 `ba_reject` 폭증(0→78), 리셋 4→42·`V2_03` cov 0.85→0.21로 기각. **M7 §8.20**: 버그 3개(분해 실패 반복, SD/혼합 모델 식, 점 스텝 비제한) 수정 후 리셋 robot 32→42·EuRoC 9→8, `rpe1` +3~5%. 같은 문제 shadow 비교에서 카메라 공간은 구조적으로 점 스텝이 반경 밖, 전체 공간(`2`, Ceres 방식)도 LM보다 꼬리 비용이 크고 분해 수 이득 3~5%뿐 → 기각 유지 (`0`=LM, `1`=카메라 공간, `2`=전체 공간). |
 | `4.6.9` | `ba.max_pts_grid` | `0` | `0` / `0` / `0` | `opt-in` | 로컬 BA 포인트 8×6 공간 균형 격자 상한 (`0`=무제한) | `slam/optimizer.cpp`: `local_ba` | **M7 §7.3** (EuRoC 4): `800`에서 `ba_ms` 63→47.6 ms·`ba_idm_kb` 202→152 KB; `600+free=12`에서 `ba_arena` 205.4 KB(<256 KB 완전 상주)·35.5 ms. **2026-12-19 (`m7_euroc.cfg`, 클린 EuRoC 11):** `800`에서 `arena_max` **`391.9→271.0 KB` (−30.9%)**이나 리셋 `10→11`·`ate6 0.0724→0.0841 m`·`rpe1 3.12→3.21%`·`sd 7.76→13.07%` → IDM 제약용 opt-in, 기본 `0` 유지. |
 | `4.6.9.1` | ↳ `ba.grid_depth_bal` | `0` | `0` / `0` / `0` | `opt-in` | `ba.max_pts_grid` 8×6 각 셀에서 `Middle`과 `Far`를 교차 우선 배치하고 `Close`를 후순위로 배치 (`1`=on) | `slam/optimizer.cpp`: `local_ba` | **2026-12-20 (`dev_plan 2.10`, `m7_euroc.cfg` + `ba.max_pts_grid=800`, EuRoC 4종):** `bg_800` 단독 대비 리셋 **`9→8`**(`MH_05` `5→4`), `V1_03` `ate6` **−9.7%**·`rev_t90` **−27.6%**·`rpe5` **−15.5%**, `V2_03` `ate6` **−14.1%**·`rev_t90` **−33.9%**, 4종 전체 `rev_t90` 개선 → **`ba.max_pts_grid` 사용 시 권장 동반 opt-in (기본 `0`)**. |
+| `4.6.9.2` | ↳ `ba.grid_valid_roi` | `0` | `0` / `0` / `0` | `기각` | `ba.max_pts_grid` 8×6 격자를 KB4 유효 원의 경계 사각형에 맞춰 나눔 | `slam/optimizer.cpp`: `local_ba` | **2026-12-23 (`ugv_wheel_imu_mono.cfg`, OpenLORIS 14종):** 165° 마스크 단독 리셋 `6→9`, 유효 원 격자 추가 시에도 `9` 유지. ATE `0.0656→0.0627 m`, RPE5 `5.36→5.22%` 일부 개선은 리셋 기준을 충족하지 못해 기각. 기본 `0`은 전체 화면 격자와 바이트 동일. |
 
 ---
 

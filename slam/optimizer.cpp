@@ -77,6 +77,14 @@ void put_mat(const Mat3 &M, double *d)
         for (int k = 0; k < 3; k++) d[3 * r + k] = M(r, k);
 }
 
+double visual_chi2(const PinholeCamera &cam, const Vec2 &u, const Vec3 &Xc, double inv_s)
+{
+    Proj proj(u, inv_s, cam);
+    double r[2];
+    proj.eval(Xc, r, nullptr);
+    return r[0] * r[0] + r[1] * r[1];
+}
+
 ceres::Solver::Options solver_options(int iters, bool schur)
 {
     ceres::Solver::Options o;
@@ -271,8 +279,7 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
         const Vec3 Xc = T * point_of(pidx[o.p]);
         if (Xc.z() <= 0) return true;
         const int oc = o.k->f->kps[o.idx].octave;
-        const double th = p.outlier_px * pyr.s[oc];
-        return (cam.project(Xc) - o.k->f->kpu[o.idx]).squaredNorm() > th * th;
+        return visual_chi2(cam, o.k->f->kpu[o.idx], Xc, 1.0 / pyr.s[oc]) > p.outlier_px * p.outlier_px;
     };
 
     ceres::Solver::Summary sum;
@@ -348,8 +355,8 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
         if (!out[j]) {
             const Vec3 Xc = obs[j].k->T_cw * obs[j].p->X;
             const int oc = obs[j].k->f->kps[obs[j].idx].octave;
-            const double th = p.outlier_px * pyr.s[oc];
-            out[j] = Xc.z() <= 0 || (cam.project(Xc) - obs[j].k->f->kpu[obs[j].idx]).squaredNorm() > th * th;
+            out[j] = Xc.z() <= 0 ||
+                     visual_chi2(cam, obs[j].k->f->kpu[obs[j].idx], Xc, 1.0 / pyr.s[oc]) > p.outlier_px * p.outlier_px;
         }
         if (out[j] && !obs[j].p->bad) {
             map.erase_obs(obs[j].p, obs[j].k);
@@ -383,6 +390,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
     kern::KProblem P;
     P.fx = cam.fx, P.fy = cam.fy, P.cx = cam.cx, P.cy = cam.cy;
     P.huber = std::sqrt(p.huber2);
+    P.spherical = cam.spherical_residual();
     const bool inv = p.point == "invdepth";
     P.point_dim = inv ? 1 : 3;
     P.rho_min = 1e-6;
@@ -664,7 +672,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
         const int oc = o.k->f->kps[o.idx].octave;
         const double th = p.outlier_px * pyr.s[oc];
         if (obs_right[j]) return right_err2(pose_of(o.k), point_of(pidx[o.p]), o.k, o.idx) > th * th;
-        return (cam.project(Xc) - o.k->f->kpu[o.idx]).squaredNorm() > th * th;
+        return visual_chi2(cam, o.k->f->kpu[o.idx], Xc, 1.0 / pyr.s[oc]) > p.outlier_px * p.outlier_px;
     };
 
     kern::KOptions ko;
@@ -786,8 +794,8 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
         if (!out[j]) {
             const Vec3 Xc = obs[j].k->T_cw * obs[j].p->X;
             const int oc = obs[j].k->f->kps[obs[j].idx].octave;
-            const double th = p.outlier_px * pyr.s[oc];
-            out[j] = Xc.z() <= 0 || (cam.project(Xc) - obs[j].k->f->kpu[obs[j].idx]).squaredNorm() > th * th;
+            out[j] = Xc.z() <= 0 ||
+                     visual_chi2(cam, obs[j].k->f->kpu[obs[j].idx], Xc, 1.0 / pyr.s[oc]) > p.outlier_px * p.outlier_px;
         }
         if (out[j] && !obs[j].p->bad) {
             map.erase_obs(obs[j].p, obs[j].k);
@@ -828,6 +836,7 @@ static int optimize_pose_kern(Frame &f, const PinholeCamera &cam, const Pyramid 
     if (n3d < 3) return 0;
     kern::KPoseProblem P;
     P.fx = cam.fx, P.fy = cam.fy, P.cx = cam.cx, P.cy = cam.cy, P.huber = std::sqrt(huber2);
+    P.spherical = cam.spherical_residual();
     for (int r = 0; r < 3; r++) {
         for (int c = 0; c < 3; c++) P.R[3 * r + c] = f.T_cw.R(r, c);
         P.t[r] = f.T_cw.t[r];
@@ -885,7 +894,7 @@ static int optimize_pose_kern(Frame &f, const PinholeCamera &cam, const Pyramid 
         for (int i : idx) {
             const Vec3 Xc = f.mps[i]->bearing_only ? Vec3(T.R * f.mps[i]->X) : (T * f.mps[i]->X);
             const int oc = f.f->kps[i].octave;
-            const double chi2 = Xc.z() <= 0 ? 1e9 : (cam.project(Xc) - f.f->kpu[i]).squaredNorm() * pyr.inv_s2[oc];
+            const double chi2 = Xc.z() <= 0 ? 1e9 : visual_chi2(cam, f.f->kpu[i], Xc, 1.0 / pyr.s[oc]);
             outl[i] = chi2 > huber2;
             inliers += !outl[i];
         }
@@ -939,7 +948,7 @@ int optimize_pose(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double
         for (int i : idx) {
             const Vec3 Xc = f.mps[i]->bearing_only ? Vec3(T.R * f.mps[i]->X) : (T * f.mps[i]->X);
             const int oc = f.f->kps[i].octave;
-            const double chi2 = Xc.z() <= 0 ? 1e9 : (cam.project(Xc) - f.f->kpu[i]).squaredNorm() * pyr.inv_s2[oc];
+            const double chi2 = Xc.z() <= 0 ? 1e9 : visual_chi2(cam, f.f->kpu[i], Xc, 1.0 / pyr.s[oc]);
             outl[i] = chi2 > huber2;
             inliers += !outl[i];
         }
@@ -1041,7 +1050,15 @@ BaStats local_ba(Map &map, KeyFrame *kf, const PinholeCamera &cam, const Pyramid
         // preventing points from clustering on one wall in difficult sequences (e.g. V1_03).
         constexpr int GX = 8, GY = 6, NC = GX * GY;
         std::vector<std::vector<std::pair<int, MapPoint *>>> cells(NC + 1);  // cell NC = not in cur KF
-        const double w = std::max(1.0, (double)cam.width), h = std::max(1.0, (double)cam.height);
+        double gx0 = 0.0, gy0 = 0.0;
+        double w = std::max(1.0, (double)cam.width), h = std::max(1.0, (double)cam.height);
+        if (p.grid_valid_roi && cam.valid_radius_px() > 0.0) {
+            const double r = cam.valid_radius_px();
+            gx0 = std::max(0.0, cam.cx - r), gy0 = std::max(0.0, cam.cy - r);
+            const double gx1 = std::min((double)cam.width, cam.cx + r);
+            const double gy1 = std::min((double)cam.height, cam.cy + r);
+            w = std::max(1.0, gx1 - gx0), h = std::max(1.0, gy1 - gy0);
+        }
         for (MapPoint *mp : pts) {
             int fobs = 0;
             for (const auto &o : mp->obs)
@@ -1050,8 +1067,8 @@ BaStats local_ba(Map &map, KeyFrame *kf, const PinholeCamera &cam, const Pyramid
             auto it = mp->obs.find(kf);
             if (it != mp->obs.end() && kf->f && it->second < (int)kf->f->kps.size()) {
                 const auto &pt = kf->f->kps[it->second].pt;
-                const int cx = std::max(0, std::min(GX - 1, (int)(pt.x * GX / w)));
-                const int cy = std::max(0, std::min(GY - 1, (int)(pt.y * GY / h)));
+                const int cx = std::max(0, std::min(GX - 1, (int)((pt.x - gx0) * GX / w)));
+                const int cy = std::max(0, std::min(GY - 1, (int)((pt.y - gy0) * GY / h)));
                 cells[cy * GX + cx].push_back({score, mp});
             } else {
                 cells[NC].push_back({score, mp});
@@ -1188,6 +1205,7 @@ BaStats solve_snapshot_gba(GbaSnapshot *snap, const PinholeCamera &cam, double h
         P.cx = cam.cx;
         P.cy = cam.cy;
         P.huber = std::sqrt(huber2);
+        P.spherical = cam.spherical_residual();
         if (prior_r_deg > 0.0 && prior_p_m > 0.0) {
             P.prior_wr = 1.0 / (prior_r_deg * M_PI / 180.0);
             P.prior_wp = 1.0 / prior_p_m;

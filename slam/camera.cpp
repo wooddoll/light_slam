@@ -8,11 +8,13 @@
 
 namespace ls {
 
-void PinholeCamera::init(const Camera &c, const std::string &kernel, bool kb4_lut, double kb4_max_r, double kb4_max_fov_deg)
+void PinholeCamera::init(const Camera &c, const std::string &kernel, bool kb4_lut, double kb4_max_r, double kb4_max_fov_deg,
+                         bool spherical_residual)
 {
     model_ = c.model;
     kernel_ = kernel;
     kb4_lut_on_ = (kb4_lut && model_ == CamModel::KB4);
+    spherical_residual_ = spherical_residual && model_ == CamModel::KB4;
     kb4_lut_.clear();
     width = c.width, height = c.height;
     fx = c.fx, fy = c.fy, cx = c.cx, cy = c.cy;

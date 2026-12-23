@@ -97,6 +97,24 @@ static void test_jacobians()
             EXPECT((A - N).norm() < 1e-4 * (1 + A.norm()));
         }
     }
+
+    Camera kb = c;
+    kb.model = CamModel::KB4;
+    kb.d[0] = -0.007, kb.d[1] = 0.043, kb.d[2] = -0.041, kb.d[3] = 0.008;
+    PinholeCamera spherical_cam;
+    spherical_cam.init(kb, "own", false, 0.0, 0.0, true);
+    for (int trial = 0; trial < 20; trial++) {
+        const Eigen::Quaterniond q = Eigen::Quaterniond(Eigen::AngleAxisd(0.2 * U(rng), Vec3(U(rng), U(rng), U(rng)).normalized()));
+        double P[7];
+        set_pose(P, q, Vec3(0.1 * U(rng), 0.1 * U(rng), 0.1 * U(rng)));
+        double X[3] = {2.0 * U(rng), 2.0 * U(rng), 3.0 + U(rng)};
+        const Vec2 u = spherical_cam.project(Vec3(U(rng), U(rng), 3.0));
+        const ba::Proj pr(u, 1.0, spherical_cam);
+        ba::ReprojXYZ cost(pr);
+        std::vector<double *> blocks = {P, X};
+        EXPECT((analytic(cost, blocks, 0, true) - numeric(cost, blocks, 0, true)).norm() < 2e-3);
+        EXPECT((analytic(cost, blocks, 1, false) - numeric(cost, blocks, 1, false)).norm() < 2e-3);
+    }
 }
 
 static void test_triangulate()

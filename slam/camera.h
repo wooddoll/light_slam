@@ -17,7 +17,7 @@ namespace ls {
 class PinholeCamera {
 public:
     void init(const Camera &c, const std::string &kernel = "opencv", bool kb4_lut = false,
-              double kb4_max_r = 0.0, double kb4_max_fov_deg = 0.0);
+              double kb4_max_r = 0.0, double kb4_max_fov_deg = 0.0, bool spherical_residual = false);
     std::vector<Vec2> undistort(const std::vector<cv::KeyPoint> &kps) const;
 
     Vec2 project(const Vec3 &Xc) const { return Vec2(fx * Xc.x() / Xc.z() + cx, fy * Xc.y() / Xc.z() + cy); }
@@ -25,6 +25,9 @@ public:
     Vec2 normalize(const Vec2 &u) const { return Vec2((u.x() - cx) / fx, (u.y() - cy) / fy); }
     bool in_bounds(const Vec2 &u) const { return u.x() >= min_x && u.x() < max_x && u.y() >= min_y && u.y() < max_y; }
     double valid_radius_px() const { return valid_r_px_; }
+    bool spherical_residual() const { return spherical_residual_; }
+    bool is_kb4() const { return model_ == CamModel::KB4; }
+    double distortion(int i) const { return d_[i]; }
     bool in_valid_circle(double x, double y, double pad = 0.0) const
     {
         if (valid_r_px_ <= 0.0) return true;
@@ -43,6 +46,7 @@ private:
     CamModel model_ = CamModel::Radtan;
     std::string kernel_ = "opencv";  // M7-8: opencv | own (pure cmath RADTAN/KB4 Newton)
     bool kb4_lut_on_ = false;        // 1D 1024-entry float32 LUT + 1-step Newton polish (4 KB)
+    bool spherical_residual_ = false;
     double kb4_td_max_ = 0.0;
     double kb4_inv_step_ = 0.0;
     double valid_r_px_ = 0.0;        // KB4 circular lens mask radius in level-0 pixels (0 = off)

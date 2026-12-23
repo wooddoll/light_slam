@@ -38,6 +38,7 @@ struct KGbaObs {
 struct KGbaProblem {
     double fx = 0.0, fy = 0.0, cx = 0.0, cy = 0.0;
     double huber = 2.44765;  // sqrt(5.991)
+    bool spherical = false;
     double prior_wr = 0.0;   // 1 / sigma_r (rad), 0 = off
     double prior_wp = 0.0;   // 1 / sigma_p (m), 0 = off
     std::vector<KGbaCam> cams;

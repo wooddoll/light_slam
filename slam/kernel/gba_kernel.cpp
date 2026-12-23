@@ -84,11 +84,50 @@ struct ObsData {
     T u = T(0.0), v = T(0.0), inv_s = T(1.0);
 };
 
+template <class T>
+inline void visual_residual(bool spherical, T fx, T fy, T cx, T cy, const T X[3],
+                            T u, T v, T scale, T *r, T J[6])
+{
+    if (!spherical) {
+        const T iz = T(1.0) / X[2];
+        r[0] = (fx * X[0] * iz + cx - u) * scale;
+        r[1] = (fy * X[1] * iz + cy - v) * scale;
+        if (J) {
+            J[0] = fx * iz * scale, J[1] = T(0.0), J[2] = -fx * X[0] * iz * iz * scale;
+            J[3] = T(0.0), J[4] = fy * iz * scale, J[5] = -fy * X[1] * iz * iz * scale;
+        }
+        return;
+    }
+    const T bx = (u - cx) / fx, by = (v - cy) / fy;
+    const T bl = vsqrt(bx * bx + by * by + T(1.0));
+    const T ox = bx / bl, oy = by / bl, oz = T(1.0) / bl;
+    T e1x = oz, e1z = -ox;
+    const T exn = vsqrt(e1x * e1x + e1z * e1z);
+    if (exn > T(1e-9)) e1x /= exn, e1z /= exn;
+    else e1x = T(1.0), e1z = T(0.0);
+    const T e2x = oy * e1z, e2y = oz * e1x - ox * e1z, e2z = -oy * e1x;
+    const T nl = vsqrt(X[0] * X[0] + X[1] * X[1] + X[2] * X[2]);
+    const T nx = X[0] / nl, ny = X[1] / nl, nz = X[2] / nl;
+    const T fs = vsqrt(fx * fy) * scale;
+    r[0] = (e1x * nx + e1z * nz) * fs;
+    r[1] = (e2x * nx + e2y * ny + e2z * nz) * fs;
+    if (!J) return;
+    const T in = T(1.0) / nl;
+    for (int k = 0; k < 3; k++) {
+        const T nk = k == 0 ? nx : (k == 1 ? ny : nz);
+        const T d0 = (T(k == 0 ? 1.0 : 0.0) - nx * nk) * in;
+        const T d1 = (T(k == 1 ? 1.0 : 0.0) - ny * nk) * in;
+        const T d2 = (T(k == 2 ? 1.0 : 0.0) - nz * nk) * in;
+        J[k] = (e1x * d0 + e1z * d2) * fs;
+        J[3 + k] = (e2x * d0 + e2y * d1 + e2z * d2) * fs;
+    }
+}
+
 // Evaluate total cost (0.5 * sum rho + prior) without building Jacobians.
 template <class T>
 double eval_cost(const std::vector<CamState<T>> &cams, const std::vector<T> &pts,
                  const std::vector<int> &pt_off, const std::vector<ObsData<T>> &obs,
-                 T fx, T fy, T cx, T cy, T huber, T wr, T wp, int *n_behind)
+                 bool spherical, T fx, T fy, T cx, T cy, T huber, T wr, T wp, int *n_behind)
 {
     double cost = 0.0;
     int behind = 0;
@@ -107,11 +146,10 @@ double eval_cost(const std::vector<CamState<T>> &cams, const std::vector<T> &pts
                 behind++;
                 continue;
             }
-            const T iz = T(1.0) / Xc[2];
-            const T r0 = (fx * Xc[0] * iz + cx - o.u) * o.inv_s;
-            const T r1 = (fy * Xc[1] * iz + cy - o.v) * o.inv_s;
+            T r[2];
+            visual_residual<T>(spherical, fx, fy, cx, cy, Xc, o.u, o.v, o.inv_s, r, nullptr);
             T rho, w;
-            huber_eval(r0, r1, huber, rho, w);
+            huber_eval(r[0], r[1], huber, rho, w);
             cost += 0.5 * (double)rho;
         }
     }
@@ -242,7 +280,7 @@ KGbaResult gba_solve(KGbaProblem &prob, const KGbaOptions &opt)
     res.work_bytes = res.idm_bytes + (size_t)np * (6 * 2 + 3 * 3) * sizeof(T) +
                      (size_t)n_valid_obs * (18 * sizeof(T) + sizeof(ObsData<T>) + 1);
 
-    double cost = eval_cost(cams, pts, pt_off, obs, fx, fy, cx, cy, huber, wr, wp, nullptr);
+    double cost = eval_cost(cams, pts, pt_off, obs, prob.spherical, fx, fy, cx, cy, huber, wr, wp, nullptr);
     res.cost0 = cost;
     res.cost1 = cost;
     if (!std::isfinite(cost)) {
@@ -277,25 +315,22 @@ KGbaResult gba_solve(KGbaProblem &prob, const KGbaOptions &opt)
                     Xc[1] += c.t[1];
                     Xc[2] += c.t[2];
                     if (Xc[2] <= T(1e-6)) continue;
-                    const T iz = T(1.0) / Xc[2];
-                    const T iz2 = iz * iz;
-                    const T r0 = (fx * Xc[0] * iz + cx - o.u) * o.inv_s;
-                    const T r1 = (fy * Xc[1] * iz + cy - o.v) * o.inv_s;
+                    T rv[2], P2[6];
+                    visual_residual(prob.spherical, fx, fy, cx, cy, Xc, o.u, o.v, o.inv_s, rv, P2);
+                    const T r0 = rv[0], r1 = rv[1];
                     T rho, w;
                     huber_eval(r0, r1, huber, rho, w);
-
-                    // J_proj (2x3)
-                    const T j00 = fx * iz * o.inv_s, j02 = -fx * Xc[0] * iz2 * o.inv_s;
-                    const T j11 = fy * iz * o.inv_s, j12 = -fy * Xc[1] * iz2 * o.inv_s;
+                    const T j00 = P2[0], j01 = P2[1], j02 = P2[2];
+                    const T j10 = P2[3], j11 = P2[4], j12 = P2[5];
 
                     // Jp (2x3) = J_proj * R
                     T Jp[6];
-                    Jp[0] = j00 * c.R[0] + j02 * c.R[6];
-                    Jp[1] = j00 * c.R[1] + j02 * c.R[7];
-                    Jp[2] = j00 * c.R[2] + j02 * c.R[8];
-                    Jp[3] = j11 * c.R[3] + j12 * c.R[6];
-                    Jp[4] = j11 * c.R[4] + j12 * c.R[7];
-                    Jp[5] = j11 * c.R[5] + j12 * c.R[8];
+                    Jp[0] = j00 * c.R[0] + j01 * c.R[3] + j02 * c.R[6];
+                    Jp[1] = j00 * c.R[1] + j01 * c.R[4] + j02 * c.R[7];
+                    Jp[2] = j00 * c.R[2] + j01 * c.R[5] + j02 * c.R[8];
+                    Jp[3] = j10 * c.R[0] + j11 * c.R[3] + j12 * c.R[6];
+                    Jp[4] = j10 * c.R[1] + j11 * c.R[4] + j12 * c.R[7];
+                    Jp[5] = j10 * c.R[2] + j11 * c.R[5] + j12 * c.R[8];
 
                     // Hpp += Jp^T w Jp, gp -= Jp^T w r
                     Hp[0] += w * (Jp[0] * Jp[0] + Jp[3] * Jp[3]);
@@ -314,11 +349,11 @@ KGbaResult gba_solve(KGbaProblem &prob, const KGbaOptions &opt)
 
                     // Jc (2x6) = [J_proj, -Jp * skew(X)]
                     T Jc[12];
-                    Jc[0] = j00; Jc[1] = T(0.0); Jc[2] = j02;
+                    Jc[0] = j00; Jc[1] = j01; Jc[2] = j02;
                     Jc[3] = Jp[2] * X[1] - Jp[1] * X[2];
                     Jc[4] = Jp[0] * X[2] - Jp[2] * X[0];
                     Jc[5] = Jp[1] * X[0] - Jp[0] * X[1];
-                    Jc[6] = T(0.0); Jc[7] = j11; Jc[8] = j12;
+                    Jc[6] = j10; Jc[7] = j11; Jc[8] = j12;
                     Jc[9]  = Jp[5] * X[1] - Jp[4] * X[2];
                     Jc[10] = Jp[3] * X[2] - Jp[5] * X[0];
                     Jc[11] = Jp[4] * X[0] - Jp[3] * X[1];
@@ -624,7 +659,9 @@ KGbaResult gba_solve(KGbaProblem &prob, const KGbaOptions &opt)
             trial_pts[i] = pts[i] + dx_p[i];
         }
 
-        const double trial_cost = finite_step ? eval_cost(trial_cams, trial_pts, pt_off, obs, fx, fy, cx, cy, huber, wr, wp, nullptr) : 1e300;
+        const double trial_cost = finite_step
+                                      ? eval_cost(trial_cams, trial_pts, pt_off, obs, prob.spherical, fx, fy, cx, cy, huber, wr, wp, nullptr)
+                                      : 1e300;
         const double actual_dec = cost - trial_cost;
         if (finite_step && std::isfinite(trial_cost) && model_dec > 0.0 && actual_dec > 0.0) {
             const double rho = actual_dec / model_dec;

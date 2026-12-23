@@ -131,6 +131,67 @@ inline void compute_brief(const uint8_t *blur, int w, int ix, int iy, const Brie
     }
 }
 
+inline void compute_brief_kb4(const uint8_t *blur, int w, int h, int ix, int iy, const BriefPattern &P,
+                             float fx, float fy, float cx, float cy, const float d[4], uint8_t desc[32])
+{
+    auto sample = [&](float x, float y) -> float {
+        const int x0 = std::max(0, std::min(w - 2, (int)std::floor(x)));
+        const int y0 = std::max(0, std::min(h - 2, (int)std::floor(y)));
+        const float ax = std::max(0.0f, std::min(1.0f, x - (float)x0));
+        const float ay = std::max(0.0f, std::min(1.0f, y - (float)y0));
+        const uint8_t *p = blur + (size_t)y0 * w + x0;
+        const float a = (float)p[0] + ax * (float)(p[1] - p[0]);
+        const float b = (float)p[w] + ax * (float)(p[w + 1] - p[w]);
+        return a + ay * (b - a);
+    };
+    auto to_rect = [&](float x, float y, float &rx, float &ry) {
+        const float mx = (x - cx) / fx, my = (y - cy) / fy;
+        const float td = std::hypot(mx, my);
+        if (td < 1e-6f) {
+            rx = cx, ry = cy;
+            return;
+        }
+        float th = td;
+        for (int i = 0; i < 15; i++) {
+            const float t2 = th * th, t4 = t2 * t2;
+            const float f = th * (1.0f + d[0] * t2 + d[1] * t4 + d[2] * t4 * t2 + d[3] * t4 * t4) - td;
+            const float df = 1.0f + t2 * (3.0f * d[0] + t2 * (5.0f * d[1] + t2 * (7.0f * d[2] + 9.0f * t2 * d[3])));
+            if (!(df > 1e-6f)) break;
+            const float step = f / df;
+            th = std::max(0.0f, std::min(1.569f, th - step));
+            if (std::abs(step) < 1e-7f) break;
+        }
+        const float s = std::tan(th) / td;
+        rx = fx * mx * s + cx, ry = fy * my * s + cy;
+    };
+    auto to_raw = [&](float x, float y, float &rx, float &ry) {
+        const float mx = (x - cx) / fx, my = (y - cy) / fy;
+        const float r = std::hypot(mx, my);
+        if (r < 1e-6f) {
+            rx = cx, ry = cy;
+            return;
+        }
+        const float th = std::atan(r);
+        const float t2 = th * th, t4 = t2 * t2;
+        const float td = th * (1.0f + d[0] * t2 + d[1] * t4 + d[2] * t4 * t2 + d[3] * t4 * t4);
+        const float s = td / r;
+        rx = fx * mx * s + cx, ry = fy * my * s + cy;
+    };
+    float rcx, rcy;
+    to_rect((float)ix, (float)iy, rcx, rcy);
+    for (int b = 0; b < 32; b++) {
+        uint8_t byte = 0;
+        for (int k = 0; k < 8; k++) {
+            const int i = b * 8 + k;
+            float x1, y1, x2, y2;
+            to_raw(rcx + (float)P.dx1[i], rcy + (float)P.dy1[i], x1, y1);
+            to_raw(rcx + (float)P.dx2[i], rcy + (float)P.dy2[i], x2, y2);
+            if (sample(x1, y1) < sample(x2, y2)) byte |= (uint8_t)(1u << k);
+        }
+        desc[b] = byte;
+    }
+}
+
 inline BriefPattern rotate_brief_pattern(const BriefPattern &src, float angle_rad, int max_off)
 {
     BriefPattern dst;
@@ -160,7 +221,7 @@ struct Cand {
 // Separable Shi-Tomasi (3x3 Sobel + 3x3 box sum -> lambda_min) + 3x3 local max + grid NMS
 void detect_gftt_level(const uint8_t *im, int w, int h, int stride, int max_n, float quality, float min_dist, int border,
                        const FeatTrack *tracks, int n_tracks, float inv_scale, float mask_cx, float mask_cy, float mask_r,
-                       Arena &A, std::vector<Cand> *out, unsigned long long *ops)
+                       float grid_valid_roi, Arena &A, std::vector<Cand> *out, unsigned long long *ops)
 {
     out->clear();
     const int margin = std::max(border, 2);
@@ -309,12 +370,36 @@ void detect_gftt_level(const uint8_t *im, int w, int h, int stride, int max_n, f
     }
 
     out->reserve((size_t)max_n);
-    for (const Cand &c : cands) {
+    std::vector<char> used(cands.size(), 0);
+    if (grid_valid_roi > 0.0f && use_circle) {
+        constexpr int GX = 8, GY = 6, NC = GX * GY;
+        const float x0 = std::max(0.0f, mcx - mr);
+        const float y0 = std::max(0.0f, mcy - mr);
+        const float rw = std::max(1.0f, std::min((float)w - 1.0f, mcx + mr) - x0);
+        const float rh = std::max(1.0f, std::min((float)h - 1.0f, mcy + mr) - y0);
+        const int grid_n = std::max(1, std::min(max_n, (int)std::lround(max_n * grid_valid_roi)));
+        const int cell_cap = std::max(1, (int)std::ceil(1.5f * (float)grid_n / (float)NC));
+        std::vector<int> cell_n(NC, 0);
+        for (size_t i = 0; i < cands.size() && (int)out->size() < grid_n; i++) {
+            const Cand &c = cands[i];
+            const float fx = (float)c.x, fy = (float)c.y;
+            if (used[i] || blocked(fx, fy)) continue;
+            const int gx = std::max(0, std::min(GX - 1, (int)((fx - x0) * GX / rw)));
+            const int gy = std::max(0, std::min(GY - 1, (int)((fy - y0) * GY / rh)));
+            const int ci = gy * GX + gx;
+            if (cell_n[ci] >= cell_cap) continue;
+            mark_pt(fx, fy);
+            out->push_back(c);
+            used[i] = 1;
+            cell_n[ci]++;
+        }
+    }
+    for (size_t i = 0; i < cands.size() && (int)out->size() < max_n; i++) {
+        const Cand &c = cands[i];
         const float fx = (float)c.x, fy = (float)c.y;
-        if (blocked(fx, fy)) continue;
+        if (used[i] || blocked(fx, fy)) continue;
         mark_pt(fx, fy);
         out->push_back(c);
-        if ((int)out->size() >= max_n) break;
     }
 
     A.release(mark);
@@ -381,7 +466,7 @@ void feat_extract_gftt_brief(const uint8_t *img, int w, int h, int stride, const
         cands.clear();
         if (nl > 0)
             detect_gftt_level(lim, lw, lh, lstr, nl, opt.quality, opt.min_dist, opt.border, tracks, n_tracks, inv_sc,
-                              opt.mask_cx, opt.mask_cy, opt.mask_r, A, &cands, p_det);
+                              opt.mask_cx, opt.mask_cy, opt.mask_r, opt.grid_valid_roi, A, &cands, p_det);
 
         // Blur active level once for upright 256-bit BRIEF
         const bool need_blur = (!cands.empty()) || (oct == 0 && n_tracks > 0);
@@ -409,7 +494,11 @@ void feat_extract_gftt_brief(const uint8_t *img, int w, int h, int stride, const
                     kp.response = 0.0f;
                     kp.octave = 0;
                     kp.track_id = i;
-                    compute_brief(blur, lw, ix, iy, *pat_ptr, kp.desc);
+                    if (opt.kb4_patch)
+                        compute_brief_kb4(blur, lw, lh, ix, iy, *pat_ptr, opt.cam_fx * inv_sc, opt.cam_fy * inv_sc,
+                                         opt.cam_cx * inv_sc, opt.cam_cy * inv_sc, opt.cam_d, kp.desc);
+                    else
+                        compute_brief(blur, lw, ix, iy, *pat_ptr, kp.desc);
                     out->push_back(kp);
                     if (p_desc) *p_desc += 256ULL;
                 }
@@ -424,7 +513,11 @@ void feat_extract_gftt_brief(const uint8_t *img, int w, int h, int stride, const
                 kp.response = c.resp;
                 kp.octave = oct;
                 kp.track_id = -1;
-                compute_brief(blur, lw, c.x, c.y, *pat_ptr, kp.desc);
+                if (opt.kb4_patch)
+                    compute_brief_kb4(blur, lw, lh, c.x, c.y, *pat_ptr, opt.cam_fx * inv_sc, opt.cam_fy * inv_sc,
+                                     opt.cam_cx * inv_sc, opt.cam_cy * inv_sc, opt.cam_d, kp.desc);
+                else
+                    compute_brief(blur, lw, c.x, c.y, *pat_ptr, kp.desc);
                 out->push_back(kp);
                 if (p_desc) *p_desc += 256ULL;
             }

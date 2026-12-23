@@ -19,7 +19,11 @@ struct FeatOptions {
     float scale = 1.2f;      // octave scale factor (1.2^oct)
     int border = 18;         // border margin at detection level (15 BRIEF half + 2 blur + 1)
     bool count_ops = false;  // record ops into g_ops[PH_FEAT_DETECT / PH_FEAT_DESC]
+    float grid_valid_roi = 0.0f;  // fraction selected with per-cell caps in the valid-circle bounding box
     float brief_angle = 0.0f;  // BRIEF patch rotation angle (rad, 0 = upright; gravity-aligned when non-zero)
+    bool kb4_patch = false;     // sample BRIEF pairs on a rectified pinhole patch
+    float cam_fx = 0.0f, cam_fy = 0.0f, cam_cx = 0.0f, cam_cy = 0.0f;
+    float cam_d[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float mask_cx = 0.0f, mask_cy = 0.0f, mask_r = 0.0f;  // circular lens mask at level 0 (mask_r <= 0 = off)
 };
 

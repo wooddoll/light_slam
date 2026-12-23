@@ -62,10 +62,36 @@ public:
 struct Proj {
     Vec2 u;
     double inv_s, fx, fy, cx, cy;
-    Proj(const Vec2 &u, double inv_s, const PinholeCamera &c) : u(u), inv_s(inv_s), fx(c.fx), fy(c.fy), cx(c.cx), cy(c.cy) {}
+    bool spherical;
+    Vec3 obs, e1, e2;
+    double fs;
+    Proj(const Vec2 &u, double inv_s, const PinholeCamera &c)
+        : u(u), inv_s(inv_s), fx(c.fx), fy(c.fy), cx(c.cx), cy(c.cy), spherical(c.spherical_residual()),
+          fs(std::sqrt(fx * fy))
+    {
+        if (!spherical) return;
+        obs = Vec3((u.x() - cx) / fx, (u.y() - cy) / fy, 1.0).normalized();
+        const double exn = std::hypot(obs.x(), obs.z());
+        if (exn > 1e-9) e1 = Vec3(obs.z(), 0.0, -obs.x()) / exn;
+        else e1 = Vec3::UnitX();
+        e2 = obs.cross(e1);
+    }
     // residual and d r / d Xc (2x3)
     void eval(const Vec3 &Xc, double *r, Eigen::Matrix<double, 2, 3> *J) const
     {
+        if (spherical) {
+            const double n = Xc.norm();
+            const Vec3 ray = Xc / n;
+            const double scale = fs * inv_s;
+            r[0] = e1.dot(ray) * scale;
+            r[1] = e2.dot(ray) * scale;
+            if (J) {
+                const Mat3 D = (Mat3::Identity() - ray * ray.transpose()) / n;
+                J->row(0) = (e1.transpose() * D) * scale;
+                J->row(1) = (e2.transpose() * D) * scale;
+            }
+            return;
+        }
         const double iz = 1.0 / Xc.z();
         r[0] = (fx * Xc.x() * iz + cx - u.x()) * inv_s;
         r[1] = (fy * Xc.y() * iz + cy - u.y()) * inv_s;

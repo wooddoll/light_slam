@@ -51,6 +51,7 @@ struct BaParams {
     int max_pts_grid = 0;
     // dev_plan 2.10: interleave Middle & Far before Close within each 8x6 grid cell (needs ba.max_pts_grid > 0)
     bool grid_depth_bal = false;
+    bool grid_valid_roi = false;  // fit the 8x6 grid to the valid circular camera-mask bounds
     // Powell Dogleg trust-region solver (reuses Schur/LDLT on rejected steps; default off = LM)
     int dogleg = 0;  // 1 = camera-space trust region, 2 = full-space (points inside the radius)
 };
