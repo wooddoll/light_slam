@@ -171,6 +171,7 @@ struct SystemParams {
     double vi_ba_acc_w_k = 1.0;                // > 1: multiply acc_w (ba random walk) in local BA
     double vi_ba_acc_w_s = 0.0;                // > 0: apply vi_ba_acc_w_k only within this many seconds after vi_init
     double vi_ba_bnd_wa_k = 1.0;               // > 1: relax ba random-walk weight wa /= k on fixed-predecessor boundary factor
+    double vi_ba_gap_rec_s = 0.0;              // > 0: gate vi_ba_acc_w_k / vi_ba_bnd_wa_k to only N seconds after a gap or reloc
     double vi_ba_imu_huber = 0.0;              // > 0: Huber delta on 15-DoF IMU factors in local BA (0 = L2)
     int vi_ba_fixed_max = -1;                  // >= 0: cap fixed_kfs in local_ba when vi.ba is active
     double vi_init_ba_prior = 0.0;             // > 0: MAP prior sigma on ba in vi_init_align (when estimate_ba)
@@ -499,6 +500,7 @@ private:
     std::deque<ImuSample> vi_imu_;
     bool vi_done_ = false;
     double vi_init_t_ = 0.0;
+    double vi_gap_rec_until_ = 0.0;
     double vi_next_check_ = 0;
     double vi_ex_log_t_ = -1e18;  // vi.init_excite: last "waiting" event
     bool vi_prov_ = false;        // vi.scale_prov: the map scale is provisional

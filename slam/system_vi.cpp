@@ -478,9 +478,11 @@ void System::vi_propagate(KeyFrame *prev, KeyFrame *kf)
             kf->ba = prev->ba, kf->bg = prev->bg;
             kf->has_imu = true;
             kf->imu_gap = true;
+            if (p_.vi_ba_gap_rec_s > 0.0) vi_gap_rec_until_ = std::max(vi_gap_rec_until_, kf->t + p_.vi_ba_gap_rec_s);
             return;
         }
         kf->imu_gap = true;
+        if (p_.vi_ba_gap_rec_s > 0.0) vi_gap_rec_until_ = std::max(vi_gap_rec_until_, kf->t + p_.vi_ba_gap_rec_s);
     }
     const std::vector<ImuSample> imu = vi_imu_to(kf->t);
     ImuPreint pre;
@@ -491,6 +493,7 @@ void System::vi_propagate(KeyFrame *prev, KeyFrame *kf)
     if (prev->imu_gap && dt <= p_.vi_ba_max_dt) {
         prev->imu_gap = false;
         kf->imu_after_gap = true;
+        if (p_.vi_ba_gap_rec_s > 0.0) vi_gap_rec_until_ = std::max(vi_gap_rec_until_, kf->t + p_.vi_ba_gap_rec_s);
         if (p_.vi_gap_propagate == 3 && pre.dt > 1e-3) {
             const SE3 T_prev = prev->T_cw.inv() * cam_.T_bc.inv();
             const SE3 T_cur = kf->T_cw.inv() * cam_.T_bc.inv();

@@ -18,10 +18,10 @@
   - `kf.decouple`: stereo UZH `forward_7` 붕괴(`sdrift90` 73%)는 KF 17→7/s로 local BA 자유 KF 15→5로 줄어 생기는 발산(GBA·루프·병합 꺼도 51.7%). stereo 프리셋은 `kf.decouple=0` 필요, UGV 적용은 리셋·RPE 악화로 기각. 근본 수정 후보: local BA 창 크기 기반 KF 조건.
   - `vi.gap_propagate=3`: UAV 섭동 100 붕괴 4→0·리셋 77→72, 단 `MH_03` `rpe1` p50 2.88→5.25%. 클린 무변화. 보류.
   - UAV 섭동 100 기준선(`uav_b_g103`, `combo_b` 이전 기준선) 붕괴 4건(V1_02 ×2, MH_05, V1_03) — `GP3`로 4→0 해소 확인 및 현행 `combo_b`(`sys.async=0`) 기준선 붕괴 0으로 아래 항목에 통합.
-- [ ] **`[채택 보류 · 원인 규명 완료]` UAV IMU 인자 시간 상한 및 상태 체인 복구 (2026-12-22~23):**
-  - 2026-12-23 `LS_BA_IMU_SHADOW` 동일 BA 입력 대조로 `MH_03` 거리 과대추정(+5.1%)의 직접 원인이 **미수렴 `ba`(초기 `0` vs GT `0.15 m/s²`) + 고정 선행 KF 경계의 `acc_w=3e-3` 수렴 지연(15~40 s)**임을 규명.
-  - 상시 완화 후보 `vi.ba_acc_w_k=10` / `vi.ba_bnd_wa_k=20`은 `MH_03`/`MH_05`/`V1_02` 파일럿을 크게 개선했으나 전체 클린 32종(96 runs)에서 저여기 구간(`indoor_forward_6/9`, `V2_01`, UGV `cafe1-2`/`office1-4`) `ba`–스케일 공선성 악화로 **기각**(기본 `1.0` 유지). [판정 보고서](../results/M7/judge_ba_accw_20261223_report.md), [검증 보고서](../reports/uav_imu_gap_20261222.md)
-  - 다음 후보: 상시 완화가 아니라 **충분한 회전·가속 여기(가관측성 게이트)가 확보된 창에서만 제한적으로 `ba` 수렴을 허용**하는 조건부 완화(또는 `ba` norm prior 병행) 검토.
+- [ ] **`[섭동 100회 PASS · 클린 16종 최종 확인 대기]` UAV IMU 인자 시간 상한 및 상태 체인 복구 (2026-12-22~24):**
+  - 2026-12-23 `LS_BA_IMU_SHADOW` 동일 BA 입력 대조로 `MH_03` 거리 과대추정(+5.1%)의 직접 원인이 **미수렴 `ba`(초기 `0` vs GT `0.15 m/s²`) + 고정 선행 KF 경계의 `acc_w=3e-3` 수렴 지연(15~40 s)**임을 규명. 상시 완화는 저여기 구간 악화로 기각([판정 보고서](../results/M7/judge_ba_accw_20261223_report.md)).
+  - **2026-12-24 해결 (`vi.ba_gap_rec_s=15`):** gap/재위치 직후 15초 동안만 `vi.ba_bnd_wa_k=20`을 활성화하는 게이트(`gp3_b20_15s`: `vi.gap_propagate=3, vi.ba_bnd_wa_k=20, vi.ba_gap_rec_s=15`)로 **UAV 섭동 100회 PASS** — **붕괴 `3 → 0`**(`V1_02` 최악 `sdrift90 41.8→5.5%`, `MH_05 23.6→6.1%`), **리셋 `74(36) → 72(33)`**, `MH_03` RPE p50 `2.87→2.95%`(p90 `5.34→4.99%`, ATE `0.040→0.033 m`), 전체 중앙값 RPE1 `4.32→4.22%` / p90 `8.39→7.71%` / `ate6_se3 0.152→0.144 m`, 루프 FA율 `1.81→1.76%` ([판정 보고서](../results/M7/judge_gap_rec_20261224_report.md), [검증 보고서](../reports/uav_imu_gap_20261222.md)).
+  - 남은 확인: 동일 바이너리 UAV 클린 16종 회귀 확인 후 `config/uav_imu_mono.cfg` 채택 확정.
 - [ ] **`[개선 여지]` Sparse Stereo 잔여 과제 (`stereo.enable=1`, `handoff.md` §8):**
   - **현상:** mono 대비 EuRoC `ate6` ×0.36·리셋 `9→2`로 큰 이득이나, 남은 섭동 리셋 57건이 전부 `V2_03`에 집중, `MH_05` coverage `0.93→0.77` 하락, KF 비용 `stereo_ms` ~65 ms 과다.
   - **확인/개선:** `V2_03`·`MH_05` 원인 분석, `stereo_ms` 단축, `stereo.new_max`·`stereo.ba` 전체 A/B.

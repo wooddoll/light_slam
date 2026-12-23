@@ -694,6 +694,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                 vi_last_check_ = 0;
                 vi_check_after_t_ = cur_.t;
                 vi_next_check_ = cur_.t + std::max(p_.vi_check_s, p_.vi_init_s);
+                if (p_.vi_ba_gap_rec_s > 0.0) vi_gap_rec_until_ = std::max(vi_gap_rec_until_, kf->t + p_.vi_ba_gap_rec_s);
                 lost_reloc_hit_ = false;
             } else if (vi_done_ && p_.vi_ba) {
                 vi_propagate(prev_kf, kf);
@@ -1203,6 +1204,7 @@ void System::reset(const std::string &reason)
     n_suspect_ = 0;
     vi_done_ = false;
     vi_init_t_ = 0.0;
+    vi_gap_rec_until_ = 0.0;
     vi_prov_ = false;
     vi_scale_ok_ = false;
     vi_check_after_t_ = 0;
