@@ -162,6 +162,26 @@ void System::local_mapping(KeyFrame *kf)
         }
         if (use_imu) out_->value("ba_imu", st.n_imu);
         if (use_imu) n_ba_imu_gap_ += st.n_imu_gap;
+        if (use_imu && p_.vi_ba_gap_rec_s > 0.0 && p_.vi_ba_gap_rec_stop_k > 0 &&
+            vi_gap_rec_until_ > 0.0 && kf->t <= vi_gap_rec_until_ && !st.rejected && st.n_imu > 0 && kf->has_imu) {
+            if (kf->v.norm() > 0.3) {
+                if (vi_gap_rec_has_ba_) {
+                    const double dba = (kf->ba - vi_gap_rec_last_ba_).norm();
+                    if (dba < p_.vi_ba_gap_rec_eps) {
+                        if (++vi_gap_rec_stable_ >= p_.vi_ba_gap_rec_stop_k) {
+                            vi_gap_rec_until_ = 0.0;
+                            vi_gap_rec_stable_ = 0;
+                            vi_gap_rec_has_ba_ = false;
+                            if (out_) out_->event("vi gap rec converged at %.3f (dba %.4f)\n", kf->t, dba);
+                        }
+                    } else {
+                        vi_gap_rec_stable_ = 0;
+                    }
+                }
+                vi_gap_rec_last_ba_ = kf->ba;
+                vi_gap_rec_has_ba_ = true;
+            }
+        }
         out_->value("ba_ms", ms_since(t0));
         out_->value("ba_free", st.n_free);
         out_->value("ba_fixed", st.n_fixed);

@@ -171,7 +171,10 @@ struct SystemParams {
     double vi_ba_acc_w_k = 1.0;                // > 1: multiply acc_w (ba random walk) in local BA
     double vi_ba_acc_w_s = 0.0;                // > 0: apply vi_ba_acc_w_k only within this many seconds after vi_init
     double vi_ba_bnd_wa_k = 1.0;               // > 1: relax ba random-walk weight wa /= k on fixed-predecessor boundary factor
-    double vi_ba_gap_rec_s = 0.0;              // > 0: gate vi_ba_acc_w_k / vi_ba_bnd_wa_k to only N seconds after a gap or reloc
+    double vi_ba_gap_rec_s = 0.0;              // > 0: gate vi_ba_acc_w_k / vi_ba_bnd_wa_k to at most N seconds after a gap or reloc
+    int vi_ba_gap_rec_stop_k = 0;              // > 0: early-stop gap recovery once |dba| < eps for K consecutive moving KFs
+    double vi_ba_gap_rec_eps = 0.005;          // m/s^2 threshold for vi_ba_gap_rec_stop_k
+    bool vi_ba_gap_rec_reloc = false;          // true: also trigger gap recovery on reloc_prev / submap relocalization
     double vi_ba_imu_huber = 0.0;              // > 0: Huber delta on 15-DoF IMU factors in local BA (0 = L2)
     int vi_ba_fixed_max = -1;                  // >= 0: cap fixed_kfs in local_ba when vi.ba is active
     double vi_init_ba_prior = 0.0;             // > 0: MAP prior sigma on ba in vi_init_align (when estimate_ba)
@@ -501,6 +504,16 @@ private:
     bool vi_done_ = false;
     double vi_init_t_ = 0.0;
     double vi_gap_rec_until_ = 0.0;
+    int vi_gap_rec_stable_ = 0;
+    bool vi_gap_rec_has_ba_ = false;
+    Vec3 vi_gap_rec_last_ba_ = Vec3::Zero();
+    void trigger_vi_gap_rec(double t) {
+        if (p_.vi_ba_gap_rec_s > 0.0) {
+            vi_gap_rec_until_ = std::max(vi_gap_rec_until_, t + p_.vi_ba_gap_rec_s);
+            vi_gap_rec_stable_ = 0;
+            vi_gap_rec_has_ba_ = false;
+        }
+    }
     double vi_next_check_ = 0;
     double vi_ex_log_t_ = -1e18;  // vi.init_excite: last "waiting" event
     bool vi_prov_ = false;        // vi.scale_prov: the map scale is provisional
