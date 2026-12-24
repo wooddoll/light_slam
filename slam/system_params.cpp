@@ -151,8 +151,8 @@ void SystemParams::declare(Config *c)
     c->declare("vi.ba_acc_w_s", "0", "vi.ba: apply vi.ba_acc_w_k only within this many seconds after vi_init (0 = always)");
     c->declare("vi.ba_bnd_wa_k", "1", "vi.ba: relax ba random-walk weight (wa /= k) on fixed-predecessor boundary IMU factor (1 = off)");
     c->declare("vi.ba_gap_rec_s", "0", "vi.ba: gate vi.ba_acc_w_k / vi.ba_bnd_wa_k to at most N seconds after a vi_propagate gap or relocalization (0 = ungated)");
-    c->declare("vi.ba_gap_rec_stop_k", "0", "vi.ba: early-stop gap recovery once |dba| < vi.ba_gap_rec_eps for K consecutive moving KFs (0 = timer only)");
-    c->declare("vi.ba_gap_rec_eps", "0.005", "vi.ba: |dba| convergence threshold (m/s^2) for vi.ba_gap_rec_stop_k");
+    c->declare("vi.ba_gap_rec_stop_k", "0", "vi.ba: early-stop gap recovery once observable (rot>=15deg, dv>=1.0m/s) & VI-consistent for K consecutive KFs (0 = timer only)");
+    c->declare("vi.ba_gap_rec_eps", "0.03", "vi.ba: max relative VI displacement error for vi.ba_gap_rec_stop_k (default 0.03 = 3%)");
     c->declare("vi.ba_gap_rec_reloc", "0", "vi.ba: also trigger gap recovery on reloc_prev / submap relocalization (1 = on)");
     c->declare("vi.ba_imu_huber", "0", "vi.ba: Huber loss delta on 15-DoF IMU factors (0 = L2; chi2_15 95% = 5.0)");
     c->declare("vi.ba_gyr_k", "7", "vi.ba: gyro white noise inflation over the EuRoC datasheet 1.6968e-4 (imu_noise_default: 7)");

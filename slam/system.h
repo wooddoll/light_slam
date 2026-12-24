@@ -172,8 +172,8 @@ struct SystemParams {
     double vi_ba_acc_w_s = 0.0;                // > 0: apply vi_ba_acc_w_k only within this many seconds after vi_init
     double vi_ba_bnd_wa_k = 1.0;               // > 1: relax ba random-walk weight wa /= k on fixed-predecessor boundary factor
     double vi_ba_gap_rec_s = 0.0;              // > 0: gate vi_ba_acc_w_k / vi_ba_bnd_wa_k to at most N seconds after a gap or reloc
-    int vi_ba_gap_rec_stop_k = 0;              // > 0: early-stop gap recovery once |dba| < eps for K consecutive moving KFs
-    double vi_ba_gap_rec_eps = 0.005;          // m/s^2 threshold for vi_ba_gap_rec_stop_k
+    int vi_ba_gap_rec_stop_k = 0;              // > 0: early-stop gap recovery once observable (rot+dv) & VI-consistent for K KFs
+    double vi_ba_gap_rec_eps = 0.03;           // max relative VI displacement error for vi_ba_gap_rec_stop_k (default 3%)
     bool vi_ba_gap_rec_reloc = false;          // true: also trigger gap recovery on reloc_prev / submap relocalization
     double vi_ba_imu_huber = 0.0;              // > 0: Huber delta on 15-DoF IMU factors in local BA (0 = L2)
     int vi_ba_fixed_max = -1;                  // >= 0: cap fixed_kfs in local_ba when vi.ba is active
@@ -505,13 +505,18 @@ private:
     double vi_init_t_ = 0.0;
     double vi_gap_rec_until_ = 0.0;
     int vi_gap_rec_stable_ = 0;
-    bool vi_gap_rec_has_ba_ = false;
-    Vec3 vi_gap_rec_last_ba_ = Vec3::Zero();
+    bool vi_gap_rec_has_prev_ = false;
+    double vi_gap_rec_rot_deg_ = 0.0;
+    double vi_gap_rec_dv_ = 0.0;
+    Mat3 vi_gap_rec_last_R_ = Mat3::Identity();
+    Vec3 vi_gap_rec_last_v_ = Vec3::Zero();
     void trigger_vi_gap_rec(double t) {
         if (p_.vi_ba_gap_rec_s > 0.0) {
             vi_gap_rec_until_ = std::max(vi_gap_rec_until_, t + p_.vi_ba_gap_rec_s);
             vi_gap_rec_stable_ = 0;
-            vi_gap_rec_has_ba_ = false;
+            vi_gap_rec_has_prev_ = false;
+            vi_gap_rec_rot_deg_ = 0.0;
+            vi_gap_rec_dv_ = 0.0;
         }
     }
     double vi_next_check_ = 0;

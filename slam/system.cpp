@@ -1206,7 +1206,9 @@ void System::reset(const std::string &reason)
     vi_init_t_ = 0.0;
     vi_gap_rec_until_ = 0.0;
     vi_gap_rec_stable_ = 0;
-    vi_gap_rec_has_ba_ = false;
+    vi_gap_rec_has_prev_ = false;
+    vi_gap_rec_rot_deg_ = 0.0;
+    vi_gap_rec_dv_ = 0.0;
     vi_prov_ = false;
     vi_scale_ok_ = false;
     vi_check_after_t_ = 0;

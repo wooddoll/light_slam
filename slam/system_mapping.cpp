@@ -164,22 +164,48 @@ void System::local_mapping(KeyFrame *kf)
         if (use_imu) n_ba_imu_gap_ += st.n_imu_gap;
         if (use_imu && p_.vi_ba_gap_rec_s > 0.0 && p_.vi_ba_gap_rec_stop_k > 0 &&
             vi_gap_rec_until_ > 0.0 && kf->t <= vi_gap_rec_until_ && !st.rejected && st.n_imu > 0 && kf->has_imu) {
-            if (kf->v.norm() > 0.3) {
-                if (vi_gap_rec_has_ba_) {
-                    const double dba = (kf->ba - vi_gap_rec_last_ba_).norm();
-                    if (dba < p_.vi_ba_gap_rec_eps) {
-                        if (++vi_gap_rec_stable_ >= p_.vi_ba_gap_rec_stop_k) {
-                            vi_gap_rec_until_ = 0.0;
+            const SE3 T_wb_j = kf->T_cw.inv() * cam_.T_bc.inv();
+            if (vi_gap_rec_has_prev_) {
+                const double drot = Eigen::AngleAxisd(vi_gap_rec_last_R_.transpose() * T_wb_j.R).angle() * 180.0 / M_PI;
+                const double dvn = (kf->v - vi_gap_rec_last_v_).norm();
+                if (std::isfinite(drot)) vi_gap_rec_rot_deg_ += drot;
+                if (std::isfinite(dvn)) vi_gap_rec_dv_ += dvn;
+            }
+            vi_gap_rec_last_R_ = T_wb_j.R;
+            vi_gap_rec_last_v_ = kf->v;
+            vi_gap_rec_has_prev_ = true;
+
+            // Observability gate: require both orientation change (>=15 deg) and velocity excitation (>=1.0 m/s)
+            // before testing Visual-IMU consistency for recovery completion.
+            if (vi_gap_rec_rot_deg_ >= 15.0 && vi_gap_rec_dv_ >= 1.0 && !kf->imu_break) {
+                KeyFrame *kp = nullptr;
+                for (KeyFrame *k : ib.chain)
+                    if (k != kf && !k->bad && k->has_imu && k->t < kf->t && (!kp || k->t > kp->t)) kp = k;
+                if (kp && kf->t - kp->t > 1e-3 && kf->t - kp->t <= p_.vi_ba_max_dt) {
+                    ImuPreint pre;
+                    if (preintegrate(ibuf, kp->t, kf->t, kp->ba, kp->bg, imu_noise_default(), &pre)) {
+                        const SE3 T_wb_i = kp->T_cw.inv() * cam_.T_bc.inv();
+                        const Vec3 G(0, 0, -9.81);
+                        const double dt = pre.dt;
+                        const Vec3 p_imu = T_wb_i.t + kp->v * dt + 0.5 * G * dt * dt + T_wb_i.R * pre.dp;
+                        const Vec3 v_imu = kp->v + G * dt + T_wb_i.R * pre.dv;
+                        const double step = (T_wb_j.t - T_wb_i.t).norm();
+                        const double rel_p = (T_wb_j.t - p_imu).norm() / std::max(step, 0.25);
+                        const double err_v = (kf->v - v_imu).norm();
+                        if (rel_p < p_.vi_ba_gap_rec_eps && err_v < 0.08) {
+                            if (++vi_gap_rec_stable_ >= p_.vi_ba_gap_rec_stop_k) {
+                                vi_gap_rec_until_ = 0.0;
+                                vi_gap_rec_stable_ = 0;
+                                vi_gap_rec_has_prev_ = false;
+                                if (out_)
+                                    out_->event("vi gap rec healthy at %.3f (rot %.1f deg, dv %.2f m/s, rel %.3f, dve %.3f)\n",
+                                                kf->t, vi_gap_rec_rot_deg_, vi_gap_rec_dv_, rel_p, err_v);
+                            }
+                        } else {
                             vi_gap_rec_stable_ = 0;
-                            vi_gap_rec_has_ba_ = false;
-                            if (out_) out_->event("vi gap rec converged at %.3f (dba %.4f)\n", kf->t, dba);
                         }
-                    } else {
-                        vi_gap_rec_stable_ = 0;
                     }
                 }
-                vi_gap_rec_last_ba_ = kf->ba;
-                vi_gap_rec_has_ba_ = true;
             }
         }
         out_->value("ba_ms", ms_since(t0));
