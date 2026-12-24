@@ -147,6 +147,18 @@ Vec3 v3(const double *x) { return Vec3(x[0], x[1], x[2]); }
 
 }  // namespace
 
+bool imu_samples_cover(const std::vector<ImuSample> &imu, double t0, double t1, double max_sample_dt)
+{
+    if (imu.size() < 2 || !(imu.front().t <= t0 && t0 < t1 && t1 <= imu.back().t && max_sample_dt > 0)) return false;
+    auto b = std::upper_bound(imu.begin(), imu.end(), t0, [](double t, const ImuSample &s) { return t < s.t; });
+    for (auto a = b - 1; b != imu.end(); ++a, ++b) {
+        const double dt = b->t - a->t;
+        if (!(dt > 0 && dt <= max_sample_dt)) return false;
+        if (b->t >= t1) return true;
+    }
+    return false;
+}
+
 bool preintegrate(const std::vector<ImuSample> &imu, double t0, double t1, const Vec3 &ba, const Vec3 &bg,
                   const ImuNoise &n, ImuPreint *out)
 {

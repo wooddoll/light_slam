@@ -282,7 +282,7 @@ GT가 있는 회귀 실험에서만 다음을 수렴의 충분조건으로 기�
 | K3 GT join | `results/runs/gap_gt_candidate_20261224/k3/gt_join` |
 | GT 분석기 | [`tools/gap_gt_check.py`](../tools/gap_gt_check.py) |
 
-§13~16은 별도 실험 작업본에서 얻은 결과다. 아래 명령은 해당 실험 코드·스크립트와 데이터셋이 있는 환경에서 실행한다. `results/runs/`의 원본 로그와 CSV는 로컬 산출물이며, 해당 경로와 명령만으로 배포판에서 재현할 수 있다는 뜻은 아니다.
+§13~17의 코드·스크립트와 요약 CSV는 저장소에 포함한다. 데이터셋과 `results/runs/`의 원본 궤적·로그는 포함하지 않는다. 새 환경에서는 [데이터셋 경로](datasets.md)를 준비한 뒤 아래 재생 명령으로 원본을 다시 생성한다. 이미 실행한 수치만 확인하려면 [`results/M7/imu_recovery_20261224/`](../results/M7/imu_recovery_20261224/)를 참고한다.
 
 ## 13. 정상 가중치 복귀를 검증하는 Shadow 파일럿
 
@@ -300,7 +300,7 @@ python3 tools/gap_recovery_probe.py results/runs/recovery_probe_replay
 
 `LS_REC_BASELINE=1`은 shadow를 끈 재실행과 `traj.txt`·`kf_traj.txt`를 비교한다. 분석기는 `cases.csv`, `probes.csv`, `episodes.csv`를 생성하며 판정 불가·감사 불가를 실패나 통과와 별도로 남긴다.
 
-2026-12-24 수집(`results/runs/recovery_probe_20261224`): 8개 시나리오를 shadow on/off로 각각 실행했으며 궤적과 KF 궤적 모두 8/8 바이트 동일했다. 실제 트리거별로 집계했고, 새 트리거·reset 등으로 15초에 도달하지 않은 구간은 타이머 비교에서 제외했다.
+2026-12-24 수집([shadow 에피소드 CSV](../results/M7/imu_recovery_20261224/shadow/episodes.csv)): 8개 시나리오를 shadow on/off로 각각 실행했으며 궤적과 KF 궤적 모두 8/8 바이트 동일했다. 실제 트리거별로 집계했고, 새 트리거·reset 등으로 15초에 도달하지 않은 구간은 타이머 비교에서 제외했다.
 
 | 구분 | 시나리오 / 기록된 구간 | 조기 후보의 다음 GT 구간 | 15초 만료 뒤 다음 GT 구간 |
 |---|---:|---|---|
@@ -321,11 +321,11 @@ UZH의 암전 두 건에서는 실제 게이트가 발동하지 않았으므로 
 그다음 별도 구간에서 동결한 정상 가중치 상태의 IMU 예측을 스테레오와 대조한다. 위치·회전의 절대 오차와 완화 대비 악화 허용치를 모두 만족해야 한다. 신뢰할 만한 스테레오와 불일치하면 bias 정보 부족과 별도로 `prediction_disagrees`를 기록한다. GT는 별도 감사에만 쓰며, 스테레오 이동 거리 자체의 GT 오차도 `stereo_gt_error`에 기록한다. 이 단계까지 통과해도 현재 도구는 후보 시점부터 장기간 정상 BA를 적용하는 폐루프 검증은 하지 않는다.
 
 ```bash
-python3 tools/gap_recovery_probe.py results/runs/recovery_probe_20261224 --independent
+python3 tools/gap_recovery_probe.py results/runs/recovery_probe_replay --independent
 python3 -m unittest discover -s tests -p 'test_gap_recovery*.py'
 ```
 
-분석 환경은 NumPy, SciPy, OpenCV, PyYAML을 사용한다. 기존 결과는 덮어쓰지 않고 `independent_cases.csv`, `independent_probes.csv`, `independent_episodes.csv`를 생성한다.
+분석 환경은 NumPy, SciPy, OpenCV, PyYAML을 사용한다. 기존 결과는 덮어쓰지 않고 `independent_cases.csv`, `independent_probes.csv`, [`independent_episodes.csv`](../results/M7/imu_recovery_20261224/shadow/independent_episodes.csv)를 생성한다.
 
 **재판정: 17개 복구 에피소드에서 조기 복귀 0건.** 기존 `MH_03`의 오판은 bias 정보 부족으로, `V2_03`의 오판은 독립 스테레오 추정 불가로 보류했다. 하지만 이전에 맞았던 판정까지 모두 보류했으므로 새 기준이 더 정확하다고 결론 내릴 수는 없다.
 
@@ -348,12 +348,12 @@ GT 오차는 스테레오가 자체 정밀도 검사를 통과한 구간만 집�
 ```bash
 docker/run.sh 'cmake --build build -j 6 && bash scripts/run_recovery_ab.sh results/runs/recovery_ab_replay'
 python3 tools/gap_recovery_ab.py results/runs/recovery_ab_replay \
-  --baseline results/runs/recovery_probe_20261224/baseline
+  --baseline results/runs/recovery_probe_replay/baseline
 ```
 
 `--baseline`은 §13에서 저장한 무계측 운영 재생과 개입 전 궤적을 비교하는 옵션이다. 실험 경로는 `LS_RECOVERY_REPLAY`를 쓰는 동기 단안 XYZ kernel BA에서만 활성화된다. 운영 프리셋은 변경하지 않는다.
 
-**2026-12-24 결과** (`results/runs/recovery_ab_v2_20261224/summary.csv`): 6쌍 모두 가중치가 실제로 달라지기 전까지 두 분기의 스트리밍 궤적과 tracking 상태가 일치했다. 홀드아웃을 시작하기 전 궤적도 기존 무계측 재생과 일치했다. `MH_05`와 `forward_9`에서는 후보 KF에 경계 factor가 없어서, 실제 변경은 각각 4.25 → 6.90초, 1.36 → 2.36초로 늦었다. `V1_02`에서 실험 옵션을 끈 재생은 기존 운영 재생과 프레임·KF 궤적 모두 바이트 단위로 일치했다.
+**2026-12-24 결과** ([폐루프 A/B 요약 CSV](../results/M7/imu_recovery_20261224/recovery_ab/summary.csv)): 6쌍 모두 가중치가 실제로 달라지기 전까지 두 분기의 스트리밍 궤적과 tracking 상태가 일치했다. 홀드아웃을 시작하기 전 궤적도 기존 무계측 재생과 일치했다. `MH_05`와 `forward_9`에서는 후보 KF에 경계 factor가 없어서, 실제 변경은 각각 4.25 → 6.90초, 1.36 → 2.36초로 늦었다. `V1_02`에서 실험 옵션을 끈 재생은 기존 운영 재생과 프레임·KF 궤적 모두 바이트 단위로 일치했다.
 
 | 시나리오 | 첫 유효 복귀 (트리거 후) | GT RPE p90 (%) A → B | GT→추정 스케일 A → B | 홀드아웃 RMSE (px) A → B |
 |---|---:|---:|---:|---:|
@@ -382,7 +382,7 @@ python3 tools/eval.py --root results/runs/imu_cull_bridge_replay --dist 1,5 \
 
 `events.log`의 `vi BA cull bridges`는 복원된 인자 수와 원본 IMU 커버리지 부족으로 건너뛴 수를 기록한다. 하나의 인자가 여러 Local BA에서 다시 쓰일 수 있으므로, 이 값은 고유 KF 간격이나 복구 에피소드 수가 아니다.
 
-**2026-12-24 결과** (`results/runs/imu_cull_bridge_20261224/metrics.csv`): 8쌍 모두 같은 프레임을 입력했고, bridge 분기에서 관성 인자가 총 762회 추가됐으며 178회는 원본 IMU 커버리지 검사에서 제외됐다. 옵션을 끈 섭동·gap 6건의 프레임 및 KF 궤적은 이전 무계측 재생과 바이트 단위로 일치했다. UZH 두 동시 센서 gap은 옵션을 켜도 같은 프레임에서 기존 gap 처리로 들어갔다.
+**2026-12-24 결과** ([전체 관성 인자 비교 CSV](../results/M7/imu_recovery_20261224/full_bridge/metrics.csv)): 8쌍 모두 같은 프레임을 입력했고, bridge 분기에서 관성 인자가 총 762회 추가됐으며 178회는 원본 IMU 커버리지 검사에서 제외됐다. 옵션을 끈 섭동·gap 6건의 프레임 및 KF 궤적은 이전 무계측 재생과 바이트 단위로 일치했다. UZH 두 동시 센서 gap은 옵션을 켜도 같은 프레임에서 기존 gap 처리로 들어갔다.
 
 | 시나리오 | 추가 인자 | 1 m RPE p50 (%) 대조 → bridge | SE(3) ATE (m) 대조 → bridge | reset 대조 → bridge |
 |---|---:|---:|---:|---:|
@@ -397,11 +397,29 @@ python3 tools/eval.py --root results/runs/imu_cull_bridge_replay --dist 1,5 \
 
 **판정: 운영 미채택.** 두 오차 지표는 2건에서 개선되고 6건에서 악화됐다. 특히 `V2_03`은 GT 커버리지도 84.7% → 78.4%로 줄었다. `forward_9`는 클린에서 좋아졌지만 실제 센서 gap이 있으면 반대로 나빠졌다. 전체 재생의 폐루프 결과이므로, 악화가 삽입된 센서 gap을 새 인자가 가로질렀다는 뜻은 아니다. **연속 샘플과 KF 계보는 연결의 필요조건이지, 그 긴 인자를 현재 지도에 신뢰할 충분조건은 아니다.** 프리셋은 그대로 두고, 추가 비교를 한다면 같은 replay에서 인자별 가중치나 적합성을 따로 검증해야 한다.
 
-## 17. 다음 실험: 회전만 복원하는 인자
+## 17. 회전만 복원하는 인자
 
-**미실행.** §16은 회전·속도·위치·bias random walk를 함께 복원했다. 그 결과만으로는 회전 정보가 유용했는지, 고정 선행 KF의 속도·bias 등을 통해 긴 구간의 이동을 제약한 것이 악화에 기여했는지 분리할 수 없다.
+§16은 회전·속도·위치·bias random walk를 함께 복원했다. 다음 비교에서는 같은 샘플 검사와 KF 계보 기준을 쓰되, 회전 정보만 남겼을 때 어떤 차이가 생기는지 확인한다.
 
-1. 첫 유효 bridge가 생긴 Local BA의 입력 상태를 고정하고 `bridge 없음`, `회전만`, `전체 인자`를 비교한다. `회전만`은 사전적분의 회전 잔차와 회전 주변 공분산을 사용한다. 전체 잔차를 백색화한 뒤 일부 성분을 버리는 방식이 아니며, 이 bridge에 속도·위치 잔차나 bias random-walk 연결을 추가하지 않는다. 세 분기의 시각 인자와 기존 단거리 IMU 인자는 동일하게 둔다.
-2. `V2_03` 드롭과 `forward_9` 클린·동시 gap으로 폐루프 재생한다. 회전만 쓴 후보가 유망하면 다른 시드와 시퀀스에서 추적 커버리지와 reset이 악화되지 않고 metric RPE가 개선되는지 확인한다. BA 사후 잔차가 작아졌다는 이유만으로 채택하지 않는다.
+`vi.ba_cull_bridge_rot_only=1`은 bridge 옵션을 켠 자체 BA 커널에서만 동작한다. 사전적분의 회전 잔차와 회전 주변 공분산을 쓰며, 속도·위치 잔차나 bias random-walk 연결은 추가하지 않는다. 선행 KF의 자이로 bias 블록이 기존 단거리 인자에 있으면 이를 사용하고, 없으면 사전적분에 사용한 bias를 고정한다. Ceres와 기본 UAV 프리셋은 변경하지 않는다.
 
-이 비교 전에는 운영 게이트나 기본 설정을 바꾸지 않는다.
+`V2_03` 드롭과 `forward_9` 클린·동시 gap에서 bridge 없음 / 회전만 / 전체 인자를 각각 폐루프로 재생한다. 전체 인자 분기의 **첫 유효 bridge BA**는 별도로 복제해 동일한 초기 상태·시각 인자·단거리 IMU 인자로 세 방식의 2-pass solve를 비교한다. 스냅샷의 시각 RMSE는 최적화에도 쓰인 같은 관측의 오차(개별 50 px 상한)이지 독립 검증 지표가 아니다. GT 상대 자세와 폐루프 궤적을 따로 본다.
+
+```bash
+docker/run.sh 'cmake --build build --target run_seq -j 6 && bash scripts/run_imu_cull_bridge.sh results/runs/imu_cull_rotation_replay rotation'
+python3 tools/imu_cull_rotation.py results/runs/imu_cull_rotation_replay
+python3 tools/eval.py --root results/runs/imu_cull_rotation_replay --dist 1,5 \
+  --csv results/runs/imu_cull_rotation_replay/metrics.csv
+```
+
+2026-12-24 [첫 BA 비교](../results/M7/imu_recovery_20261224/rotation_bridge/snapshot_metrics.csv): `V2_03`의 세 solve는 모두 수락됐고, bridge 양 끝의 GT 상대 이동 오차는 **42.7 / 41.8 / 40.8 mm**, 회전 오차는 **0.170 / 0.168 / 0.162°**였다(없음 / 회전만 / 전체). `forward_9`의 클린·gap 재생은 gap 주입 전 동일한 첫 BA를 공유한다. 이 BA의 시각 RMSE는 세 방식 모두 약 1.09 px였지만, 양 끝이 GT 기록 시작 전이어서 상대 자세의 정확도는 판단할 수 없다.
+
+[폐루프 9회](../results/M7/imu_recovery_20261224/rotation_bridge/metrics.csv)에서 각 시나리오의 입력 프레임과 첫 bridge 이전 스트리밍 궤적은 세 분기가 일치했다. Bridge 없음·전체 인자의 프레임/KF 궤적도 §16과 바이트 단위로 일치했다. 아래 [1 m 이동 RPE](../results/M7/imu_recovery_20261224/rotation_bridge/shared_rpe.csv)는 첫 bridge 이후 **세 분기 모두에 존재하는 같은 GT 포즈 쌍**만 사용한다. 어느 한 분기에서라도 reset·좌표계 변경 또는 0.3초를 넘는 공통 포즈 공백이 있으면 그 경계를 가로지르는 쌍은 제외했다. Reset은 GT 구간 밖을 포함한 전체 재생 집계다.
+
+| 시나리오 | 공통 포즈 쌍 | 이동 RPE p50 / p90 (%) 없음 → 회전 → 전체 | reset 없음 → 회전 → 전체 |
+|---|---:|---|---|
+| `V2_03` 드롭 | 1,196 | 4.59 / 17.02 → 4.18 / 20.32 → 5.30 / 26.69 | 3 → 4 → 4 |
+| `forward_9` 클린 | 764 | 4.12 / 6.06 → 4.34 / 7.05 → 1.68 / 5.84 | 0 → 1 → 0 |
+| `forward_9` 동시 gap | 673 | 1.80 / 3.13 → 1.72 / 3.10 → 3.37 / 4.74 | 0 → 0 → 0 |
+
+**판정: 운영 미채택.** 회전만 복원하면 `forward_9` 동시 gap에서 전체 인자의 악화는 피했지만 bridge 없음 대비 개선은 작았다. 클린에서는 오차가 늘고 GT 기록이 끝난 뒤 reset이 1회 생겼다. `V2_03`은 중앙값이 낮아졌어도 p90이 높아지고 reset도 1회 늘었다. 동시 gap은 세 분기 모두 같은 프레임에서 기존 전파 경로로 들어갔으므로 이 결과는 실제 IMU 샘플 단절을 bridge로 복구한 것이 아니다. 15초 게이트와 운영 프리셋을 유지하며, 이 후보를 추가 시드로 확대할 근거는 부족하다.

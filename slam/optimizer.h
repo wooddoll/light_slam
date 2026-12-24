@@ -21,6 +21,8 @@
 #include "camera.h"
 #include "dataset.h"
 #include "frame.h"
+#include <cstdio>
+
 #include "imu.h"
 #include "map.h"
 
@@ -72,6 +74,10 @@ struct ImuBa {
     double bnd_wa_k = 1.0;    // > 1: relax ba random-walk weight wa /= bnd_wa_k on fixed-predecessor boundary factor
     double imu_huber = 0.0;   // > 0: Huber loss delta on 15-DoF IMU preintegration factors (0 = L2)
     double max_dt = 1.0;
+    double cull_bridge_s = 0.0, cull_bridge_imu_dt = 0.0, last_real_imu_t = 0.0;
+    bool cull_bridge_rot_only = false;
+    double recovery_since = 0.0, recovery_until = 0.0;  // runtime gate timestamps for shadow telemetry
+    FILE *recovery_holdout = nullptr;
     double zupt_sigma = 0;    // > 0: zero-velocity prior (m/s) on free keyframes marked still
     double zupt_huber = 0.0;  // > 0: Huber loss on ZeroVelCost
     int max_fixed = -1;       // >= 0: cap fixed_kfs in local_ba (e.g. 1 = gauge anchor only, no scale lock)
@@ -100,6 +106,8 @@ struct ImuBa {
 struct BaStats {
     int n_free = 0, n_fixed = 0, n_points = 0, n_obs = 0, n_outliers = 0, n_imu = 0;
     int n_imu_gap = 0;  // free keyframes whose IMU factor was dropped because the predecessor gap > max_dt
+    int n_imu_cull_bridge = 0, n_imu_cull_uncovered = 0;
+    int n_imu_cull_rot = 0;
     double cost0 = 0, cost1 = 0;
     double scale_ratio = 1.0;  // free keyframe chain length after / before (scale change by this BA)
     double ba_std = -1.0;       // norm of per-axis free-KF accelerometer-bias standard deviation

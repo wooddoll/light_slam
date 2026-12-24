@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <cstdio>
 #include <map>
 #include <stdexcept>
@@ -372,13 +373,14 @@ void System::vi_step()
 // The frame's IMU samples end at or before its stamp. EuRoC samples at every image stamp; CID-SIMS
 // and OpenLORIS do not (and the camera-IMU offset shifts them), so the newest keyframe would lie
 // past the buffer and its preintegration fail. The last sample is held up to t (< 1 IMU period).
-std::vector<ImuSample> System::vi_imu_to(double t) const
+std::vector<ImuSample> System::vi_imu_to(double t, double *last_real_t) const
 {
     std::vector<ImuSample> v;
     {
         std::lock_guard<std::mutex> ilk(imu_mtx_);
         v.assign(vi_imu_.begin(), vi_imu_.end());
     }
+    if (last_real_t) *last_real_t = v.empty() ? -std::numeric_limits<double>::infinity() : v.back().t;
     if (!v.empty() && v.back().t < t && t - v.back().t < 0.02) {
         ImuSample s = v.back();
         s.t = t;
@@ -490,6 +492,8 @@ void System::vi_propagate(KeyFrame *prev, KeyFrame *kf)
         if (out_) out_->event("vi chain break at %.3f: preintegrate failed (dt %.2f s)\n", kf->t, dt);
         return;
     }
+    if (p_.vi_ba_cull_bridge_s > 0 && dt <= p_.vi_ba_max_dt && prev->lineage == kf->lineage && !kf->imu_break)
+        kf->imu_link_from = prev->t;
     if (prev->imu_gap && dt <= p_.vi_ba_max_dt) {
         prev->imu_gap = false;
         kf->imu_after_gap = true;

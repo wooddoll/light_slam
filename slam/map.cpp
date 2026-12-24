@@ -128,6 +128,16 @@ void Map::set_bad(MapPoint *p)
     p->obs.clear();
 }
 
+void KeyFrame::compose_imu_link(const KeyFrame &prev, const KeyFrame &removed)
+{
+    if (has_imu && removed.has_imu && prev.has_imu && !imu_break && !removed.imu_break &&
+        prev.lineage == removed.lineage && removed.lineage == lineage &&
+        imu_link_from == removed.t && removed.imu_link_from == prev.t)
+        imu_link_from = prev.t;
+    else
+        imu_link_from.reset();
+}
+
 void Map::set_bad(KeyFrame *k)
 {
     if (k->bad) return;

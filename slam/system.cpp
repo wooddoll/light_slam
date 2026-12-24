@@ -1327,6 +1327,9 @@ void System::finish()
         out_->event("kf gaps: %d live gaps > %.2fs (max %.2fs) over %zu KFs; culls opening a gap: %d redundancy, %d area; local BA IMU factors dropped by gap: %ld\n",
                     n_gap, p_.vi_ba_max_dt, max_gap, live.size(), n_cull_gap_red_, n_cull_gap_cell_, n_ba_imu_gap_);
     }
+    if (p_.vi_ba_cull_bridge_s > 0)
+        out_->event("vi BA cull bridges: %ld factors, %ld skipped for raw IMU coverage\n",
+                    n_ba_imu_cull_bridge_, n_ba_imu_cull_uncovered_);
     if (p_.tri_bearing_only) out_->event("bearing-only: %d created, %d promoted\n", n_bo_created_, n_bo_promoted_);
     if (p_.map_two_tier)
         out_->event("two-tier: %d created, %d promoted (%.1f%%), %d dropped, total_alloc_mps %zu\n",

@@ -7,8 +7,10 @@
 #include <cstdlib>
 #include <map>
 #include <memory>
+#include <stdexcept>
 
 #include <ceres/ceres.h>
+#include <Eigen/Cholesky>
 
 #include "ba_costs.h"
 #include "kernel/ba_kernel.h"
@@ -118,6 +120,32 @@ struct ObsRef {
     int idx;
 };
 
+bool ba_preintegrate(const ImuBa &imu, const KeyFrame &ki, const KeyFrame &kj, BaStats &st, ImuPreint *pre)
+{
+    const double dt = kj.t - ki.t;
+    const bool long_link = dt > imu.max_dt;
+    const bool cull_bridge = long_link && dt <= imu.cull_bridge_s &&
+                             ki.lineage == kj.lineage && kj.imu_link_from == ki.t;
+    if (long_link) {
+        // The BA buffer can end in a synthetic held sample; a cull bridge cannot use it.
+        if (!cull_bridge || kj.t > imu.last_real_imu_t ||
+            !imu_samples_cover(*imu.imu, ki.t, kj.t, imu.cull_bridge_imu_dt)) {
+            ++st.n_imu_gap;
+            if (cull_bridge) ++st.n_imu_cull_uncovered;
+            return false;
+        }
+    }
+    ImuNoise noise = imu.noise;
+    if (imu.acc_dt_k > 0.0 && dt > 0.0) noise.acc_n *= 1.0 + imu.acc_dt_k * dt;
+    if (imu.acc_gap_k > 0.0 && kj.imu_after_gap) noise.acc_n *= 1.0 + imu.acc_gap_k;
+    if (!preintegrate(*imu.imu, ki.t, kj.t, ki.ba, ki.bg, noise, pre)) {
+        if (long_link) ++st.n_imu_gap;
+        return false;
+    }
+    if (cull_bridge) ++st.n_imu_cull_bridge;
+    return true;
+}
+
 BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vector<KeyFrame *> &fixed_kfs,
                     const std::vector<MapPoint *> &pts, const PinholeCamera &cam, const Pyramid &pyr, const BaParams &p, int iters1,
                     int iters2, const ImuBa *imu);
@@ -128,6 +156,7 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
                int iters2, const ImuBa *imu = nullptr)
 {
     if (kernel_code(p.kernel) != 0) return run_ba_kern(map, free_kfs, fixed_kfs, pts, cam, pyr, p, iters1, iters2, imu);
+    if (imu && imu->cull_bridge_rot_only) throw std::invalid_argument("rotation-only cull bridges require the own BA kernel");
     BaStats st;
     st.n_free = (int)free_kfs.size(), st.n_fixed = (int)fixed_kfs.size();
     IdMap<KeyFrame, std::unique_ptr<PoseBlock>> poses;
@@ -228,17 +257,9 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
             auto pi = pred.find(kj);
             if (!kj->has_imu || kj->imu_break || pi == pred.end()) continue;
             KeyFrame *ki = pi->second;
-            const double idt = kj->t - ki->t;
             if (!ki->has_imu) continue;
-            if (idt > imu->max_dt) {
-                st.n_imu_gap++;
-                continue;
-            }
-            ImuNoise n_eff = imu->noise;
-            if (imu->acc_dt_k > 0.0 && idt > 0.0) n_eff.acc_n *= (1.0 + imu->acc_dt_k * idt);
-            if (imu->acc_gap_k > 0.0 && kj->imu_after_gap) n_eff.acc_n *= (1.0 + imu->acc_gap_k);
             ImuPreint pre;
-            if (!preintegrate(*imu->imu, ki->t, kj->t, ki->ba, ki->bg, n_eff, &pre)) continue;
+            if (!ba_preintegrate(*imu, *ki, *kj, st, &pre)) continue;
             if (!poses.count(ki)) {  // predecessor outside the window: fixed
                 poses[ki].reset(new PoseBlock), poses[ki]->set(ki->T_cw), is_free[ki] = false;
                 prob.AddParameterBlock(poses[ki]->x, 7, &pman);
@@ -433,6 +454,8 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
     };
     std::vector<ORef> obs;
     std::vector<char> obs_right;  // parallel to obs / P.obs: stereo right observation
+    std::vector<std::pair<int, size_t>> held_out;
+    KeyFrame *holdout_kf = imu && imu->recovery_holdout ? free_kfs.back() : nullptr;
     std::vector<std::pair<MapPoint *, KeyFrame *>> pre_out;
     for (size_t i = 0; i < pts.size(); i++) {
         MapPoint *mp = pts[i];
@@ -466,9 +489,22 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
         const int pi = (int)P.pts.size();
         int n_res = 0;
         const Vec3 X0 = inv ? Vec3(host[i]->T_cw.inv() * Vec3(bearing / rho)) : mp->X;
+        int n_history = 0;
+        if (holdout_kf) {
+            const auto sample = mp->obs.find(holdout_kf);
+            if (sample != mp->obs.end() && sample->second % 10 == 0)
+                for (const auto &o : so)
+                    if (o.first->t < holdout_kf->t && ci.count(o.first) && (o.first->T_cw * X0).z() >= 1e-6)
+                        ++n_history;
+        }
         for (auto &o : so) {
             auto it = ci.find(o.first);
             if (it == ci.end()) continue;
+            // Same feature-index split in both branches; the point still has two past factors.
+            if (n_history >= 2 && o.first == holdout_kf) {
+                held_out.push_back({o.second, i});
+                continue;
+            }
             const bool host_obs = inv && o.first == host[i];
             if (host_obs && !(g_stereo && o.first->f->has_depth(o.second))) continue;
             if (!host_obs && (o.first->T_cw * X0).z() < 1e-6) {
@@ -507,6 +543,21 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
     IdMap<KeyFrame, int> vbi;
     IdMap<KeyFrame, KeyFrame *> imu_pred;
     std::unordered_set<const KeyFrame *> has_imu_fac;
+    struct CullTrialLink {
+        KeyFrame *ki, *kj;
+        size_t full_idx;
+        kern::KImuRot rot;
+    };
+    std::vector<CullTrialLink> trial_links;
+    std::vector<KeyFrame *> rot_predecessors;
+    std::unordered_set<const KeyFrame *> rot_only_cams;
+    const char *trial_path = std::getenv("LS_BA_CULL_BRIDGE_SNAPSHOT");
+    static bool trial_logged = false;
+    const bool log_trial = trial_path && *trial_path && imu && imu->cull_bridge_s > 0 && !trial_logged;
+    if (log_trial && (imu->cull_bridge_rot_only || inv || g_stereo || imu->recovery_holdout ||
+                      imu->zupt_sigma > 0 || imu->use_wheel || imu->wheel_rel || imu->use_lidar2d_ba))
+        throw std::invalid_argument("cull bridge snapshot needs full bridge mode and mono XYZ visual-inertial BA only");
+    int recovery_boundary = 0;
     if (imu && imu->imu && !imu->imu->empty()) {
         const SE3 T_cb = imu->T_bc.inv();
         put_mat(T_cb.R, P.R_cb);
@@ -563,17 +614,32 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             KeyFrame *ki = pi->second;
             const double idt = kj->t - ki->t;
             if (!ki->has_imu) continue;
-            if (idt > imu->max_dt) {
-                st.n_imu_gap++;
-                continue;
-            }
-            ImuNoise n_eff = imu->noise;
-            if (imu->acc_dt_k > 0.0 && idt > 0.0) n_eff.acc_n *= (1.0 + imu->acc_dt_k * idt);
-            if (imu->acc_gap_k > 0.0 && kj->imu_after_gap) n_eff.acc_n *= (1.0 + imu->acc_gap_k);
             ImuPreint pre;
-            if (!preintegrate(*imu->imu, ki->t, kj->t, ki->ba, ki->bg, n_eff, &pre)) continue;
-            if (!ci.count(ki)) add_cam(ki, false);  // predecessor outside the window: fixed
+            if (!ba_preintegrate(*imu, *ki, *kj, st, &pre)) continue;
+            if (!ci.count(ki)) {
+                add_cam(ki, false);  // predecessor outside the window: fixed
+                if (idt > imu->max_dt && imu->cull_bridge_rot_only) rot_only_cams.insert(ki);
+            }
+            if (idt <= imu->max_dt) rot_only_cams.erase(ki);
             const bool fi = !is_free[ki];
+            if (idt > imu->max_dt && (imu->cull_bridge_rot_only || log_trial)) {
+                kern::KImuRot rot;
+                rot.ci = ci[ki], rot.cj = ci[kj], rot.huber = imu->imu_huber;
+                put_mat(pre.dR, rot.dR), put_mat(pre.J_R_bg, rot.JRbg);
+                // Whiten the rotation marginal, not the conditional from the full information matrix.
+                const Eigen::LLT<Mat3> llt(pre.cov.topLeftCorner<3, 3>());
+                if (llt.info() != Eigen::Success) throw std::runtime_error("invalid rotation covariance in cull bridge");
+                put_mat(llt.matrixL().solve(Mat3::Identity()), rot.W);
+                for (int c = 0; c < 3; c++) rot.bg[c] = pre.bg[c];
+                if (imu->cull_bridge_rot_only) {
+                    P.imu_rots.push_back(rot);
+                    rot_predecessors.push_back(ki);
+                    ++st.n_imu_cull_rot;
+                    continue;
+                }
+                trial_links.push_back({ki, kj, P.imus.size(), rot});
+            }
+            if (holdout_kf && fi) ++recovery_boundary;
             kern::KImu f;
             f.ci = ci[ki], f.cj = ci[kj];
             f.vi = vb_of(ki, fi), f.vj = vb_of(kj, false);
@@ -590,9 +656,13 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             P.imus.push_back(f);
             has_imu_fac.insert(kj);
             st.n_imu++;
-            if (imu->wheel_rel && imu->odom) {
+            if (imu->wheel_rel && imu->odom && idt <= imu->max_dt) {
                 if (try_add_wrel(ki, kj, f.ci, f.cj, 0.0)) wrel_adj_ok.insert(kj);
             }
+        }
+        for (size_t j = 0; j < rot_predecessors.size(); j++) {
+            const auto vi = vbi.find(rot_predecessors[j]);
+            if (vi != vbi.end()) P.imu_rots[j].vi = vi->second;
         }
         if (imu->wheel_rel && imu->odom && imu->wheel_rel_span > 1) {
             for (KeyFrame *kj : free_kfs) {
@@ -666,7 +736,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
     // gauge
     bool any_fixed = false;
     for (auto &kv : is_free)
-        if (!kv.second) any_fixed = true;
+        if (!kv.second && !rot_only_cams.count(kv.first)) any_fixed = true;
     if (!any_fixed && !free_kfs.empty()) {
         KeyFrame *k0 = *std::min_element(free_kfs.begin(), free_kfs.end(), [](KeyFrame *a, KeyFrame *b) { return a->id < b->id; });
         P.cams[ci[k0]].pose_free = 0;
@@ -730,7 +800,14 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
     };
     const char *imu_shadow_path = std::getenv("LS_BA_IMU_SHADOW");
     const bool do_imu_shadow = imu_shadow_path && imu_shadow_path[0] != '\0' && imu != nullptr && !P.imus.empty();
-    const kern::KProblem P_imu_init = do_imu_shadow ? P : kern::KProblem();
+    const char *rec_shadow_path = std::getenv("LS_BA_RECOVERY_SHADOW");
+    // Keep a short tail so the same future-prediction audit can score timer expiry.
+    constexpr double recovery_audit_tail_s = 4.0;
+    const bool log_recovery = rec_shadow_path && rec_shadow_path[0] != '\0' && imu && imu->recovery_until > 0.0 &&
+                              !P.imus.empty() && free_kfs.back()->t >= imu->recovery_since &&
+                              free_kfs.back()->t <= imu->recovery_until + recovery_audit_tail_s;
+    const kern::KProblem P_imu_init = (do_imu_shadow || log_recovery) ? P : kern::KProblem();
+    const kern::KProblem P_cull_init = trial_links.empty() ? kern::KProblem() : P;
     const kern::KProblem P_pass1 = shadow_env ? P : kern::KProblem();
     kern::KResult r1 = kern_ba(code, P, ko), r = r1;
     shadow(1, P_pass1, r1);
@@ -749,6 +826,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             P.obs[j].active = 0;
         }
     const bool any_res = std::any_of(P.obs.begin(), P.obs.end(), [](const kern::KObs &o) { return o.active != 0; }) || !P.imus.empty() ||
+                         !P.imu_rots.empty() ||
                          !P.zupts.empty() || !P.wheels.empty() || !P.wrels.empty();
     if (any_res) {
         ko.max_iters = iters2;
@@ -763,35 +841,115 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
                          r.cost1);
     }
     st.cost1 = r.cost1;
-    // divergence guard
-    {
-        const bool finite = std::isfinite(st.cost0) && std::isfinite(st.cost1);
-        if (!finite || !r.usable) {
+    auto reject_reason = [&](const kern::KProblem &trial, double cost0, const kern::KResult &result) -> std::string {
+        if (!std::isfinite(cost0) || !std::isfinite(result.cost1) || !result.usable) {
             char b[200];
-            std::snprintf(b, sizeof b, "cost not finite / unusable (cost0 %g cost1 %g, %s)", st.cost0, st.cost1, r.message);
-            st.reject_reason = b;
+            std::snprintf(b, sizeof b, "cost not finite / unusable (cost0 %g cost1 %g, %s)", cost0, result.cost1, result.message);
+            return b;
         }
         for (auto *k : free_kfs) {
-            if (!st.reject_reason.empty()) break;
-            const SE3 Tn = pose_of(k);
+            const SE3 Tn = get_cam(trial.cams[ci[k]]);
             const double depth = std::max(1e-6, k->median_depth());
             const double move = (Tn.center() - k->T_cw.center()).norm();
             const double rot = Eigen::AngleAxisd(Tn.R * k->T_cw.R.transpose()).angle() * 180.0 / M_PI;
             if (!Tn.t.allFinite() || move > p.guard_move * depth || rot > p.guard_rot_deg) {
                 char b[160];
                 std::snprintf(b, sizeof b, "keyframe %ld moved %.3f (depth %.3f) rotated %.1f deg", k->id, move, depth, rot);
-                st.reject_reason = b;
+                return b;
             }
         }
-        if (!st.reject_reason.empty()) {
-            st.rejected = true;
+        return {};
+    };
+    st.reject_reason = reject_reason(P, st.cost0, r);
+    st.rejected = !st.reject_reason.empty();
+    auto solve_shadow = [&](kern::KProblem &trial, double *cost0 = nullptr) {
+        kern::KOptions options = ko;
+        options.max_iters = iters1;
+        kern::KResult result = kern_ba(code, trial, options);
+        if (cost0) *cost0 = result.cost0;
+        auto pose = [&](KeyFrame *k) { return get_cam(trial.cams[ci[k]]); };
+        for (size_t j = 0; j < obs.size(); j++) {
+            const ORef &o = obs[j];
+            const size_t i = pidx[o.p];
+            const kern::KPoint &q = trial.pts[kidx[i]];
+            const Vec3 point = inv ? pose(host[i]).inv() * Vec3(Vec3(q.b[0], q.b[1], q.b[2]) / q.rho)
+                                   : Vec3(q.X[0], q.X[1], q.X[2]);
+            const SE3 T = pose(o.k);
+            const Vec3 Xc = T * point;
+            const int oc = o.k->f->kps[o.idx].octave;
+            const double th = p.outlier_px * pyr.s[oc];
+            const bool bad = Xc.z() <= 0 || (obs_right[j]
+                ? right_err2(T, point, o.k, o.idx) > th * th
+                : visual_chi2(cam, o.k->f->kpu[o.idx], Xc, 1.0 / pyr.s[oc]) > p.outlier_px * p.outlier_px);
+            if (bad) trial.obs[j].active = 0;
         }
+        if (!trial.imus.empty() || !trial.imu_rots.empty() || !trial.zupts.empty() || !trial.wheels.empty() || !trial.wrels.empty() ||
+            std::any_of(trial.obs.begin(), trial.obs.end(), [](const kern::KObs &o) { return o.active != 0; })) {
+            options.max_iters = iters2;
+            result = kern_ba(code, trial, options);
+        }
+        return result;
+    };
+    if (!trial_links.empty()) {
+        kern::KProblem base = P_cull_init;
+        for (auto it = trial_links.rbegin(); it != trial_links.rend(); ++it)
+            base.imus.erase(base.imus.begin() + it->full_idx);
+        std::vector<char> used_vb(base.vbs.size(), 0);
+        bool have_fixed = !fixed_kfs.empty();
+        for (const kern::KImu &f : base.imus) {
+            used_vb[f.vi] = used_vb[f.vj] = 1;
+            have_fixed |= !base.cams[f.ci].pose_free;
+        }
+        for (size_t j = 0; j < base.vbs.size(); j++)
+            if (!used_vb[j]) base.vbs[j].free = 0;
+        if (!have_fixed) base.cams[ci[free_kfs.front()]].pose_free = 0;
+        kern::KProblem rot = base;
+        for (const CullTrialLink &link : trial_links) {
+            kern::KImuRot f = link.rot;
+            const int vi = P_cull_init.imus[link.full_idx].vi;
+            if (used_vb[vi]) f.vi = vi;
+            rot.imu_rots.push_back(f);
+        }
+        double cbase, crot;
+        const kern::KResult rbase = solve_shadow(base, &cbase), rrot = solve_shadow(rot, &crot);
+        std::unique_ptr<FILE, decltype(&std::fclose)> fp(std::fopen(trial_path, "w"), std::fclose);
+        if (!fp) throw std::runtime_error(std::string("cannot open cull bridge snapshot CSV: ") + trial_path);
+        std::fputs("ba_t,ki_t,kj_t,mode,ok,n_short,n_bridge,n_visual,n_active,visual_rmse50_px,"
+                   "dx,dy,dz,qx,qy,qz,qw\n", fp.get());
+        auto report = [&](const kern::KProblem &trial, const char *mode, bool ok, size_t bridges) {
+            double err2 = 0;
+            int n_active = 0;
+            for (const kern::KObs &o : trial.obs) {
+                const double *x = trial.pts[o.pt].X;
+                const Vec3 Xc = get_cam(trial.cams[o.cam]) * Vec3(x[0], x[1], x[2]);
+                const double e2 = Xc.z() > 0 ? (cam.project(Xc) - Vec2(o.u, o.v)).squaredNorm() : 2500.0;
+                err2 += std::min(2500.0, e2);
+                n_active += o.active != 0;
+            }
+            const SE3 T_cb = imu->T_bc.inv();
+            for (const CullTrialLink &link : trial_links) {
+                const SE3 Ti = get_cam(trial.cams[link.rot.ci]).inv() * T_cb;
+                const SE3 Tj = get_cam(trial.cams[link.rot.cj]).inv() * T_cb;
+                const SE3 Tij = Ti.inv() * Tj;
+                const Eigen::Quaterniond q = Tij.q();
+                std::fprintf(fp.get(), "%.9f,%.9f,%.9f,%s,%d,%zu,%zu,%zu,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g\n",
+                             free_kfs.back()->t, link.ki->t, link.kj->t, mode, ok ? 1 : 0, base.imus.size(), bridges,
+                             trial.obs.size(), n_active, std::sqrt(err2 / trial.obs.size()), Tij.t.x(), Tij.t.y(), Tij.t.z(),
+                             q.x(), q.y(), q.z(), q.w());
+            }
+        };
+        report(base, "control", reject_reason(base, cbase, rbase).empty(), 0);
+        report(rot, "rotation", reject_reason(rot, crot, rrot).empty(), trial_links.size());
+        report(P, "bridge", !st.rejected, trial_links.size());
+        if (std::fflush(fp.get()) != 0) throw std::runtime_error(std::string("cannot write cull bridge snapshot CSV: ") + trial_path);
+        trial_logged = true;
     }
-    if (do_imu_shadow) {
+    auto log_imu_shadows = [&] {
+        if (!do_imu_shadow && !log_recovery) return;
         static int s_ba_idx = 0;
         static FILE *s_ba_fp = nullptr;
         static FILE *s_kf_fp = nullptr;
-        if (!s_ba_fp) {
+        if (do_imu_shadow && !s_ba_fp) {
             s_ba_fp = std::fopen(imu_shadow_path, "w");
             std::string kf_path = std::string(imu_shadow_path) + ".kf.csv";
             s_kf_fp = std::fopen(kf_path.c_str(), "w");
@@ -813,40 +971,79 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
         }
         kern::KProblem Pno = P_imu_init;
         Pno.imus.clear();
+        Pno.imu_rots.clear();
         Pno.vbs.clear();
         Pno.zupts.clear();
         Pno.wheels.clear();
-        kern::KOptions ko_no = ko;
-        ko_no.max_iters = iters1;
-        kern::KResult rno1 = kern_ba(code, Pno, ko_no);
-        kern::KResult rno = rno1;
-        auto pose_no = [&](KeyFrame *k) { return get_cam(Pno.cams[ci[k]]); };
-        auto point_no = [&](size_t i) -> Vec3 {
-            const kern::KPoint &q = Pno.pts[kidx[i]];
-            if (inv) return pose_no(host[i]).inv() * Vec3(Vec3(q.b[0], q.b[1], q.b[2]) / q.rho);
-            return Vec3(q.X[0], q.X[1], q.X[2]);
-        };
-        for (size_t j = 0; j < obs.size(); j++) {
-            const ORef &o = obs[j];
-            const Vec3 Xc = pose_no(o.k) * point_no(pidx[o.p]);
-            const int oc = o.k->f->kps[o.idx].octave;
-            const double th = p.outlier_px * pyr.s[oc];
-            bool bad = Xc.z() <= 0;
-            if (!bad) {
-                if (obs_right[j]) bad = right_err2(pose_no(o.k), point_no(pidx[o.p]), o.k, o.idx) > th * th;
-                else bad = (cam.project(Xc) - o.k->f->kpu[o.idx]).squaredNorm() > th * th;
-            }
-            if (bad) Pno.obs[j].active = 0;
-        }
-        if (std::any_of(Pno.obs.begin(), Pno.obs.end(), [](const kern::KObs &o) { return o.active != 0; })) {
-            ko_no.max_iters = iters2;
-            rno = kern_ba(code, Pno, ko_no);
-        }
+        Pno.wrels.clear();
+        const kern::KResult rno = solve_shadow(Pno);
         const SE3 T_cb = imu->T_bc.inv();
         auto wb_pre = [&](KeyFrame *k) -> Vec3 { return (k->T_cw.inv() * T_cb).t; };
         auto wb_imu = [&](KeyFrame *k) -> Vec3 { return (pose_of(k).inv() * T_cb).t; };
-        auto wb_no = [&](KeyFrame *k) -> Vec3 { return (pose_no(k).inv() * T_cb).t; };
+        auto wb_no = [&](KeyFrame *k) -> Vec3 { return (get_cam(Pno.cams[ci[k]]).inv() * T_cb).t; };
 
+        if (log_recovery) {
+            static FILE *poses = std::fopen(rec_shadow_path, "w");
+            static FILE *states = std::fopen((std::string(rec_shadow_path) + ".states.csv").c_str(), "w");
+            static bool headers = false;
+            if (!headers) {
+                if (!poses || !states) {
+                    std::fprintf(stderr, "cannot open recovery shadow CSVs at %s\n", rec_shadow_path);
+                } else {
+                    std::fputs("t,kf_id,kf_t,n_obs,ok,px,py,pz,qx,qy,qz,qw\n", poses);
+                    std::fputs("t,kf_id,trigger_t,until,mode,ok,px,py,pz,qx,qy,qz,qw,vx,vy,vz,bax,bay,baz,bgx,bgy,bgz\n", states);
+                }
+                headers = true;
+            }
+            if (poses && states) {
+                KeyFrame *latest = free_kfs.back();
+                auto write_pose = [](FILE *fp, const SE3 &T) {
+                    const Eigen::Quaterniond q = T.q();
+                    std::fprintf(fp, ",%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g",
+                                 T.t.x(), T.t.y(), T.t.z(), q.x(), q.y(), q.z(), q.w());
+                };
+                std::vector<int> counts(Pno.cams.size(), 0);
+                for (const kern::KObs &o : Pno.obs)
+                    if (o.active) ++counts[o.cam];
+                const bool visual_ok = rno.usable && std::isfinite(rno.cost1);
+                for (KeyFrame *k : free_kfs) {
+                    const int c = ci[k];
+                    std::fprintf(poses, "%.9f,%ld,%.9f,%d,%d", latest->t, k->id, k->t, counts[c], visual_ok ? 1 : 0);
+                    write_pose(poses, get_cam(Pno.cams[c]).inv() * T_cb);
+                    std::fputc('\n', poses);
+                }
+                const auto vb = vbi.find(latest);
+                if (vb != vbi.end() && has_imu_fac.count(latest)) {
+                    auto write_state = [&](const kern::KProblem &problem, const char *mode, bool ok) {
+                        const double *x = problem.vbs[vb->second].x;
+                        ok = ok && std::all_of(x, x + 9, [](double v) { return std::isfinite(v); });
+                        std::fprintf(states, "%.9f,%ld,%.9f,%.9f,%s,%d", latest->t, latest->id,
+                                     imu->recovery_since, imu->recovery_until, mode, ok ? 1 : 0);
+                        write_pose(states, get_cam(problem.cams[ci[latest]]).inv() * T_cb);
+                        for (int i = 0; i < 9; ++i) std::fprintf(states, ",%.9g", x[i]);
+                        std::fputc('\n', states);
+                    };
+                    write_state(P, "live", !st.rejected);
+                    kern::KProblem normal = P_imu_init;
+                    const double acc_w = imu_noise_default().acc_w;
+                    for (kern::KImu &f : normal.imus)
+                        f.wa = 1.0 / (acc_w * std::sqrt(f.dt));
+                    const kern::KResult rn = solve_shadow(normal);
+                    const bool normal_ok = rn.usable && std::isfinite(rn.cost1) &&
+                        std::all_of(free_kfs.begin(), free_kfs.end(), [&](KeyFrame *k) {
+                            const SE3 T = get_cam(normal.cams[ci[k]]);
+                            const double move = (T.center() - k->T_cw.center()).norm();
+                            const double rot = Eigen::AngleAxisd(T.R * k->T_cw.R.transpose()).angle() * 180.0 / M_PI;
+                            return T.t.allFinite() && move <= p.guard_move * std::max(1e-6, k->median_depth()) &&
+                                   rot <= p.guard_rot_deg;
+                        });
+                    write_state(normal, "normal", normal_ok);
+                }
+                std::fflush(poses);
+                std::fflush(states);
+            }
+        }
+        if (!do_imu_shadow) return;
         std::vector<KeyFrame *> all_kfs(free_kfs);
         all_kfs.insert(all_kfs.end(), fixed_kfs.begin(), fixed_kfs.end());
         std::sort(all_kfs.begin(), all_kfs.end(), [](KeyFrame *a, KeyFrame *b) { return a->id < b->id; });
@@ -920,7 +1117,23 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             }
             std::fflush(s_kf_fp);
         }
-        s_ba_idx++;
+        ++s_ba_idx;
+    };
+    log_imu_shadows();
+    if (holdout_kf) {
+        double sum2 = 0.0;
+        int good = 0;
+        const SE3 pose = pose_of(holdout_kf);
+        for (const auto &[idx, i] : held_out) {
+            const Vec3 Xc = pose * point_of(i);
+            const double error2 = !Xc.allFinite() || Xc.z() <= 0.0
+                ? 2500.0 : (cam.project(Xc) - holdout_kf->f->kpu[idx]).squaredNorm();
+            sum2 += std::isfinite(error2) ? std::min(error2, 2500.0) : 2500.0;
+            good += std::isfinite(error2) && error2 <= 9.0;
+        }
+        std::fprintf(imu->recovery_holdout, "%.9f,%zu,%.6f,%d,%d,%zu,%d,%.9g,%.9g\n", holdout_kf->t, held_out.size(),
+                     held_out.empty() ? -1.0 : std::sqrt(sum2 / held_out.size()), good, st.rejected ? 1 : 0,
+                     P.imus.size(), recovery_boundary, imu->noise.acc_w, imu->bnd_wa_k);
     }
     if (st.rejected) return st;
     {

@@ -7,6 +7,7 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "orb_features.h"
@@ -86,6 +87,7 @@ public:
     bool imu_break = false;  // do not link an IMU factor to the temporal predecessor (e.g. after relocalization)
     bool imu_gap = false;    // created right after a gap > vi.ba_max_dt (pending short-interval velocity init)
     bool imu_after_gap = false;  // first normal KF after an imu_gap KF (for optional local covariance relaxation)
+    std::optional<double> imu_link_from;  // predecessor of a propagated or cull-composed IMU link
     bool still = false;  // created while the camera was still (vi.zupt): zero-velocity prior
     bool loop_anchor = false;  // endpoint of an accepted loop closure edge (protected by kfcull.cell_protect)
     bool has_wheel = false;
@@ -99,6 +101,7 @@ public:
     Vec3 v = Vec3::Zero(), ba = Vec3::Zero(), bg = Vec3::Zero();
 
     std::vector<KeyFrame *> best_covis(int n) const;
+    void compose_imu_link(const KeyFrame &prev, const KeyFrame &removed);
     int n_tracked(int min_obs) const;
     double median_depth() const;
 };

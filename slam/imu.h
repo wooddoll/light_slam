@@ -81,6 +81,7 @@ struct ImuPreint {
 
 // Preintegrates the samples between t0 and t1 (end samples linearly interpolated). The samples
 // must cover [t0, t1] and be time ordered. Returns false otherwise.
+bool imu_samples_cover(const std::vector<ImuSample> &imu, double t0, double t1, double max_sample_dt);
 bool preintegrate(const std::vector<ImuSample> &imu, double t0, double t1, const Vec3 &ba, const Vec3 &bg,
                   const ImuNoise &n, ImuPreint *out);
 

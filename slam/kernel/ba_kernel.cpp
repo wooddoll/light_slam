@@ -383,6 +383,60 @@ struct Ba {
         }
     }
 
+    void imu_rot(const St<T> &s, const KImuRot &f, T *r, T *Jpi, T *Jvi, T *Jpj) const
+    {
+        const T *Ri = s.R + 9 * f.ci, *Rj = s.R + 9 * f.cj;
+        T Rcb[9], W[9], dR[9], JRbg[9], dbg[3] = {};
+        for (int k = 0; k < 9; k++)
+            Rcb[k] = T(P.R_cb[k]), W[k] = T(f.W[k]), dR[k] = T(f.dR[k]), JRbg[k] = T(f.JRbg[k]);
+        if (f.vi >= 0)
+            for (int k = 0; k < 3; k++) dbg[k] = s.vb[9 * f.vi + 6 + k] - T(f.bg[k]);
+        T phi[3], Ephi[9], dRc[9], Bi[9], Bj[9], Bij[9], E[9], th[3];
+        mv(JRbg, dbg, phi);
+        so3_exp(phi, Ephi);
+        mm(dR, Ephi, dRc);
+        mtm(Ri, Rcb, Bi), mtm(Rj, Rcb, Bj);
+        mtm(Bi, Bj, Bij), mtm(dRc, Bij, E);
+        so3_log(E, th);
+        mv(W, th, r);
+        if (!Jpi) return;
+        T Jlog[9], H[9], X[9], A[9], B[9];
+        so3_jr_inv(th, Jlog);
+        mm(W, Jlog, H);
+        mtm(Rcb, Ri, X);
+        mtm(Bj, Bi, A);
+        mm(H, A, B), mm(B, X, A);
+        mtm(Rcb, Rj, X);
+        mm(H, X, B);
+        for (int i = 0; i < 3; i++)
+            for (int k = 0; k < 3; k++) {
+                Jpi[6 * i + k] = Jpj[6 * i + k] = T(0);
+                Jpi[6 * i + 3 + k] = A[3 * i + k];
+                Jpj[6 * i + 3 + k] = -B[3 * i + k];
+            }
+        for (int k = 0; k < 27; k++) Jvi[k] = T(0);
+        if (f.vi < 0) return;
+        T Jrphi[9];
+        so3_jr(phi, Jrphi);
+        mtm(E, Jrphi, A);
+        mm(A, JRbg, B), mm(H, B, A);
+        for (int i = 0; i < 3; i++)
+            for (int k = 0; k < 3; k++) Jvi[9 * i + 6 + k] = -A[3 * i + k];
+    }
+
+    void acc_imu_rot(const KImuRot &f)
+    {
+        T r[3], Jpi[18], Jvi[27], Jpj[18];
+        imu_rot(cur, f, r, Jpi, Jvi, Jpj);
+        const T sw = huber_sqrt_w(r[0] * r[0] + r[1] * r[1] + r[2] * r[2], T(f.huber));
+        for (int k = 0; k < 3; k++) r[k] = r[k] * sw;
+        for (int k = 0; k < 18; k++) Jpi[k] = Jpi[k] * sw, Jpj[k] = Jpj[k] * sw;
+        for (int k = 0; k < 27; k++) Jvi[k] = Jvi[k] * sw;
+        const int cols[3] = {pose_col[f.ci], f.vi >= 0 ? vb_col[f.vi] : -1, pose_col[f.cj]}, dims[3] = {6, 9, 6};
+        const T *Js[3] = {Jpi, Jvi, Jpj};
+        acc_res_packed(S, Dc, gc, 3, r, 3, cols, dims, Js, dims);
+    }
+
     // ---- wheel residual (ba_costs.h WheelVelCost) --------------------------------------------
     void wheel(const St<T> &s, const KWheel &f, T *r, T *Jp, T *Jv) const
     {
@@ -506,6 +560,11 @@ struct Ba {
             T q = T(0.0);
             for (int k = 0; k < 15; k++) q += r[k] * r[k];
             total += f.huber > 0.0 ? huber_rho(q, T(f.huber)) : q;
+        }
+        for (const KImuRot &f : P.imu_rots) {
+            T r[3];
+            imu_rot(s, f, r, nullptr, nullptr, nullptr);
+            total += huber_rho(r[0] * r[0] + r[1] * r[1] + r[2] * r[2], T(f.huber));
         }
         for (const KZupt &z : P.zupts) {
             const T *v = s.vb + 9 * z.vb;
@@ -679,6 +738,7 @@ struct Ba {
                 const T *Js[2] = {Jp, Jv};
                 acc_res_packed(S, Dc, gc, 3, r, 2, cols, dims, Js, dims);
             }
+            for (const KImuRot &f : P.imu_rots) acc_imu_rot(f);
             for (const KWheelRel &f : P.wrels) acc_wrel(f);
         }
         for (int i = 0; i < N; i++) {
@@ -921,6 +981,7 @@ struct Ba {
                 const T *Js[2] = {Jp, Jv};
                 acc_res_packed(S, Dc, gc, 3, r, 2, cols, dims, Js, dims);
             }
+            for (const KImuRot &f : P.imu_rots) acc_imu_rot(f);
             for (const KWheelRel &f : P.wrels) acc_wrel(f);
         }
         for (int i = 0; i < N; i++) {
@@ -1181,6 +1242,20 @@ struct Ba {
                         if (cols[b] >= 0)
                             for (int k = 0; k < dims[b]; k++) u += Js[b][i * dims[b] + k] * vv(cols[b], k);
                     if (f.huber > 0.0) u = u * sw;
+                    jv2 += u * u;
+                }
+            }
+            for (const KImuRot &f : P.imu_rots) {
+                T r[3], Jpi[18], Jvi[27], Jpj[18];
+                imu_rot(cur, f, r, Jpi, Jvi, Jpj);
+                const T sw = huber_sqrt_w(r[0] * r[0] + r[1] * r[1] + r[2] * r[2], T(f.huber));
+                const int ci = pose_col[f.ci], cj = pose_col[f.cj], vi = f.vi >= 0 ? vb_col[f.vi] : -1;
+                for (int i = 0; i < 3; i++) {
+                    T u = T(0);
+                    for (int k = 0; k < 6; k++) u += Jpi[6 * i + k] * vv(ci, k) + Jpj[6 * i + k] * vv(cj, k);
+                    if (vi >= 0)
+                        for (int k = 6; k < 9; k++) u += Jvi[9 * i + k] * vv(vi, k);
+                    u = u * sw;
                     jv2 += u * u;
                 }
             }
@@ -2003,6 +2078,19 @@ void ba_eval_imu(const KProblem &P, int f, double *r, double *J)
 }
 
 template <class T>
+void ba_eval_imu_rot(const KProblem &P, int f, double *r, double *J)
+{
+    Hook<T> h(P);
+    T rr[3], Jpi[18], Jvi[27], Jpj[18];
+    h.B.imu_rot(h.B.cur, P.imu_rots[f], rr, Jpi, Jvi, Jpj);
+    for (int i = 0; i < 3; i++) {
+        r[i] = to_d(rr[i]);
+        for (int k = 0; k < 6; k++) J[21 * i + k] = to_d(Jpi[6 * i + k]), J[21 * i + 15 + k] = to_d(Jpj[6 * i + k]);
+        for (int k = 0; k < 9; k++) J[21 * i + 6 + k] = to_d(Jvi[9 * i + k]);
+    }
+}
+
+template <class T>
 void ba_eval_wheel(const KProblem &P, int f, double *r, double *J)
 {
     Hook<T> h(P);
@@ -2031,6 +2119,8 @@ template bool ba_eval_vis<double>(const KProblem &, int, double *, double *, dou
 template bool ba_eval_vis<float>(const KProblem &, int, double *, double *, double *, double *);
 template void ba_eval_imu<double>(const KProblem &, int, double *, double *);
 template void ba_eval_imu<float>(const KProblem &, int, double *, double *);
+template void ba_eval_imu_rot<double>(const KProblem &, int, double *, double *);
+template void ba_eval_imu_rot<float>(const KProblem &, int, double *, double *);
 template void ba_eval_wheel<double>(const KProblem &, int, double *, double *);
 template void ba_eval_wheel<float>(const KProblem &, int, double *, double *);
 template void ba_eval_wrel<double>(const KProblem &, int, double *, double *);

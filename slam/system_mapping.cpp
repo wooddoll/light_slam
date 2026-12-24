@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -19,6 +20,29 @@
 #include <opencv2/video/tracking.hpp>
 
 namespace ls {
+
+namespace {
+struct RecoveryReplay {
+    bool enabled = false;
+    double trigger = 0.0, at = 0.0;
+    bool force_normal = false;
+};
+
+RecoveryReplay recovery_replay()
+{
+    RecoveryReplay replay;
+    const char *spec = std::getenv("LS_RECOVERY_REPLAY");
+    if (!spec || !*spec) return replay;
+    char mode[8], extra;
+    if (std::sscanf(spec, "%lf,%lf,%7[a-z]%c", &replay.trigger, &replay.at, mode, &extra) != 3 ||
+        !std::isfinite(replay.trigger) || !std::isfinite(replay.at) || replay.at < replay.trigger ||
+        (std::string(mode) != "keep" && std::string(mode) != "normal"))
+        throw std::invalid_argument("LS_RECOVERY_REPLAY requires trigger_timestamp,switch_timestamp,keep|normal");
+    replay.enabled = true;
+    replay.force_normal = std::string(mode) == "normal";
+    return replay;
+}
+}  // namespace
 
 void System::local_mapping(KeyFrame *kf)
 {
@@ -83,7 +107,7 @@ void System::local_mapping(KeyFrame *kf)
         std::vector<OdomSample> obuf;
         const bool use_imu = p_.vi_ba && vi_done_;
         if (use_imu) {
-            ibuf = vi_imu_to(kf->t);
+            ibuf = vi_imu_to(kf->t, p_.vi_ba_cull_bridge_s > 0 ? &ib.last_real_imu_t : nullptr);
             ib.imu = &ibuf;
             ib.chain = map_.keyframes();
             if (p_.submap_max_count > 0)
@@ -91,7 +115,27 @@ void System::local_mapping(KeyFrame *kf)
             ib.T_bc = cam_.T_bc;
             ib.noise = imu_noise_default();
             ib.noise.acc_n = 2.0e-3 * p_.vi_ba_acc_k, ib.noise.gyr_n = 1.6968e-4 * p_.vi_ba_gyr_k;
-            const bool gap_rec_active = p_.vi_ba_gap_rec_s <= 0.0 || (vi_gap_rec_until_ > 0.0 && kf->t <= vi_gap_rec_until_);
+            bool gap_rec_active = p_.vi_ba_gap_rec_s <= 0.0 || (vi_gap_rec_until_ > 0.0 && kf->t <= vi_gap_rec_until_);
+            static const RecoveryReplay replay = recovery_replay();
+            if (replay.enabled) {
+                if (p_.sys_async || p_.ba.kernel == "ceres" || p_.ba.point != "xyz" || p_.stereo ||
+                    p_.vi_ba_gap_rec_s <= 0.0 || p_.vi_ba_gap_rec_stop_k != 0)
+                    throw std::invalid_argument("LS_RECOVERY_REPLAY requires synchronous mono XYZ kernel BA and a fixed recovery timer");
+                const bool target_gate = std::abs(vi_gap_rec_since_ - replay.trigger) < 1e-5;
+                if (!recovery_replay_started_ && gap_rec_active && target_gate && kf->t + 1e-6 >= replay.at) {
+                    recovery_replay_started_ = true;
+                    out_->event("vi recovery replay at %.9f: trigger %.9f mode %s\n", kf->t, vi_gap_rec_since_,
+                                replay.force_normal ? "normal" : "keep");
+                    FILE *f = out_->aux("recovery_holdout.csv");
+                    if (!f) throw std::runtime_error("cannot open recovery_holdout.csv");
+                    std::fputs("t,n,rmse_px,within_3px,ba_rejected,imu_factors,boundary_factors,acc_w,bnd_wa_k\n", f);
+                }
+                if (recovery_replay_started_) {
+                    ib.recovery_holdout = out_->aux("recovery_holdout.csv");
+                    if (replay.force_normal && target_gate)
+                        gap_rec_active = false;
+                }
+            }
             if (gap_rec_active && p_.vi_ba_acc_w_k > 1.0 &&
                 (p_.vi_ba_acc_w_s <= 0.0 || (vi_init_t_ > 0.0 && kf->t - vi_init_t_ <= p_.vi_ba_acc_w_s)))
                 ib.noise.acc_w *= p_.vi_ba_acc_w_k;
@@ -100,6 +144,11 @@ void System::local_mapping(KeyFrame *kf)
             ib.bnd_wa_k = gap_rec_active ? p_.vi_ba_bnd_wa_k : 1.0;
             ib.imu_huber = p_.vi_ba_imu_huber;
             ib.max_dt = p_.vi_ba_max_dt;
+            ib.cull_bridge_s = p_.vi_ba_cull_bridge_s;
+            ib.cull_bridge_imu_dt = p_.vi_ba_cull_bridge_imu_dt;
+            ib.cull_bridge_rot_only = p_.vi_ba_cull_bridge_rot_only;
+            ib.recovery_since = vi_gap_rec_since_;
+            ib.recovery_until = vi_gap_rec_until_;
             ib.max_fixed = p_.vi_ba_fixed_max;
             if (p_.vi_zupt) {
                 ib.zupt_sigma = p_.vi_zupt_sigma;
@@ -163,7 +212,14 @@ void System::local_mapping(KeyFrame *kf)
                 wheel_scale_ = std::max(0.85, std::min(1.15, 0.995 * wheel_scale_ + 0.005 * ratio));
         }
         if (use_imu) out_->value("ba_imu", st.n_imu);
-        if (use_imu) n_ba_imu_gap_ += st.n_imu_gap;
+        if (use_imu) {
+            n_ba_imu_gap_ += st.n_imu_gap;
+            n_ba_imu_cull_bridge_ += st.n_imu_cull_bridge;
+            n_ba_imu_cull_uncovered_ += st.n_imu_cull_uncovered;
+            if (st.n_imu_cull_rot > 0)
+                out_->event("vi BA rotation cull bridge at %.9f: %d (%s)\n", kf->t, st.n_imu_cull_rot,
+                            st.rejected ? "rejected" : "accepted");
+        }
         if (use_imu && p_.vi_ba_gap_rec_s > 0.0 && p_.vi_ba_gap_rec_stop_k > 0 &&
             vi_gap_rec_until_ > 0.0 && kf->t <= vi_gap_rec_until_ && !st.rejected && st.n_imu > 0 && kf->has_imu) {
             if (p_.vi_ba_gap_rec_stop_mode == 1) {
@@ -600,16 +656,22 @@ void System::cull_keyframes(KeyFrame *kf)
         std::sort(by_t.begin(), by_t.end(), [](const KeyFrame *a, const KeyFrame *b) { return a->t < b->t; });
         for (size_t i = 0; i < by_t.size(); i++) t_pos[by_t[i]] = i;
     }
-    auto gap_if_culled = [&](const KeyFrame *k) {
+    auto temporal_neighbors = [&](const KeyFrame *k) -> std::pair<KeyFrame *, KeyFrame *> {
         const auto it = t_pos.find(k);
-        if (it == t_pos.end()) return 0.0;
-        const KeyFrame *pv = nullptr, *nx = nullptr;
+        if (it == t_pos.end()) return {nullptr, nullptr};
+        KeyFrame *pv = nullptr, *nx = nullptr;
         for (size_t j = it->second; j-- > 0;)
             if (!by_t[j]->bad) { pv = by_t[j]; break; }
         for (size_t j = it->second + 1; j < by_t.size(); j++)
             if (!by_t[j]->bad) { nx = by_t[j]; break; }
-        if (!pv || !nx || nx->imu_break || k->imu_break) return 0.0;
-        return nx->t - pv->t;
+        return {pv, nx};
+    };
+    auto gap_if_culled = [](const KeyFrame *k, const KeyFrame *prev, const KeyFrame *next) {
+        return prev && next && !k->imu_break && !next->imu_break ? next->t - prev->t : 0.0;
+    };
+    auto cull = [&](KeyFrame *k, const KeyFrame *prev, KeyFrame *next) {
+        if (p_.vi_ba_cull_bridge_s > 0 && prev && next) next->compose_imu_link(*prev, *k);
+        map_.set_bad(k);
     };
     const bool keep_dt = vi_done_ && p_.kf_cell_keep_dt > 0.0;
     for (KeyFrame *k : std::vector<KeyFrame *>(kf->ordered)) {
@@ -629,14 +691,15 @@ void System::cull_keyframes(KeyFrame *kf)
             if (others >= 3) redundant++;
         }
         if (n > 0 && redundant > p_.kf_redundant * n) {
-            const double g = gap_if_culled(k);
+            const auto [prev, next] = temporal_neighbors(k);
+            const double g = gap_if_culled(k, prev, next);
             if (keep_dt && g > p_.kf_cell_keep_dt) {
                 n_red_kept_dt_++;
                 continue;
             }
             if (g > p_.vi_ba_max_dt) n_cull_gap_red_++;
             if (ref_kf_ == k) ref_kf_ = kf;
-            map_.set_bad(k);
+            cull(k, prev, next);
         }
     }
     // Area-based KF budget: cap KFs per (floor_x, floor_y, yaw) cell after VI alignment
@@ -675,13 +738,15 @@ void System::cull_keyframes(KeyFrame *kf)
                 });
                 int excess = (int)vec.size() - p_.kf_cell_max;
                 for (size_t i = 0; i < cands.size() && excess > 0; i++) {
-                    const double g = gap_if_culled(cands[i].second);
+                    KeyFrame *k = cands[i].second;
+                    const auto [prev, next] = temporal_neighbors(k);
+                    const double g = gap_if_culled(k, prev, next);
                     if (keep_dt && g > p_.kf_cell_keep_dt) {
                         cell_kept_dt_ids_.insert(cands[i].second->id);
                         continue;
                     }
                     if (g > p_.vi_ba_max_dt) n_cull_gap_cell_++;
-                    map_.set_bad(cands[i].second);
+                    cull(k, prev, next);
                     n_cell_culled_++;
                     excess--;
                 }

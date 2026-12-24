@@ -1,0 +1,9 @@
+split,case,episodes
+development,MH03_o0_s3,7
+development,MH05_o0_s1,5
+holdout_euroc,V102_o2_s3,2
+holdout_euroc,V203_o0_s1,1
+holdout_uzh,forward_6_blackout,0
+holdout_uzh,forward_6_gap,1
+holdout_uzh,forward_9_blackout,0
+holdout_uzh,forward_9_gap,1

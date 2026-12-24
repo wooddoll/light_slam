@@ -132,6 +132,9 @@ void SystemParams::declare(Config *c)
     c->declare("vi.check_max_kfs", "30", "vi.check_s: evenly subsample non-provisional check window to at most this many keyframes (0 = no cap)");
     c->declare("vi.ba", "0", "IMU factors (velocity, shared-rate biases) in the local BA after vi.init (1 = on)");
     c->declare("vi.ba_max_dt", "1.0", "vi.ba: longest keyframe gap with an IMU factor (s)");
+    c->declare("vi.ba_cull_bridge_s", "0", "vi.ba: max span (s) for an IMU factor composed across culled KFs (0 = off)");
+    c->declare("vi.ba_cull_bridge_imu_dt", "0", "vi.ba: required maximum consecutive raw IMU sample interval in a cull bridge (s)");
+    c->declare("vi.ba_cull_bridge_rot_only", "0", "vi.ba: experimental rotation-only cull bridge (own BA kernel)");
     c->declare("vi.gap_propagate", "0", "vi.ba: keyframe after a gap > vi.ba_max_dt still keeps has_imu (no IMU factor across the gap); 0 = chain stops there, 1 = preintegrate across gap, 2 = re-init velocity from visual pose delta, 3 = invert exact velocity on next short KF interval");
     c->declare("track.vi_pred_stale", "0", "track.vi_pred: a VI keyframe without an IMU state stops the frame prediction until the next one (0 = keep integrating; M7 8.27: neutral)");
     c->declare("vi.imu_keep_s", "15", "IMU samples kept after the alignment (s)");
@@ -675,6 +678,16 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_check_ba = c.integer("vi.check_ba") != 0;
     p.vi_ba = c.integer("vi.ba") != 0;
     p.vi_ba_max_dt = c.num("vi.ba_max_dt");
+    p.vi_ba_cull_bridge_s = c.num("vi.ba_cull_bridge_s");
+    p.vi_ba_cull_bridge_imu_dt = c.num("vi.ba_cull_bridge_imu_dt");
+    p.vi_ba_cull_bridge_rot_only = c.integer("vi.ba_cull_bridge_rot_only") != 0;
+    if (!std::isfinite(p.vi_ba_cull_bridge_s) || p.vi_ba_cull_bridge_s < 0 ||
+        !std::isfinite(p.vi_ba_cull_bridge_imu_dt) || p.vi_ba_cull_bridge_imu_dt < 0 ||
+        (p.vi_ba_cull_bridge_s > 0 && (!p.vi_ba || !(p.vi_ba_cull_bridge_s > p.vi_ba_max_dt) ||
+                                     !(p.vi_ba_cull_bridge_imu_dt > 0 && p.vi_ba_cull_bridge_imu_dt < p.vi_ba_max_dt))))
+        throw std::invalid_argument("vi.ba_cull_bridge_s needs vi.ba, a span above vi.ba_max_dt, and a positive smaller vi.ba_cull_bridge_imu_dt");
+    if (p.vi_ba_cull_bridge_rot_only && (p.vi_ba_cull_bridge_s <= 0.0 || p.ba.kernel == "ceres"))
+        throw std::invalid_argument("vi.ba_cull_bridge_rot_only needs an enabled cull bridge and the own BA kernel");
     p.vi_gap_propagate = c.integer("vi.gap_propagate");
     p.track_vi_pred_stale = c.integer("track.vi_pred_stale") != 0;
     p.vi_imu_keep_s = c.num("vi.imu_keep_s");

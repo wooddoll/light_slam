@@ -150,6 +150,8 @@ struct SystemParams {
     // checks (|log ratio| > vi_gate_jump, check gravity < vi_gate_grav) or turns non-positive is reset
     bool vi_ba = false;           // IMU factors in the local BA after the alignment (M3 step 4)
     double vi_ba_max_dt = 1.0;    // longest keyframe gap with an IMU factor (s)
+    double vi_ba_cull_bridge_s = 0.0, vi_ba_cull_bridge_imu_dt = 0.0;  // max bridge span and raw sample interval (s)
+    bool vi_ba_cull_bridge_rot_only = false;
     int vi_gap_propagate = 0;          // 0 = chain stops, 1 = preintegrate across gap, 2 = visual delta v, 3 = short-interval exact v init
     bool track_vi_pred_stale = false;  // no keyframe IMU state: stop the frame prediction
     double vi_imu_keep_s = 15;    // IMU kept after the alignment (local BA reach)
@@ -488,7 +490,7 @@ private:
     // vi.init: IMU since the current map's first keyframe, alignment state of the current map
     void vi_step();
     void vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs, const char *what);
-    std::vector<ImuSample> vi_imu_to(double t) const;  // IMU buffer, held to t when the last sample is just before it
+    std::vector<ImuSample> vi_imu_to(double t, double *last_real_t = nullptr) const;
     void vi_propagate(KeyFrame *prev, KeyFrame *kf);
     // M3 5b: IMU state of the last tracked frame (pose, velocity, biases), set from each new VI
     // keyframe and carried frame to frame by the IMU; the predicted pose of the current frame
@@ -510,6 +512,7 @@ private:
     double vi_init_t_ = 0.0;
     double vi_gap_rec_until_ = 0.0;
     double vi_gap_rec_since_ = 0.0;
+    bool recovery_replay_started_ = false;
     int vi_gap_rec_stable_ = 0;
     bool vi_gap_rec_has_prev_ = false;
     double vi_gap_rec_rot_deg_ = 0.0;
@@ -730,6 +733,7 @@ private:
     int n_red_kept_dt_ = 0;     // kfcull.cell_keep_dt: redundancy culls skipped
     int n_cull_gap_red_ = 0, n_cull_gap_cell_ = 0;  // culls that left a live KF gap > vi.ba_max_dt
     long n_ba_imu_gap_ = 0;     // local BA free KFs without IMU factor because of a gap > vi.ba_max_dt
+    long n_ba_imu_cull_bridge_ = 0, n_ba_imu_cull_uncovered_ = 0;
     int n_bo_created_ = 0;
     int n_bo_promoted_ = 0;
     // 2-tier point promotion (map.two_tier)

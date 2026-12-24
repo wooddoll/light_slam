@@ -58,6 +58,10 @@ struct KImu {
     double dt, dR[9], dv[3], dp[3], JRbg[9], Jvba[9], Jvbg[9], Jpba[9], Jpbg[9], Linv[81], ba[3], bg[3], wa, wg;
     double huber = 0.0;  // <= 0: plain least squares
 };
+struct KImuRot {
+    int ci, cj, vi = -1;  // predecessor vb, only if another factor already uses it
+    double dR[9], JRbg[9], W[9], bg[3], huber;
+};
 struct KZupt {
     int vb;
     double w, huber;  // huber <= 0: plain least squares
@@ -89,6 +93,7 @@ struct KProblem {
     std::vector<KPoint> pts;
     std::vector<KObs> obs;  // grouped by point (non-decreasing pt)
     std::vector<KImu> imus;
+    std::vector<KImuRot> imu_rots;
     std::vector<KZupt> zupts;
     std::vector<KWheel> wheels;
     std::vector<KWheelRel> wrels;
@@ -161,6 +166,9 @@ template <class T>
 bool ba_eval_vis(const KProblem &P, int obs, double *r, double *Jt, double *Jh, double *Jp);
 template <class T>
 void ba_eval_imu(const KProblem &P, int f, double *r, double *J);
+// imu_rot: r[3], J[3 * 21], columns [pose_i 6, vb_i 9, pose_j 6]
+template <class T>
+void ba_eval_imu_rot(const KProblem &P, int f, double *r, double *J);
 template <class T>
 void ba_eval_wheel(const KProblem &P, int f, double *r, double *J);
 //   wrel:  r[3], J[3 * 12] row-major, columns [pose_i 6, pose_j 6]

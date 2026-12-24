@@ -14,6 +14,7 @@
 #include "ba_costs.h"
 #include "dataset.h"
 #include "imu.h"
+#include "optimizer.h"
 #include "vi_init.h"
 
 static int fails = 0;
@@ -102,6 +103,96 @@ void test_bias_correction()
     const double cr = so3_log(p0.dR.transpose() * p1.dR).norm(), cv = (p0.dv - p1.dv).norm(), cp = (p0.dp - p1.dp).norm();
     std::printf("bias correction: rot %.1e of %.1e, v %.1e of %.1e, p %.1e of %.1e\n", er, cr, ev, cv, ep, cp);
     CHECK(er < 0.02 * cr && ev < 0.02 * cv && ep < 0.02 * cp);
+}
+
+void test_culled_imu_link()
+{
+    const auto full = synth(0.0, 2.0, 200);
+    auto drop = full;
+    drop.erase(drop.begin() + 200);
+    CHECK(!imu_samples_cover(drop, 0.997, 1.002, 0.0075));  // both endpoints in the same missing-sample interval
+    CHECK(imu_samples_cover(drop, 1.01, 1.05, 0.0075));     // gap lies outside the interval
+    for (const char *kernel : {"ceres", "f32"}) {
+        Map map;
+        KeyFrame *start = map.new_keyframe(), *removed = map.new_keyframe(), *end = map.new_keyframe();
+        start->t = 0.3, removed->t = 0.9, end->t = 1.6;
+        for (KeyFrame *k : {start, removed, end}) {
+            const auto s = state_at(k->t);
+            k->T_cw = SE3(s.R, s.p).inv();
+            k->has_imu = true;
+            k->v = s.v, k->ba = s.ba, k->bg = s.bg;
+        }
+        removed->imu_link_from = start->t;
+        end->imu_link_from = removed->t;
+        removed->imu_break = true;
+        end->compose_imu_link(*start, *removed);
+        CHECK(!end->imu_link_from);
+        removed->imu_break = false;
+        end->imu_link_from = removed->t;
+        end->compose_imu_link(*start, *removed);
+        CHECK(end->imu_link_from == start->t);
+        map.set_bad(removed);
+
+        PinholeCamera cam;
+        cam.fx = cam.fy = 450, cam.cx = 376, cam.cy = 240;
+        Pyramid pyr;
+        pyr.init(1.2, 8);
+        auto f0 = std::make_shared<Features>(), f1 = std::make_shared<Features>();
+        start->f = f0, end->f = f1;
+        for (int i = 0; i < 18; ++i) {
+            const Vec3 X((i % 3 - 1) * 0.2, (i / 3 - 2) * 0.15, 5 + (i % 4) * 0.3);
+            MapPoint *mp = map.new_point(X, start);
+            for (auto [k, f] : {std::make_pair(start, f0), std::make_pair(end, f1)}) {
+                const Vec2 u = cam.project(k->T_cw * X);
+                f->kpu.push_back(u);
+                f->kps.emplace_back(u.x(), u.y(), 31);
+                k->mps.push_back(nullptr);
+                map.add_obs(mp, k, i);
+            }
+            map.update_normal_depth(mp, pyr);
+        }
+        BaParams p;
+        p.kernel = kernel;
+        ImuBa imu;
+        imu.imu = &full;
+        imu.chain = map.keyframes();
+        imu.noise = kNoise;
+        imu.cull_bridge_imu_dt = 0.0075;
+        imu.last_real_imu_t = full.back().t;
+        auto solve = [&] { return local_ba(map, end, cam, pyr, p, &imu); };
+        CHECK(solve().n_imu == 0);  // default limit
+        imu.cull_bridge_s = 2.0;
+        end->imu_link_from.reset();
+        CHECK(solve().n_imu == 0);  // natural long interval, not a cull bridge
+        end->imu_link_from = start->t;
+        end->imu_break = true;
+        CHECK(solve().n_imu == 0);  // relocalization boundary even with an otherwise valid interval
+        end->imu_break = false;
+        imu.last_real_imu_t = 1.599;
+        CHECK(solve().n_imu_cull_uncovered == 1);  // never extend a synthetic held endpoint
+        imu.last_real_imu_t = full.back().t;
+        imu.imu = &drop;
+        const BaStats missing = solve();
+        CHECK(missing.n_imu == 0 && missing.n_imu_cull_uncovered == 1);
+        imu.imu = &full;
+        const BaStats good = solve();
+        CHECK(good.n_imu == 1 && good.n_imu_cull_bridge == 1 && !good.rejected);
+        if (p.kernel == "f32") {
+            imu.cull_bridge_rot_only = true;
+            end->v += Vec3(0.7, -0.5, 0.3);
+            end->ba += Vec3(-0.2, 0.1, 0.2);
+            end->bg += Vec3(0.04, -0.02, 0.03);
+            end->T_cw.R = end->T_cw.R * so3_exp(Vec3(0.005, -0.002, 0.004));
+            const Vec3 v = end->v, ba = end->ba, bg = end->bg;
+            imu.imu = &drop;
+            const BaStats invalid = solve();
+            CHECK(invalid.n_imu_cull_rot == 0 && invalid.n_imu_cull_uncovered == 1);
+            imu.imu = &full;
+            const BaStats rotation = solve();
+            CHECK(rotation.n_imu == 0 && rotation.n_imu_cull_rot == 1 && !rotation.rejected);
+            CHECK(end->v == v && end->ba == ba && end->bg == bg);
+        }
+    }
 }
 
 ImuState perturb(const ImuState &s, const Eigen::Matrix<double, 15, 1> &d)
@@ -378,6 +469,7 @@ void test_pose_prior()
 int main()
 {
     test_exact();
+    test_culled_imu_link();
     test_bias_correction();
     test_jacobian();
     test_vi_align();

@@ -429,6 +429,45 @@ void test_factor_hooks()
         EXPECT(max_imu_d < 1e-9);
         EXPECT(max_imu_f < 1e-3);
         std::printf("1c hook_imu: max_err_f64_vs_ceres=%.2e, max_rel_f32_vs_f64=%.2e\n", max_imu_d, max_imu_f);
+
+        kern::KImuRot rot;
+        rot.ci = 0, rot.cj = 1, rot.vi = 0, rot.huber = 0;
+        put_mat(pre.dR, rot.dR), put_mat(pre.J_R_bg, rot.JRbg), put_mat(pre.Linv.topLeftCorner<3, 3>(), rot.W);
+        for (int k = 0; k < 3; k++) rot.bg[k] = pre.bg[k];
+        P.imu_rots.push_back(rot);
+        double rr[3], Jr[3 * 21], rf[3], Jrf[3 * 21], expected[3 * 21];
+        kern::ba_eval_imu_rot<double>(P, 0, rr, Jr);
+        kern::ba_eval_imu_rot<float>(P, 0, rf, Jrf);
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 21; j++) expected[21 * i + j] = J_c[30 * i + j];
+        EXPECT(max_err_abs_rel(rr, r_c, 3) < 1e-9);
+        EXPECT(max_err_abs_rel(Jr, expected, 3 * 21) < 1e-9);
+        EXPECT(max_err_f32_f64(rf, rr, 3) < 1e-3);
+        EXPECT(max_err_f32_f64(Jrf, Jr, 3 * 21) < 1e-3);
+
+        // A bridge without a pre-existing vb block uses the bias frozen at integration.
+        P.imu_rots.front().vi = -1;
+        P.vbs.clear();
+        kern::ba_eval_imu_rot<double>(P, 0, rr, Jr);
+        const Vec3 raw = so3_log(pre.dR.transpose() * Twb_i.R.transpose() * Twb_j.R);
+        const Vec3 weighted = pre.Linv.topLeftCorner<3, 3>() * raw;
+        EXPECT(max_err_abs_rel(rr, weighted.data(), 3) < 1e-9);
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 21; j++)
+                if (j < 3 || (j >= 6 && j < 18)) EXPECT(Jr[21 * i + j] == 0);
+
+        P.imus.clear();
+        P.cams[0].pose_free = 0;
+        const auto initial = P;
+        for (int dogleg : {0, 1, 2}) {
+            P = initial;
+            kern::KOptions opt;
+            opt.dogleg = dogleg != 0;
+            opt.dl_full = dogleg == 2;
+            const auto solved = kern::ba_solve<double>(P, opt);
+            EXPECT(solved.usable && solved.cost1 < solved.cost0 * 1e-6);
+            EXPECT((kcam_to_se3(P.cams[1]).center() - kcam_to_se3(initial.cams[1]).center()).norm() < 1e-10);
+        }
     }
 
     // 1d. Wheel hook vs WheelVelCost
