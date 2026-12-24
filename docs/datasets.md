@@ -9,7 +9,7 @@ light_slam이 개발·판정에 쓰는 데이터셋의 특징, 바꾼 것, 주�
 | 깨끗한 세트 | EuRoC 11개 시퀀스 | 11 | 정확도(ATE, RPE, 재방문, 스케일), 비용, 기본값 바이트 동일성 |
 | 섭동 세트 | EuRoC 5개 × 시작 오프셋 0~4 s × 드롭 시드 1~4 | 100 | 안정성(붕괴, 리셋). 대원칙 1 판정 |
 | 제품 대리 세트 | OpenLORIS-Scene t265 14개 | 14 | 지상 로봇 조건(평면, 저가속, 정지, 제자리 회전). M3부터 판정에 포함 |
-| 제품 대리 세트 (CID-SIMS) | CID-SIMS 2개 | 2 | 바닥 가까운 지상 로봇, 긴 주행(4~6분), 잦은 제자리 회전, 진동. M3부터 판정에 포함 |
+| 제품 대리 세트 (CID-SIMS) | CID-SIMS 6개 | 6 | 바닥 가까운 지상 로봇, 긴 주행(4~6분), 잦은 제자리 회전, 진동. M3부터 판정에 포함 |
 
 - **데이터 위치:** `~/Workspace/vio_data` (컨테이너 안에서는 `/data`, `LS_DATA`).
 - **캘리브레이션·GT 원본:** `~/Workspace/open_vins/config/<데이터셋>`, `ov_data`. **읽기 전용**으로 쓰고 고치지 않는다.
@@ -124,6 +124,10 @@ light_slam이 개발·판정에 쓰는 데이터셋의 특징, 바꾼 것, 주�
 |---|---|---|---|---|---|---|---|
 | `cid_office_3` | office_building/office_3.zip | 239 s, 7132장 | 95 m | 17 / 48 | 2.3% | 0.43 | 4.2% |
 | `cid_apartment1_3` | apartment/apartment1_3.zip | 377 s, 11280장 | 154 m | 14 / 50 | 4.1% | 0.41 | 2.2% |
+| `cid_office_1` | office_building/office_1.zip | 141 s, 4250장 | 42 m | 14 / 35 | 0.1% | 0.30 | 3.8% |
+| `cid_office_2` | office_building/office_2.zip | 247 s, 7396장 | 90 m | 24 / 54 | 5.3% | 0.38 | 3.6% |
+| `cid_apartment1_1` | apartment/apartment1_1.zip | 306 s, 9159장 | 66 m | 8 / 20 | 0.0% | 0.21 | 2.5% |
+| `cid_apartment1_2` | apartment/apartment1_2.zip | 207 s, 6179장 | 77 m | 15 / 46 | 1.9% | 0.38 | 3.6% |
 
 - **GT:** `groundtruth.txt`(TUM, 약 84 Hz). 높이 변화가 4~5 cm뿐인 평면 주행이다.
 - **특징:** 자이로 30 °/s 넘는 시간이 약 30%로 제자리 회전이 많다. 바닥 진동으로 가속도 크기 표준편차가 1.0 m/s²다(EuRoC 비행 중 0.2~0.7). OpenLORIS보다 길고 회전이 잦다.
@@ -131,6 +135,7 @@ light_slam이 개발·판정에 쓰는 데이터셋의 특징, 바꾼 것, 주�
 ### 4.2 바꾼 것
 
 - **ASL 레이아웃으로 변환했다.** `tools/cidsims_to_asl.py`를 썼다. 결과는 `~/Workspace/vio_data/cid_sims/<시퀀스>/`의 `calib.yaml`, `gt_imu.csv`, `mav0/{cam0,imu0,odom0}`이다.
+  - **카메라 마운트:** `calibration.yaml`의 `T_CHtoW`/`T_CLtoW`로 `--mount high|low`를 정한다. **`cid_apartment1_1`은 lower mount(`T_CLtoW`, `--mount low`)를 쓰고, 나머지 5개(`cid_apartment1_2`, `cid_apartment1_3`, `cid_office_1`, `cid_office_2`, `cid_office_3`)는 high mount(`T_CHtoW`, `--mount high`)를 쓴다.** GT z가 거의 상수(±5 mm)이고 `apartment1_1`의 GT z가 −0.645 m로 나머지(−0.456 m)보다 0.187 m 낮아(후보 `T_base_imu` z 차이 0.184 m와 일치) IMU가 낮게 매달린 것으로 판정했다.
   - 컬러 영상은 8비트 그레이로 바꿨다. 깊이·마스크는 옮기지 않았다.
   - `calib.yaml`은 OpenLORIS 형식에 `dataset: cidsims`, `imu_td:` 줄을 더했다. 로더는 이 표시로 종류를 `cidsims`로 정한다.
   - `T_imu_cam0`는 원본 `T_ItoC`(IMU→카메라 점 변환)의 역행렬이다.
