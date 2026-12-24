@@ -19,6 +19,7 @@
   - `vi.gap_propagate=3`: UAV 섭동 100 붕괴 4→0·리셋 77→72, 단 `MH_03` `rpe1` p50 2.88→5.25%. 클린 무변화. 보류.
   - UAV 섭동 100 기준선(`uav_b_g103`, `combo_b` 이전 기준선) 붕괴 4건(V1_02 ×2, MH_05, V1_03) — `GP3`로 4→0 해소 확인 및 현행 `combo_b`(`sys.async=0`) 기준선 붕괴 0으로 아래 항목에 통합.
 - [x] **`[2026-12-24 채택 완료 → uav_imu_mono.cfg]` UAV IMU 상태 체인 단절·복구 (`vi.gap_propagate=3, vi.ba_bnd_wa_k=20, vi.ba_gap_rec_s=15`):** UAV 섭동 100회 붕괴 `3 → 0`·리셋 `74(36) → 72(33)`·`MH_03` RPE 회귀 해소·전체 RPE/ATE/FA 개선 + UAV 클린 16종 **16/16 바이트 동일** 통과로 `config/uav_imu_mono.cfg` 채택 완료 ([판정 보고서](../results/M7/judge_gap_rec_20261224_report.md), [`DONE.md`](DONE.md)).
+  - *(후속 개선 후보, 낮은 우선순위)* 5개 시퀀스 실측 텔레메트리 분석 결과 `bnd_wa_k=20` 활성 구간에서 `ba` 수렴의 최강 분리 지표는 자유 KF 창 내부 `ba` 표준편차 **`ba_std < 0.015 m/s²`**(AUROC `0.872`, 미수렴 p25 `0.023` vs 수렴 p75 `0.013`) + `dba_3s < 0.06 m/s²`(`dt ∈ [5, 25] s`). 필요 시 고정 15 s 타이머 대체 후보로 검증([판정 보고서 §7](../results/M7/judge_gap_rec_20261224_report.md)).
 - [ ] **`[개선 여지]` Sparse Stereo 잔여 과제 (`stereo.enable=1`, `handoff.md` §8):**
   - **현상:** mono 대비 EuRoC `ate6` ×0.36·리셋 `9→2`로 큰 이득이나, 남은 섭동 리셋 57건이 전부 `V2_03`에 집중, `MH_05` coverage `0.93→0.77` 하락, KF 비용 `stereo_ms` ~65 ms 과다.
   - **확인/개선:** `V2_03`·`MH_05` 원인 분석, `stereo_ms` 단축, `stereo.new_max`·`stereo.ba` 전체 A/B.
