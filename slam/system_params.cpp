@@ -151,8 +151,13 @@ void SystemParams::declare(Config *c)
     c->declare("vi.ba_acc_w_s", "0", "vi.ba: apply vi.ba_acc_w_k only within this many seconds after vi_init (0 = always)");
     c->declare("vi.ba_bnd_wa_k", "1", "vi.ba: relax ba random-walk weight (wa /= k) on fixed-predecessor boundary IMU factor (1 = off)");
     c->declare("vi.ba_gap_rec_s", "0", "vi.ba: gate vi.ba_acc_w_k / vi.ba_bnd_wa_k to at most N seconds after a vi_propagate gap or relocalization (0 = ungated)");
-    c->declare("vi.ba_gap_rec_stop_k", "0", "vi.ba: early-stop gap recovery once observable (rot>=15deg, dv>=1.0m/s) & VI-consistent for K consecutive KFs (0 = timer only)");
+    c->declare("vi.ba_gap_rec_stop_k", "0", "vi.ba: early-stop gap recovery once the selected convergence rule passes for K consecutive BAs (0 = timer only)");
+    c->declare("vi.ba_gap_rec_stop_mode", "0", "vi.ba: gap recovery stop rule (0 = visual-IMU consistency, 1 = free-KF ba consensus + drift)");
     c->declare("vi.ba_gap_rec_eps", "0.03", "vi.ba: max relative VI displacement error for vi.ba_gap_rec_stop_k (default 0.03 = 3%)");
+    c->declare("vi.ba_gap_rec_ba_std", "0.015", "vi.ba: mode 1 max norm of per-axis free-KF ba standard deviation (m/s^2)");
+    c->declare("vi.ba_gap_rec_dba3", "0.06", "vi.ba: mode 1 max current-vs-history ba drift (m/s^2)");
+    c->declare("vi.ba_gap_rec_drift_s", "3", "vi.ba: mode 1 ba history span (s)");
+    c->declare("vi.ba_gap_rec_min_s", "5", "vi.ba: minimum recovery age before mode 1 can stop (s)");
     c->declare("vi.ba_gap_rec_reloc", "0", "vi.ba: also trigger gap recovery on reloc_prev / submap relocalization (1 = on)");
     c->declare("vi.ba_imu_huber", "0", "vi.ba: Huber loss delta on 15-DoF IMU factors (0 = L2; chi2_15 95% = 5.0)");
     c->declare("vi.ba_gyr_k", "7", "vi.ba: gyro white noise inflation over the EuRoC datasheet 1.6968e-4 (imu_noise_default: 7)");
@@ -683,7 +688,12 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_ba_bnd_wa_k = c.num("vi.ba_bnd_wa_k");
     p.vi_ba_gap_rec_s = c.num("vi.ba_gap_rec_s");
     p.vi_ba_gap_rec_stop_k = c.integer("vi.ba_gap_rec_stop_k");
+    p.vi_ba_gap_rec_stop_mode = c.integer("vi.ba_gap_rec_stop_mode");
     p.vi_ba_gap_rec_eps = c.num("vi.ba_gap_rec_eps");
+    p.vi_ba_gap_rec_ba_std = c.num("vi.ba_gap_rec_ba_std");
+    p.vi_ba_gap_rec_dba3 = c.num("vi.ba_gap_rec_dba3");
+    p.vi_ba_gap_rec_drift_s = c.num("vi.ba_gap_rec_drift_s");
+    p.vi_ba_gap_rec_min_s = c.num("vi.ba_gap_rec_min_s");
     p.vi_ba_gap_rec_reloc = c.integer("vi.ba_gap_rec_reloc") != 0;
     p.vi_ba_imu_huber = c.num("vi.ba_imu_huber");
     p.vi_ba_gyr_k = c.num("vi.ba_gyr_k");

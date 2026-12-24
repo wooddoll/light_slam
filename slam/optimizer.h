@@ -102,6 +102,7 @@ struct BaStats {
     int n_imu_gap = 0;  // free keyframes whose IMU factor was dropped because the predecessor gap > max_dt
     double cost0 = 0, cost1 = 0;
     double scale_ratio = 1.0;  // free keyframe chain length after / before (scale change by this BA)
+    double ba_std = -1.0;       // norm of per-axis free-KF accelerometer-bias standard deviation
     bool rejected = false;
     std::string reject_reason;
 };

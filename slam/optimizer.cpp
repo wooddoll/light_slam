@@ -85,6 +85,21 @@ double visual_chi2(const PinholeCamera &cam, const Vec2 &u, const Vec3 &Xc, doub
     return r[0] * r[0] + r[1] * r[1];
 }
 
+double free_ba_std(const std::vector<KeyFrame *> &free_kfs)
+{
+    if (free_kfs.size() < 2) return 1e9;
+    Vec3 mean = Vec3::Zero();
+    for (const KeyFrame *k : free_kfs) mean += k->ba;
+    mean /= (double)free_kfs.size();
+    Vec3 variance = Vec3::Zero();
+    for (const KeyFrame *k : free_kfs) {
+        const Vec3 d = k->ba - mean;
+        variance += d.cwiseProduct(d);
+    }
+    variance /= (double)free_kfs.size();
+    return variance.cwiseSqrt().norm();
+}
+
 ceres::Solver::Options solver_options(int iters, bool schur)
 {
     ceres::Solver::Options o;
@@ -346,6 +361,7 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
             if (!std::all_of(d.begin(), d.end(), [](double v) { return std::isfinite(v); })) continue;
             kv.first->v = Vec3(d[0], d[1], d[2]), kv.first->ba = Vec3(d[3], d[4], d[5]), kv.first->bg = Vec3(d[6], d[7], d[8]);
         }
+    st.ba_std = free_ba_std(free_kfs);
     for (size_t i = 0; i < pts.size(); i++) {
         if (!used[i]) continue;
         const Vec3 Xn = point_of(i);
@@ -926,6 +942,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             if (!std::all_of(d, d + 9, [](double v) { return std::isfinite(v); })) continue;
             kv.first->v = Vec3(d[0], d[1], d[2]), kv.first->ba = Vec3(d[3], d[4], d[5]), kv.first->bg = Vec3(d[6], d[7], d[8]);
         }
+    st.ba_std = free_ba_std(free_kfs);
     for (size_t i = 0; i < pts.size(); i++) {
         if (kidx[i] < 0) continue;
         const Vec3 Xn = point_of(i);

@@ -5,6 +5,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
+#include <limits>
 #include <map>
 #include <stdexcept>
 #include <unordered_map>
@@ -164,45 +166,71 @@ void System::local_mapping(KeyFrame *kf)
         if (use_imu) n_ba_imu_gap_ += st.n_imu_gap;
         if (use_imu && p_.vi_ba_gap_rec_s > 0.0 && p_.vi_ba_gap_rec_stop_k > 0 &&
             vi_gap_rec_until_ > 0.0 && kf->t <= vi_gap_rec_until_ && !st.rejected && st.n_imu > 0 && kf->has_imu) {
-            const SE3 T_wb_j = kf->T_cw.inv() * cam_.T_bc.inv();
-            if (vi_gap_rec_has_prev_) {
-                const double drot = Eigen::AngleAxisd(vi_gap_rec_last_R_.transpose() * T_wb_j.R).angle() * 180.0 / M_PI;
-                const double dvn = (kf->v - vi_gap_rec_last_v_).norm();
-                if (std::isfinite(drot)) vi_gap_rec_rot_deg_ += drot;
-                if (std::isfinite(dvn)) vi_gap_rec_dv_ += dvn;
-            }
-            vi_gap_rec_last_R_ = T_wb_j.R;
-            vi_gap_rec_last_v_ = kf->v;
-            vi_gap_rec_has_prev_ = true;
+            if (p_.vi_ba_gap_rec_stop_mode == 1) {
+                const double age = kf->t - vi_gap_rec_since_;
+                vi_gap_rec_ba_hist_.push_back({kf->t, kf->ba});
+                const double history_t = kf->t - p_.vi_ba_gap_rec_drift_s;
+                const auto hist = std::lower_bound(
+                    vi_gap_rec_ba_hist_.begin(), vi_gap_rec_ba_hist_.end(), history_t,
+                    [](const std::pair<double, Vec3> &x, double t) { return x.first < t; });
+                double dba = std::numeric_limits<double>::infinity();
+                if (hist != vi_gap_rec_ba_hist_.begin()) dba = (kf->ba - std::prev(hist)->second).norm();
+                else if (hist != vi_gap_rec_ba_hist_.end() && std::abs(hist->first - history_t) < 1e-6)
+                    dba = (kf->ba - hist->second).norm();
+                const bool stable = age >= p_.vi_ba_gap_rec_min_s && st.ba_std >= 0.0 &&
+                                    st.ba_std < p_.vi_ba_gap_rec_ba_std && std::isfinite(dba) &&
+                                    dba < p_.vi_ba_gap_rec_dba3;
+                if (stable) ++vi_gap_rec_stable_;
+                else vi_gap_rec_stable_ = 0;
+                if (vi_gap_rec_stable_ >= p_.vi_ba_gap_rec_stop_k) {
+                    vi_gap_rec_until_ = 0.0;
+                    vi_gap_rec_stable_ = 0;
+                    vi_gap_rec_ba_hist_.clear();
+                    if (out_)
+                        out_->event("vi gap rec ba converged at %.3f (age %.2f s, ba_std %.5f, dba3 %.5f, k %d)\n",
+                                    kf->t, age, st.ba_std, dba, p_.vi_ba_gap_rec_stop_k);
+                }
+            } else {
+                const SE3 T_wb_j = kf->T_cw.inv() * cam_.T_bc.inv();
+                if (vi_gap_rec_has_prev_) {
+                    const double drot = Eigen::AngleAxisd(vi_gap_rec_last_R_.transpose() * T_wb_j.R).angle() * 180.0 / M_PI;
+                    const double dvn = (kf->v - vi_gap_rec_last_v_).norm();
+                    if (std::isfinite(drot)) vi_gap_rec_rot_deg_ += drot;
+                    if (std::isfinite(dvn)) vi_gap_rec_dv_ += dvn;
+                }
+                vi_gap_rec_last_R_ = T_wb_j.R;
+                vi_gap_rec_last_v_ = kf->v;
+                vi_gap_rec_has_prev_ = true;
 
-            // Observability gate: require both orientation change (>=15 deg) and velocity excitation (>=1.0 m/s)
-            // before testing Visual-IMU consistency for recovery completion.
-            if (vi_gap_rec_rot_deg_ >= 15.0 && vi_gap_rec_dv_ >= 1.0 && !kf->imu_break) {
-                KeyFrame *kp = nullptr;
-                for (KeyFrame *k : ib.chain)
-                    if (k != kf && !k->bad && k->has_imu && k->t < kf->t && (!kp || k->t > kp->t)) kp = k;
-                if (kp && kf->t - kp->t > 1e-3 && kf->t - kp->t <= p_.vi_ba_max_dt) {
-                    ImuPreint pre;
-                    if (preintegrate(ibuf, kp->t, kf->t, kp->ba, kp->bg, imu_noise_default(), &pre)) {
-                        const SE3 T_wb_i = kp->T_cw.inv() * cam_.T_bc.inv();
-                        const Vec3 G(0, 0, -9.81);
-                        const double dt = pre.dt;
-                        const Vec3 p_imu = T_wb_i.t + kp->v * dt + 0.5 * G * dt * dt + T_wb_i.R * pre.dp;
-                        const Vec3 v_imu = kp->v + G * dt + T_wb_i.R * pre.dv;
-                        const double step = (T_wb_j.t - T_wb_i.t).norm();
-                        const double rel_p = (T_wb_j.t - p_imu).norm() / std::max(step, 0.25);
-                        const double err_v = (kf->v - v_imu).norm();
-                        if (rel_p < p_.vi_ba_gap_rec_eps && err_v < 0.08) {
-                            if (++vi_gap_rec_stable_ >= p_.vi_ba_gap_rec_stop_k) {
-                                vi_gap_rec_until_ = 0.0;
+                // Observability gate: require both orientation change (>=15 deg) and velocity excitation (>=1.0 m/s)
+                // before testing Visual-IMU consistency for recovery completion.
+                if (vi_gap_rec_rot_deg_ >= 15.0 && vi_gap_rec_dv_ >= 1.0 && !kf->imu_break) {
+                    KeyFrame *kp = nullptr;
+                    for (KeyFrame *k : ib.chain)
+                        if (k != kf && !k->bad && k->has_imu && k->t < kf->t && (!kp || k->t > kp->t)) kp = k;
+                    if (kp && kf->t - kp->t > 1e-3 && kf->t - kp->t <= p_.vi_ba_max_dt) {
+                        ImuPreint pre;
+                        if (preintegrate(ibuf, kp->t, kf->t, kp->ba, kp->bg, imu_noise_default(), &pre)) {
+                            const SE3 T_wb_i = kp->T_cw.inv() * cam_.T_bc.inv();
+                            const Vec3 G(0, 0, -9.81);
+                            const double dt = pre.dt;
+                            const Vec3 p_imu = T_wb_i.t + kp->v * dt + 0.5 * G * dt * dt + T_wb_i.R * pre.dp;
+                            const Vec3 v_imu = kp->v + G * dt + T_wb_i.R * pre.dv;
+                            const double step = (T_wb_j.t - T_wb_i.t).norm();
+                            const double rel_p = (T_wb_j.t - p_imu).norm() / std::max(step, 0.25);
+                            const double err_v = (kf->v - v_imu).norm();
+                            if (rel_p < p_.vi_ba_gap_rec_eps && err_v < 0.08) {
+                                if (++vi_gap_rec_stable_ >= p_.vi_ba_gap_rec_stop_k) {
+                                    vi_gap_rec_until_ = 0.0;
+                                    vi_gap_rec_stable_ = 0;
+                                    vi_gap_rec_has_prev_ = false;
+                                    if (out_)
+                                        out_->event("vi gap rec healthy at %.3f (rot %.1f deg, dv %.2f m/s, rel %.3f, dve %.3f)\n",
+                                                    kf->t, vi_gap_rec_rot_deg_, vi_gap_rec_dv_, rel_p, err_v);
+                                }
+                            } else {
                                 vi_gap_rec_stable_ = 0;
-                                vi_gap_rec_has_prev_ = false;
-                                if (out_)
-                                    out_->event("vi gap rec healthy at %.3f (rot %.1f deg, dv %.2f m/s, rel %.3f, dve %.3f)\n",
-                                                kf->t, vi_gap_rec_rot_deg_, vi_gap_rec_dv_, rel_p, err_v);
                             }
-                        } else {
-                            vi_gap_rec_stable_ = 0;
                         }
                     }
                 }
