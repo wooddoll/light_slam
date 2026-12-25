@@ -128,7 +128,9 @@ void System::vi_step()
     o.max_g_ratio_err = p_.vi_max_g_ratio_err;
     o.ba_prior_sigma = p_.vi_init_ba_prior;
     o.estimate_ba = check && p_.vi_check_ba;
-    o.map_refine = !check && p_.vi_init_map_ba;
+    o.map_refine = !check && p_.vi_init_map_ba > 0;
+    o.map_fix_ba = (p_.vi_init_map_ba == 2);
+    o.map_min_cond = p_.vi_init_map_ba_min_cond;
     o.map_ba_sigma = p_.vi_init_map_ba_sigma;
     if (stereo_on_) o.scale_known = true, o.scale0 = 1.0;  // the stereo map is metric
     bool used_static = false;

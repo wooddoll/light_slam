@@ -42,6 +42,8 @@ struct ViInitOptions {
     bool scale_known = false;     // M5: wheel scale immediate initialization
     double scale0 = 1.0;
     bool map_refine = false;      // ORB-SLAM3-style inertial-only MAP refinement over (v, g, log_s, ba, bg)
+    bool map_fix_ba = false;      // when map_refine: keep ba=0 fixed (refine v, g, log_s, bg only)
+    double map_min_cond = 0.0;    // when map_refine: >0 only refine when linear cond >= map_min_cond
     double map_ba_sigma = 0.15;   // Gaussian prior sigma on ba (m/s^2) in map_refine
     int map_iters = 6;
 };

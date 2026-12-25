@@ -171,8 +171,9 @@ void SystemParams::declare(Config *c)
     c->declare("vi.reset_carry_max_s", "10", "vi.reset_carry: max age of the carried bg (s)");
     c->declare("vi.reset_carry_bg_sigma", "0", "vi.reset_carry: soft Gaussian prior sigma on carried bg in rad/s (0 = hard fix bg_known=true)");
     c->declare("vi.init_ba_prior", "0", "M5: MAP prior sigma on ba in vi_init_align when estimate_ba is true (0 = off)");
-    c->declare("vi.init_map_ba", "0", "vi.init: ORB-SLAM3-style inertial-only MAP refinement over (v, g, log_s, ba, bg) after linear alignment (1 = on)");
+    c->declare("vi.init_map_ba", "0", "vi.init: ORB-SLAM3-style inertial-only MAP refinement (0=off, 1=v,g,s,ba,bg, 2=v,g,s,bg with ba=0)");
     c->declare("vi.init_map_ba_sigma", "0.15", "vi.init_map_ba: Gaussian prior sigma on ba (m/s^2)");
+    c->declare("vi.init_map_ba_min_cond", "0", "vi.init_map_ba: >0 only refine when linear cond >= this");
     c->declare("vi.zupt", "0", "ZUPT: still camera (small KLT flow) blocks frame-count keyframes and puts a zero-velocity prior on still keyframes (needs vi.ba; 1 = on)");
     c->declare("vi.zupt_px", "0.3", "vi.zupt: median KLT flow per frame below this (px)");
     c->declare("vi.zupt_q", "0.5", "vi.zupt: flow quantile compared with vi.zupt_px (0.5 = median)");
@@ -727,8 +728,9 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_ba_gyr_k = c.num("vi.ba_gyr_k");
     p.vi_ba_fixed_max = c.integer("vi.ba_fixed_max");
     p.vi_init_ba_prior = c.num("vi.init_ba_prior");
-    p.vi_init_map_ba = c.integer("vi.init_map_ba") != 0;
+    p.vi_init_map_ba = std::max(0, std::min(2, c.integer("vi.init_map_ba")));
     p.vi_init_map_ba_sigma = std::max(0.01, c.num("vi.init_map_ba_sigma"));
+    p.vi_init_map_ba_min_cond = std::max(0.0, c.num("vi.init_map_ba_min_cond"));
     p.vi_reset_carry = c.integer("vi.reset_carry") != 0;
     p.vi_reset_carry_max_s = c.num("vi.reset_carry_max_s");
     p.vi_reset_carry_bg_sigma = c.num("vi.reset_carry_bg_sigma");

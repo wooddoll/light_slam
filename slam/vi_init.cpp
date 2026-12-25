@@ -180,7 +180,8 @@ ViInitResult vi_init_align(const std::vector<ViInitKf> &kfs, const SE3 &T_bc, co
 
     // Optional ORB-SLAM3-style inertial-only MAP refinement over (v_0..v_{n-1}, dg_2d, log_s, ba, bg)
     // with preintegration covariance + visual pose-error floor and weak Gaussian bias priors.
-    if (o.map_refine && !o.scale_known && !o.g_known && !o.bg_known && n >= 4) {
+    if (o.map_refine && !o.scale_known && !o.g_known && !o.bg_known && n >= 4 &&
+        (o.map_min_cond <= 0.0 || res.cond >= o.map_min_cond)) {
         constexpr double kVisRotVar = 0.005 * 0.005;  // ~0.3 deg visual pose floor
         constexpr double kVisVelVar = 0.01 * 0.01;    // 1 cm/s floor
         constexpr double kVisPosVar = 0.01 * 0.01;    // 1 cm visual position floor
@@ -237,13 +238,13 @@ ViInitResult vi_init_align(const std::vector<ViInitKf> &kfs, const SE3 &T_bc, co
                 J.block<3, 3>(3, 3 * k) = -Rit;
                 J.block<3, 3>(3, 3 * (k + 1)) = Rit;
                 J.block<3, 2>(3, ig) = Rit * B * (o.g_norm * dt);
-                J.block<3, 3>(3, iba) = -pv[k].J_v_ba;
+                if (!o.map_fix_ba) J.block<3, 3>(3, iba) = -pv[k].J_v_ba;
                 J.block<3, 3>(3, ibg) = -pv[k].J_v_bg;
                 // r_p
                 J.block<3, 3>(6, 3 * k) = -Rit * dt;
                 J.block<3, 2>(6, ig) = Rit * B * (0.5 * o.g_norm * dt * dt);
                 J.block<3, 1>(6, is) = Rit * (sv * (c[k + 1] - c[k]));
-                J.block<3, 3>(6, iba) = -pv[k].J_p_ba;
+                if (!o.map_fix_ba) J.block<3, 3>(6, iba) = -pv[k].J_p_ba;
                 J.block<3, 3>(6, ibg) = -pv[k].J_p_bg;
 
                 const Eigen::MatrixXd Jw = Linv * J;
@@ -279,7 +280,7 @@ ViInitResult vi_init_align(const std::vector<ViInitKf> &kfs, const SE3 &T_bc, co
                         const double dls = std::max(-0.3, std::min(0.3, dx[is]));
                         const double sc_n = sc * std::exp(dls);
                         const Vec3 gd_n = (gd + tangent(gd) * dx.segment<2>(ig)).normalized();
-                        const Vec3 ba_n = ba + dx.segment<3>(iba);
+                        const Vec3 ba_n = o.map_fix_ba ? Vec3(Vec3::Zero()) : Vec3(ba + dx.segment<3>(iba));
                         const Vec3 bg_n = bg_m + dx.segment<3>(ibg);
                         if (!(sc_n > 0.0) || !gd_n.allFinite() || bg_n.norm() > o.max_bg || ba_n.norm() > 0.8) {
                             lam *= 10.0;
