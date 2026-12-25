@@ -800,6 +800,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
     };
     const char *imu_shadow_path = std::getenv("LS_BA_IMU_SHADOW");
     const bool do_imu_shadow = imu_shadow_path && imu_shadow_path[0] != '\0' && imu != nullptr && !P.imus.empty();
+    ko.compute_ba_sigma = do_imu_shadow;
     const char *rec_shadow_path = std::getenv("LS_BA_RECOVERY_SHADOW");
     // Keep a short tail so the same future-prediction audit can score timer expiry.
     constexpr double recovery_audit_tail_s = 4.0;
@@ -958,7 +959,8 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
                              "ba_idx,cur_id,cur_t,n_free,n_fixed,n_imu,n_imu_gap,live_rej,noimu_ok,"
                              "l_all_pre,l_all_imu,l_all_noimu,l_free_pre,l_free_imu,l_free_noimu,"
                              "max_dp_mm,mean_dp_mm,cur_dp_mm,cur_v_pre,cur_v_imu,"
-                             "cur_ba_x,cur_ba_y,cur_ba_z,cur_bg_x,cur_bg_y,cur_bg_z\n");
+                             "cur_ba_x,cur_ba_y,cur_ba_z,cur_bg_x,cur_bg_y,cur_bg_z,"
+                             "cur_sig_ba_x,cur_sig_ba_y,cur_sig_ba_z,cur_sig_ba_norm\n");
             }
             if (s_kf_fp) {
                 std::fprintf(s_kf_fp,
@@ -966,7 +968,8 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
                              "p_pre_x,p_pre_y,p_pre_z,p_imu_x,p_imu_y,p_imu_z,p_noimu_x,p_noimu_y,p_noimu_z,"
                              "step_pre,step_imu,step_noimu,"
                              "v_pre_x,v_pre_y,v_pre_z,v_imu_x,v_imu_y,v_imu_z,"
-                             "ba_pre_x,ba_pre_y,ba_pre_z,ba_imu_x,ba_imu_y,ba_imu_z\n");
+                             "ba_pre_x,ba_pre_y,ba_pre_z,ba_imu_x,ba_imu_y,ba_imu_z,"
+                             "sig_ba_x,sig_ba_y,sig_ba_z,sig_ba_norm\n");
             }
         }
         kern::KProblem Pno = P_imu_init;
@@ -1070,19 +1073,27 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
         const double mean_dp = free_kfs.empty() ? 0.0 : sum_dp / (double)free_kfs.size();
         Vec3 cur_v_imu = cur_kf->v, cur_ba_imu = cur_kf->ba, cur_bg_imu = cur_kf->bg;
         auto it_cv = vbi.find(cur_kf);
+        Vec3 cur_sig_ba = Vec3::Zero();
+        double cur_sig_ba_norm = -1.0;
         if (it_cv != vbi.end()) {
-            const double *d = P.vbs[it_cv->second].x;
+            const auto &vb = P.vbs[it_cv->second];
+            const double *d = vb.x;
             cur_v_imu = Vec3(d[0], d[1], d[2]);
             cur_ba_imu = Vec3(d[3], d[4], d[5]);
             cur_bg_imu = Vec3(d[6], d[7], d[8]);
+            if (vb.has_sigma_ba) {
+                cur_sig_ba = Vec3(vb.sigma_ba[0], vb.sigma_ba[1], vb.sigma_ba[2]);
+                cur_sig_ba_norm = cur_sig_ba.norm();
+            }
         }
         if (s_ba_fp) {
             std::fprintf(s_ba_fp,
-                         "%d,%ld,%.6f,%d,%d,%d,%d,%d,%d,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.3f,%.3f,%.3f,%.4f,%.4f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f\n",
+                         "%d,%ld,%.6f,%d,%d,%d,%d,%d,%d,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.3f,%.3f,%.3f,%.4f,%.4f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.6f,%.6f,%.6f,%.6f\n",
                          s_ba_idx, cur_kf->id, cur_kf->t, st.n_free, st.n_fixed, st.n_imu, st.n_imu_gap, st.rejected ? 1 : 0,
                          rno.usable ? 1 : 0, l_all_pre, l_all_imu, l_all_no, l_free_pre, l_free_imu, l_free_no,
                          max_dp, mean_dp, cur_dp, cur_kf->v.norm(), cur_v_imu.norm(),
-                         cur_ba_imu.x(), cur_ba_imu.y(), cur_ba_imu.z(), cur_bg_imu.x(), cur_bg_imu.y(), cur_bg_imu.z());
+                         cur_ba_imu.x(), cur_ba_imu.y(), cur_ba_imu.z(), cur_bg_imu.x(), cur_bg_imu.y(), cur_bg_imu.z(),
+                         cur_sig_ba.x(), cur_sig_ba.y(), cur_sig_ba.z(), cur_sig_ba_norm);
             std::fflush(s_ba_fp);
         }
         if (s_kf_fp) {
@@ -1095,25 +1106,33 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
                 const double spre = has_p ? (ppre - wb_pre(pk)).norm() : -1.0;
                 const double simu = has_p ? (pimu - wb_imu(pk)).norm() : -1.0;
                 const double sno = has_p ? (pno - wb_no(pk)).norm() : -1.0;
-                Vec3 vi = k->v, bai = k->ba;
+                Vec3 vi = k->v, bai = k->ba, sba = Vec3::Zero();
+                double sba_n = -1.0;
                 auto itv = vbi.find(k);
                 if (itv != vbi.end()) {
-                    const double *d = P.vbs[itv->second].x;
+                    const auto &vb = P.vbs[itv->second];
+                    const double *d = vb.x;
                     vi = Vec3(d[0], d[1], d[2]);
                     bai = Vec3(d[3], d[4], d[5]);
+                    if (vb.has_sigma_ba) {
+                        sba = Vec3(vb.sigma_ba[0], vb.sigma_ba[1], vb.sigma_ba[2]);
+                        sba_n = sba.norm();
+                    }
                 }
                 std::fprintf(s_kf_fp,
                              "%d,%ld,%.6f,%ld,%.6f,%d,%ld,%.6f,%.4f,%d,"
                              "%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,"
                              "%.6f,%.6f,%.6f,"
                              "%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,"
-                             "%.5f,%.5f,%.5f,%.5f,%.5f,%.5f\n",
+                             "%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,"
+                             "%.6f,%.6f,%.6f,%.6f\n",
                              s_ba_idx, cur_kf->id, cur_kf->t, k->id, k->t, has_imu_fac.count(k) ? 1 : 0,
                              pk ? pk->id : -1L, pk ? pk->t : 0.0, pk ? (k->t - pk->t) : -1.0, k->imu_after_gap ? 1 : 0,
                              ppre.x(), ppre.y(), ppre.z(), pimu.x(), pimu.y(), pimu.z(), pno.x(), pno.y(), pno.z(),
                              spre, simu, sno,
                              k->v.x(), k->v.y(), k->v.z(), vi.x(), vi.y(), vi.z(),
-                             k->ba.x(), k->ba.y(), k->ba.z(), bai.x(), bai.y(), bai.z());
+                             k->ba.x(), k->ba.y(), k->ba.z(), bai.x(), bai.y(), bai.z(),
+                             sba.x(), sba.y(), sba.z(), sba_n);
             }
             std::fflush(s_kf_fp);
         }
@@ -1151,9 +1170,14 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
         if (is_free[kv.first]) kv.first->T_cw = pose_of(kv.first);
     for (auto &kv : vbi)
         if (is_free[kv.first]) {
-            const double *d = P.vbs[kv.second].x;
+            const auto &vb = P.vbs[kv.second];
+            const double *d = vb.x;
             if (!std::all_of(d, d + 9, [](double v) { return std::isfinite(v); })) continue;
             kv.first->v = Vec3(d[0], d[1], d[2]), kv.first->ba = Vec3(d[3], d[4], d[5]), kv.first->bg = Vec3(d[6], d[7], d[8]);
+            if (do_imu_shadow && vb.has_sigma_ba) {
+                kv.first->ba_sigma = Vec3(vb.sigma_ba[0], vb.sigma_ba[1], vb.sigma_ba[2]);
+                kv.first->has_ba_sigma = true;
+            }
         }
     st.ba_std = free_ba_std(free_kfs);
     for (size_t i = 0; i < pts.size(); i++) {

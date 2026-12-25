@@ -99,6 +99,8 @@ public:
     int lidar_n_inl = 0;
     std::vector<Vec3> lidar_pts;  // compact subsampled body-frame 2D scan for LiDAR loop closure
     Vec3 v = Vec3::Zero(), ba = Vec3::Zero(), bg = Vec3::Zero();
+    bool has_ba_sigma = false;
+    Vec3 ba_sigma = Vec3::Zero();  // per-axis marginal std of ba (m/s^2) from local BA reduced Hessian
 
     std::vector<KeyFrame *> best_covis(int n) const;
     void compose_imu_link(const KeyFrame &prev, const KeyFrame &removed);

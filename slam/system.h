@@ -185,6 +185,9 @@ struct SystemParams {
     double vi_ba_imu_huber = 0.0;              // > 0: Huber delta on 15-DoF IMU factors in local BA (0 = L2)
     int vi_ba_fixed_max = -1;                  // >= 0: cap fixed_kfs in local_ba when vi.ba is active
     double vi_init_ba_prior = 0.0;             // > 0: MAP prior sigma on ba in vi_init_align (when estimate_ba)
+    bool vi_reset_carry = false;               // reset: carry the last VI-aligned generation's bg into the new map's vi_init (P2.1)
+    double vi_reset_carry_max_s = 10.0;        // vi.reset_carry: max age of the carried bg (s)
+    double vi_reset_carry_bg_sigma = 0.0;      // > 0: soft Gaussian prior sigma on carried bg (0 = hard fix bg_known=true)
     double vi_zupt_q = 0.5;                    // vi.zupt flow quantile
     // ZUPT (M3 step 4c / M5): median KLT flow below vi_zupt_px (and optional IMU std/gyr gates) for
     // vi_zupt_s = still; no keyframe for the frame-count rule while still, and still keyframes get
@@ -520,7 +523,7 @@ private:
     Mat3 vi_gap_rec_last_R_ = Mat3::Identity();
     Vec3 vi_gap_rec_last_v_ = Vec3::Zero();
     std::deque<std::pair<double, Vec3>> vi_gap_rec_ba_hist_;
-    void trigger_vi_gap_rec(double t) {
+    void trigger_vi_gap_rec(double t, const char *tag = "unknown") {
         if (p_.vi_ba_gap_rec_s > 0.0) {
             vi_gap_rec_until_ = std::max(vi_gap_rec_until_, t + p_.vi_ba_gap_rec_s);
             vi_gap_rec_since_ = t;
@@ -529,6 +532,7 @@ private:
             vi_gap_rec_rot_deg_ = 0.0;
             vi_gap_rec_dv_ = 0.0;
             vi_gap_rec_ba_hist_.clear();
+            if (out_) out_->event("vi gap rec trigger at %.9f: %s\n", t, tag);
         }
     }
     double vi_next_check_ = 0;
@@ -646,6 +650,11 @@ private:
     int prev_map_no_ = -1;
     Vec3 prev_ba_ = Vec3::Zero(), prev_bg_ = Vec3::Zero();
     bool prev_has_bias_ = false;
+    // vi.reset_carry (P2.1): gyro bias of the last VI-aligned generation (survives resets)
+    bool carry_valid_ = false;
+    double carry_t_ = 0.0;
+    Vec3 carry_bg_ = Vec3::Zero();
+    long n_carry_used_ = 0;
     int prev_reloc_streak_ = 0;
     double prev_reloc_t_ = -1;
     SE3 prev_reloc_T_cw_;

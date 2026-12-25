@@ -292,6 +292,10 @@ def summarize(rows, out_dir):
     def strict_gt(r):
         return r["dba_eff"] < 0.05 and r["dv_gt"] < 0.08
 
+    def strict_scale_gt(r):
+        s = r["scale"]
+        return strict_gt(r) and s > 0.0 and abs(math.log(s)) < 0.03
+
     cols = list(rows[0]) if rows else []
     with open(os.path.join(out_dir, "gt_recovery.csv"), "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=cols)
@@ -375,19 +379,20 @@ def summarize(rows, out_dir):
     if snapshots:
         lines += ["", "## 15-second snapshots", ""]
         lines.append(
-            "| case | trigger | trigger t | age | ba_eff err | dv GT | ba_std | strict GT K=3 |"
+            "| case | trigger | trigger t | age | ba_eff err | dv GT | scale | ba_std | strict GT K=3 | strict+scale K=3 |"
         )
-        lines.append("|---|---|---:|---:|---:|---:|---:|---:|")
+        lines.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|")
         for r in snapshots:
             history = [
                 x for x in rows
                 if x["case"] == r["case"] and x["episode"] == r["episode"] and x["t"] <= r["t"]
             ][-3:]
             strict_k3 = len(history) == 3 and all(strict_gt(x) for x in history)
+            strict_sc_k3 = len(history) == 3 and all(strict_scale_gt(x) for x in history)
             lines.append(
                 f"| `{r['case']}` | `{r['trigger']}` | {r['trigger_t']:.3f} | "
-                f"{r['age']:.2f} | {r['dba_eff']:.3f} | {r['dv_gt']:.3f} | "
-                f"{r['ba_std']:.3f} | {'pass' if strict_k3 else 'fail'} |"
+                f"{r['age']:.2f} | {r['dba_eff']:.3f} | {r['dv_gt']:.3f} | {r['scale']:.3f} | "
+                f"{r['ba_std']:.3f} | {'pass' if strict_k3 else 'fail'} | {'pass' if strict_sc_k3 else 'fail'} |"
             )
     with open(os.path.join(out_dir, "gt_recovery.md"), "w") as f:
         f.write("\n".join(lines) + "\n")

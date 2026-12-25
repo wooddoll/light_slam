@@ -2,7 +2,7 @@
 
 이 문서는 VI 초기화 이후 tracking loss, IMU chain break, reset, 재위치, reset 후 새 지도 generation, gap recovery의 IMU 상태 연속성을 정리한다. 최초 실행의 시각 지도 생성과 VI 정렬은 [`cold_start.md`](cold_start.md)를 따른다.
 
-**운영 결론:** UAV는 gap·Lost 재위치 후 고정 15초 동안만 Local BA 경계의 가속도 bias 제약을 완화한다. 검증한 상시 완화·조기 종료·키프레임 삭제 후 전체 관성 인자 복원 방식은 채택하지 않았다. 15초는 실험으로 선택한 운영 시간이지 bias·속도 수렴 판정이 아니다.
+**운영 결론:** UAV는 gap·Lost 재위치 후 고정 15초 동안만 Local BA 경계의 가속도 bias 제약을 완화하고, reset 후 새 지도 `vi_init`에는 직전 VI 정렬 세대의 `bg`를 soft prior(`σ=0.005 rad/s`)로 이월하며 `vi realign`은 활성 계보 KF에만 적용한다(§18). 검증한 상시 완화·조기 종료·키프레임 삭제 후 전체/회전 관성 인자 복원·끊긴 링크 bias 제약(P1)·열화 전 KF/중력 이월(P2.2)·공분산 경계 가중치(P3)·국소 culling gap 보호(P4)는 채택하지 않았다. 15초는 실험으로 선택한 운영 시간이지 bias·속도 수렴 판정이 아니다.
 
 ## 1. 사건 구분
 
@@ -249,6 +249,7 @@ timer15 실행의 마지막 복구 에피소드 9개에서, 각 분석 기준점
 
 - `vi.ba_gap_rec_stop_k=0`: 조기 종료 비활성. `stop_mode`와 임계치 옵션은 실험용이다.
 - UAV는 `vi.gap_propagate=3`, `vi.ba_bnd_wa_k=20`, `vi.ba_gap_rec_s=15`를 적용하고 마지막 실제 런타임 트리거부터 15초가 지나면 완화를 종료한다.
+- UAV reset 복구는 `vi.reset_carry=1`, `vi.reset_carry_bg_sigma=0.005`, `vi.realign_lineage=1`을 적용한다(§18).
 - `vi.ba_gap_rec_reloc=0` 기본 유지: Lost 재위치와 달리 `reloc_prev`에서의 재무장은 opt-in이다.
 - `ba_std`, `dba3`, 시각-IMU 사후 잔차만으로 조기 종료 금지
 
@@ -423,3 +424,61 @@ python3 tools/eval.py --root results/runs/imu_cull_rotation_replay --dist 1,5 \
 | `forward_9` 동시 gap | 673 | 1.80 / 3.13 → 1.72 / 3.10 → 3.37 / 4.74 | 0 → 0 → 0 |
 
 **판정: 운영 미채택.** 회전만 복원하면 `forward_9` 동시 gap에서 전체 인자의 악화는 피했지만 bridge 없음 대비 개선은 작았다. 클린에서는 오차가 늘고 GT 기록이 끝난 뒤 reset이 1회 생겼다. `V2_03`은 중앙값이 낮아졌어도 p90이 높아지고 reset도 1회 늘었다. 동시 gap은 세 분기 모두 같은 프레임에서 기존 전파 경로로 들어갔으므로 이 결과는 실제 IMU 샘플 단절을 bridge로 복구한 것이 아니다. 15초 게이트와 운영 프리셋을 유지하며, 이 후보를 추가 시드로 확대할 근거는 부족하다.
+
+## 18. 2026-12-25 구조적 개선안 실험 및 채택 (`P1`~`P5`)
+
+§9.4·§11의 미해결 항목을 겨냥해 제안된 5가지(`P1` 끊긴 링크 bias random walk, `P2` reset 후 IMU 상태 이월, `P3` reduced Hessian `Σ_ba` 기반 경계 가중치, `P4` Local BA 창 내부 culling gap 보호, `P5` 트리거 태그 분리 및 스케일 맹점 보완)를 순차 검증했다. 모든 비교는 `config/uav_imu_mono.cfg`, `sys.async=0`에서 수행했다.
+
+### 18.1 기각·보류 항목
+
+| 후보 | 실험 조건 | 주요 결과 | 판정 |
+|---|---|---|---|
+| **P1 단항 `KBiasPrior`** | 5개 문제 시드, `floor ∈ {0.02, 0.05, 0.10}`, `0.05 + b20 off` | `MH03_o3_s2` `rpe1 2.76→6.14%`(`b20 off`: `7.12%`, `scale 0.923`), `V102` `3.84→4.22~4.47%`, `V203` reset `3→4` | 기각 |
+| **P1 이항 `KBiasRW {vi, vj}`** | 5개 문제 시드, `floor=0.05` | `MH03_o3_s2` `rpe1 2.76→6.30%`(`scale 0.921`), `V102` `3.84→4.16%`, `V203` reset `3→5` (`cov 0.85→0.76`) | 기각 |
+| **P2.2 `bg+ba+중력` 이월** | `V203` `o0/o3/o4_s1`, 마지막 KF 및 3 s 이전 KF | `ba_prior`가 정규화되지 않은 `cond`를 `26→131`로 올려 `vi_init` 지연. 보정 후에도 열화 KF(tilt `4.46°`) 이월로 `post+0..2s` tilt `7.39°`, `3 s` 이전 KF는 `age 7~9 s`로 reset `3→4` 증가. 이월 직후 `b20` timer15 재가동은 `ba_gt 1.58~1.91` 폭주 | 기각 |
+| **P3 `Σ_ba` 경계 가중치** | 5개 문제 시드 `k ∈ {3, 6.25, 12, 28}` (`cap15`), 이방성 `wa3`, `notimer` (`indoor_forward_6` 포함) | `Σ_ba` 캘리브레이션(N=1,872): `rms(σ_ba)` 중앙값 `0.0068 m/s²`, `axis ≤2σ` 커버리지 **34.1%**(강한 과신), `b20` 중앙값 대응 `k=6.25`, 95% 대응 `k=28.1`. `notimer`는 `indoor_forward_6` 클린에서 `rpe1 2.96→4.52~6.21%`로 악화. `cap15 + k=12`는 `MH03_o3_s2` `2.76→2.26%` 등 4/5 `rpe1` 개선했으나 `V102` `3.84→4.37%`, `V203`에서 `P2.1` 단독 대비 열세. 이방성은 `MH05` reset `0→1` | 보류 (덤프만 유지) |
+| **P4 `kfcull.local_keep_dt=1.0`** | 5개 문제 시드 | `MH05` redundancy cull gap `51→7`, dropped IMU factor `782→289`로 줄였으나 `MH03_o0_s3` **reset `0→2`, `rpe1 3.03→7.01%`, `scale 0.938`** | 기각 |
+
+### 18.2 오프라인 판정 보완 (`P5` + `strict+scale K=3`)
+
+- `p1_005_nob20 / MH03_o3_s2`가 **`scale=0.923`(-7.7% 오차), `rpe1=7.12%`** 임에도 기존 `strict GT K=3`를 3/3 pass하는 맹점을 확인했다(`ba_eff`가 기울기를 흡수하고 `dv_GT`가 Sim3 scale을 곱하기 때문).
+- [`tools/gap_gt_check.py`](../tools/gap_gt_check.py)에 **`|log(s)| < 0.03`** 을 결합한 `strict+scale K=3` 컬럼을 추가했다. 재채점 결과 `p1_005_nob20`은 `4/9 → 2/9`, `base`는 `3/9 → 3/9`로 교정됐다.
+- `trigger_vi_gap_rec`에 이벤트 태그(`gap`, `post_gap`, `reloc_lost`, `reloc_prev`)를 붙여 `events.log`에 `vi gap rec trigger at <t>: <tag>`로 기록한다.
+- `LS_BA_IMU_SHADOW`의 `ba_shadow.csv` / `.kf.csv`는 기존 envelope `LDL^T`에서 추출한 `sig_ba_x/y/z/norm` 컬럼을 함께 출력한다(off 시 무오버헤드, 5/5 바이트 동일).
+
+### 18.3 채택: `P2.1` `bg` soft prior 이월 + `vi.realign_lineage=1`
+
+`V2_03` reset 후 `vi_init`의 4초 창에서 `base`는 `bg_y`를 `-0.009 ~ -0.020 rad/s`로 잘못 재추정한 반면(이전 세대 `+0.022 ~ +0.026`), `vi.reset_carry=1`은 직전 VI 정렬 세대의 `bg`만 이월한다. 하드 고정(`bg_sigma=0`)의 `V203` 10회 결과는 발동 8건 `reset 24→22`, `ate6_se3` 6승 1무 1패(`o1_s2`만 `0.187→0.262 m`, 35초 뒤 `vi realign 1.1681` 유발)였다. 이를 **soft prior `vi.reset_carry_bg_sigma=0.005 rad/s`** 로 완화하자 `o1_s2` 회귀가 사라졌다(`0.262→0.160 m`, `base 0.187 m` 초과).
+
+`V2_03/o0_s1` reset 후 `vi_init` (`1413394960.606`) 수렴 궤적 (`LS_BA_IMU_SHADOW`):
+
+| 지표 | `base` | `P2.1` 하드 고정 (`bg`-only) | `P2.1` + `P3(k=12, cap15)` |
+|---|---:|---:|---:|
+| 최초 `strict GT K=3` | 미달성 (`>25 s`) | **`23.40 s`** | `24.40 s` |
+| +15 s `dba_eff` / `dv_GT` / `dbg` | `0.751 / 0.267 / 0.0110` | **`0.235 / 0.048 / 0.0027`** | `0.259 / 0.057 / 0.0036` |
+| +15 s `scale` (est→GT) | `1.058` | **`1.015`** | `1.049` |
+| +20 s `dba_eff` | `0.371` | **`0.134`** | `0.218` |
+| `gate` `dba_eff p90` / `dbg p50` | `0.781 / 0.0452` | **`0.264 / 0.0058`** | `0.345 / 0.0058` |
+
+`P2.1 soft 0.005`는 `timer15`를 끄면 `V203_o0_s1`에서 `reset 3→4`, `cov 0.85→0.79`, `rev t90 0.135→0.457 m`로 악화하므로 **15초 타이머는 반드시 유지**한다.
+
+**권장 조합(`vi.reset_carry=1`, `vi.reset_carry_bg_sigma=0.005`, `vi.realign_lineage=1`) 본판정:**
+
+- **UAV 클린 16종** (EuRoC 11 + UZH-FPV 5): **16/16 `carry=0, merge=0`**, 기존 `base`와 소수점 4자리까지 완전 일치(`rst=6`, `cov=0.950`, `rpe1 gm=3.49%`, `rpe5 gm=2.37%`, `ate6 gm=0.1037 m`, `ate6_se3 gm=0.1675 m`, `rev90 gm=0.101 m`; `V2_03_difficult`·`indoor_forward_6` 바이트 동일).
+- **UAV 섭동 50회** (5 시퀀스 × 5 offset × seed 1,2, 5% drop):
+  - 비발동 42/50 런: `carry=0, merge=0` (`V203_o1_s1`·`o2_s1` 바이트 동일 확인).
+  - 발동 8/50 런(전부 `V2_03_difficult`):
+
+| 지표 (`base → 권장 조합`) | 중앙값 | 평균 | 승 / 무 / 패 |
+|---|---:|---:|---|
+| `ate6` (m) | `0.1520 → 0.1066` (**-29.8%**) | `-27.1%` | **7 / 1 / 0** |
+| `ate6_se3` (m) | `0.1823 → 0.1464` (**-19.7%**) | `-20.0%` | **7 / 1 / 0** |
+| `rev_t90` (m) | `0.3254 → 0.1685` (**-48.2%**) | `-57.5%` | **7 / 1 / 0** |
+| `rpe1_t50` (%) | `4.70 → 4.13` (**-12.1%**) | `-11.7%` | **5 / 1 / 2** |
+| `rpe1_t90` (%) | `10.13 → 8.69` (**-14.3%**) | `-21.3%` | — |
+| `rpe5_t50` (%) | `2.93 → 2.34` (**-20.1%**) | `-16.1%` | **5 / 1 / 2** |
+| `reset` | 합계 `24 → 24` (`o3_s1: 3→4`, `o3_s2: 5→4`) | — | — |
+
+- **전체 50회 합산:** 붕괴(`sdrift90 > 30%`) `0 → 0`, 총 reset `38 (17) → 38 (17)`, `rpe1 p50/p90` `3.90/15.07 → 3.87/13.50%`, `ate6_se3 p50` `0.143 → 0.137 m`, `rev90 p50` `0.190 → 0.170 m`.
+- `config/uav_imu_mono.cfg`에 반영했다(`uav_imu_stereo.cfg`·`uav_imu_mono_tof.cfg` 자동 상속). 실험용 플래그(`vi.ba_bias_link*`, `vi.reset_carry_min_age_s`, `vi.reset_carry_rec`, `vi.ba_bnd_cov*`, `kfcull.local_keep_dt`)는 제거했다.
+- **미검증 범위:** 섭동 seed 3·4(추가 50회), `UGV` 프리셋, `stereo`/`mono_tof` 상속 프리셋은 별도 검증이 필요하다.

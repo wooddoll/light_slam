@@ -39,6 +39,8 @@ struct KCam {
 struct KVb {
     double x[9];  // v, b_a, b_g
     int free = 0;
+    double sigma_ba[3] = {0.0, 0.0, 0.0};  // per-axis marginal std of ba when KOptions::compute_ba_sigma
+    bool has_sigma_ba = false;
 };
 struct KPoint {
     double X[3] = {0, 0, 0};  // xyz mode (world)
@@ -115,6 +117,7 @@ struct KOptions {
     double dl_mu_floor = 1e-3; // mu_gn after a reject-raise is at least this
     bool dl_trace = false;     // per-iteration line on stderr
     bool dl_full = false;      // full-space trust region (points inside delta; Ceres-style) instead of camera-only
+    bool compute_ba_sigma = false;  // extract per-free-vb marginal std of ba from reduced Hessian LDL^T
 };
 
 struct KResult {

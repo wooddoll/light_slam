@@ -200,6 +200,22 @@ void System::vi_step()
     // vi.init_sig: the wheel gives the scale, so its window keeps the default timing
     if (sig_mode && o.scale_known && map_age < p_.vi_init_s) return;
     const std::vector<ImuSample> imu = vi_imu_to(t_now);
+    bool used_carry = false;
+    double carry_age = 0.0;
+    if (!check && !used_static && p_.vi_reset_carry && carry_valid_) {
+        const double age = kfs.front()->t - carry_t_;
+        if (age >= 0.0 && age <= p_.vi_reset_carry_max_s) {
+            o.bg0 = carry_bg_;
+            if (p_.vi_reset_carry_bg_sigma > 0.0) {
+                o.bg_known = false;
+                o.bg_prior_sigma = p_.vi_reset_carry_bg_sigma;
+            } else {
+                o.bg_known = true;
+            }
+            used_carry = true;
+            carry_age = age;
+        }
+    }
     const auto t0 = std::chrono::steady_clock::now();
     const ViInitResult r = vi_init_align(in, cam_.T_bc, imu, o);
     out_->value("vi_ms", ms_since(t0));
@@ -362,6 +378,15 @@ void System::vi_step()
         }
     }
     vi_apply(r, kfs, "vi init");
+    if (used_carry) {
+        n_carry_used_++;
+        out_->event("vi reset carry used at %.6f: age %.2f s, bg %.4f %.4f %.4f\n",
+                    t_now, carry_age, r.bg.x(), r.bg.y(), r.bg.z());
+    }
+    if (p_.vi_reset_carry && carry_valid_) {
+        std::lock_guard<std::mutex> ilk(imu_mtx_);
+        carry_valid_ = false;
+    }
     if (p_.vi_scale_prov && !o.scale_known && r.scale_sig / r.scale > p_.vi_scale_prov_sig) {
         vi_prov_ = true;
         vi_prov_t0_ = kfs.front()->t, vi_prov_since_ = t_now;
@@ -480,11 +505,11 @@ void System::vi_propagate(KeyFrame *prev, KeyFrame *kf)
             kf->ba = prev->ba, kf->bg = prev->bg;
             kf->has_imu = true;
             kf->imu_gap = true;
-            trigger_vi_gap_rec(kf->t);
+            trigger_vi_gap_rec(kf->t, "gap");
             return;
         }
         kf->imu_gap = true;
-        trigger_vi_gap_rec(kf->t);
+        trigger_vi_gap_rec(kf->t, "gap");
     }
     const std::vector<ImuSample> imu = vi_imu_to(kf->t);
     ImuPreint pre;
@@ -497,7 +522,7 @@ void System::vi_propagate(KeyFrame *prev, KeyFrame *kf)
     if (prev->imu_gap && dt <= p_.vi_ba_max_dt) {
         prev->imu_gap = false;
         kf->imu_after_gap = true;
-        trigger_vi_gap_rec(kf->t);
+        trigger_vi_gap_rec(kf->t, "post_gap");
         if (p_.vi_gap_propagate == 3 && pre.dt > 1e-3) {
             const SE3 T_prev = prev->T_cw.inv() * cam_.T_bc.inv();
             const SE3 T_cur = kf->T_cw.inv() * cam_.T_bc.inv();

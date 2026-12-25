@@ -589,7 +589,7 @@ struct Ba {
     // ---- M7-11a Streaming Schur + Packed Lower-Triangle S + On-the-Fly Backsub ---------
     // Eliminates Hcc, Wt, Hpp, Hinv, gp, Dp, Wh, dp arrays (~894 KB saved for 256 KB IDM).
     // Returns false on linear solve / non-finite step failure.
-    bool solve_streaming(T radius, KProblem &Pout, T *model, T *gmax_out, T *step_norm, T *x_norm)
+    bool solve_streaming(T radius, KProblem &Pout, T *model, T *gmax_out, T *step_norm, T *x_norm, bool only_sigma = false)
     {
         const T mu = T(1.0) / radius;
         const size_t n_pack = (size_t)N * (size_t)(N + 1) / 2;
@@ -770,11 +770,35 @@ struct Ba {
                     for (int j = e; j <= i; j++) S[ri + j] = S[ri + j] * sc[i] * sc[j];
                 }
                 if (ldlt_factor_env_packed(N, S, env, finv, ftmp, fd) != 0) return false;
+                if (only_sigma) {
+                    for (int v = 0; v < nv; v++) {
+                        const int col = vb_col[v];
+                        Pout.vbs[v].has_sigma_ba = false;
+                        if (col < 0) continue;
+                        bool ok_v = true;
+                        for (int k = 0; k < 3; k++) {
+                            for (int i = 0; i < N; i++) dc[i] = T(0.0);
+                            const int idx = col + 3 + k;
+                            dc[idx] = T(1.0);
+                            ldlt_solve_env_packed(N, S, env, finv, dc);
+                            const double var = to_d(sc[idx]) * to_d(sc[idx]) * to_d(dc[idx]);
+                            if (var > 0.0 && std::isfinite(var)) {
+                                Pout.vbs[v].sigma_ba[k] = std::sqrt(var);
+                            } else {
+                                Pout.vbs[v].sigma_ba[k] = 0.0;
+                                ok_v = false;
+                            }
+                        }
+                        Pout.vbs[v].has_sigma_ba = ok_v;
+                    }
+                    return true;
+                }
                 for (int i = 0; i < N; i++) dc[i] = rhs[i] * sc[i];
                 ldlt_solve_env_packed(N, S, env, finv, dc);
                 for (int i = 0; i < N; i++) dc[i] = dc[i] * sc[i];
             }
         }
+        if (only_sigma) return true;
 
         // Pass 2: Streaming point back-substitution + apply into cand + model cost change
         return backsub_apply(mu, Pout, model, step_norm, x_norm);
@@ -1734,6 +1758,10 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
         }
     }
     res.cost1 = to_d(cost);
+    if (opt.compute_ba_sigma && res.usable && N > 0) {
+        T m_, g_, s_, x_;
+        B.solve_streaming(T(1e6), P, &m_, &g_, &s_, &x_, true);
+    }
     // write back (world frame)
     for (int c = 0; c < nc; c++) {
         KCam &k = P.cams[c];

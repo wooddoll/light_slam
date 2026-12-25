@@ -43,7 +43,7 @@ ViInitResult vi_init_align(const std::vector<ViInitKf> &kfs, const SE3 &T_bc, co
         return true;
     };
     // 1. gyro bias
-    Vec3 bg = o.bg_known ? o.bg0 : Vec3::Zero();
+    Vec3 bg = (o.bg_known || o.bg_prior_sigma > 0.0) ? o.bg0 : Vec3::Zero();
     if (!integrate_all(bg)) return res;
     for (int it = 0; it < (o.bg_known ? 0 : o.bg_iters); it++) {
         Mat3 A = Mat3::Zero();
@@ -53,6 +53,11 @@ ViInitResult vi_init_align(const std::vector<ViInitKf> &kfs, const SE3 &T_bc, co
             const Mat3 &J = pre[k].J_R_bg;  // r(bg + d) ~ r - J d
             A += J.transpose() * J;
             b += J.transpose() * r;
+        }
+        if (o.bg_prior_sigma > 0.0) {
+            const double w2 = 1.0 / (o.bg_prior_sigma * o.bg_prior_sigma);
+            A += w2 * Mat3::Identity();
+            b -= w2 * (bg - o.bg0);
         }
         const Vec3 d = A.ldlt().solve(b);
         if (!d.allFinite()) return res.status = -2, res;

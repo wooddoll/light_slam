@@ -694,7 +694,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                 vi_last_check_ = 0;
                 vi_check_after_t_ = cur_.t;
                 vi_next_check_ = cur_.t + std::max(p_.vi_check_s, p_.vi_init_s);
-                trigger_vi_gap_rec(kf->t);
+                trigger_vi_gap_rec(kf->t, "reloc_lost");
                 lost_reloc_hit_ = false;
             } else if (vi_done_ && p_.vi_ba) {
                 vi_propagate(prev_kf, kf);
@@ -1089,6 +1089,18 @@ void System::reset(const std::string &reason)
     loop_cand_streak_ = 0;
     out_->reset(cur_.t, reason + ", " + std::to_string(map_.n_keyframes()) + " keyframes");
     const bool gate_reset = !vi_reset_.empty();
+    if (p_.vi_reset_carry && vi_done_ && !gate_reset) {
+        const std::vector<KeyFrame *> kfs = map_.keyframes();
+        for (int i = (int)kfs.size() - 1; i >= 0; i--) {
+            if (kfs[i]->has_imu && kfs[i]->bg.allFinite()) {
+                std::lock_guard<std::mutex> ilk(imu_mtx_);
+                carry_valid_ = true;
+                carry_t_ = kfs[i]->t;
+                carry_bg_ = kfs[i]->bg;
+                break;
+            }
+        }
+    }
     ba_reject_streak_ = 0;
     have_cov_ = false;
     merge_cand_streak_ = 0;
@@ -1327,6 +1339,7 @@ void System::finish()
         out_->event("kf gaps: %d live gaps > %.2fs (max %.2fs) over %zu KFs; culls opening a gap: %d redundancy, %d area; local BA IMU factors dropped by gap: %ld\n",
                     n_gap, p_.vi_ba_max_dt, max_gap, live.size(), n_cull_gap_red_, n_cull_gap_cell_, n_ba_imu_gap_);
     }
+    if (p_.vi_reset_carry) out_->event("vi reset carry: %ld vi inits carried\n", n_carry_used_);
     if (p_.vi_ba_cull_bridge_s > 0)
         out_->event("vi BA cull bridges: %ld factors, %ld skipped for raw IMU coverage\n",
                     n_ba_imu_cull_bridge_, n_ba_imu_cull_uncovered_);

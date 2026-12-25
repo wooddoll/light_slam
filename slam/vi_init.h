@@ -38,6 +38,7 @@ struct ViInitOptions {
     // the IMU mean over a still interval; with them fixed only velocities and scale are solved
     bool g_known = false, bg_known = false;
     Vec3 G_known = Vec3::Zero(), bg0 = Vec3::Zero();
+    double bg_prior_sigma = 0.0;  // > 0 (when !bg_known): soft Gaussian prior on bg centered at bg0 (rad/s)
     bool scale_known = false;     // M5: wheel scale immediate initialization
     double scale0 = 1.0;
 };

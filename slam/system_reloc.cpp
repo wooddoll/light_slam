@@ -675,7 +675,7 @@ void System::finish_reloc_prev(const std::vector<cv::Mat> &pyr, const cv::Mat &i
         kf->ba = prev_ba_;
         kf->bg = prev_bg_;
         kf->has_imu = true;
-        if (p_.vi_ba_gap_rec_reloc) trigger_vi_gap_rec(kf->t);
+        if (p_.vi_ba_gap_rec_reloc) trigger_vi_gap_rec(kf->t, "reloc_prev");
     }
     reloc_init_vi_ = false;
     local_mapping(kf);
