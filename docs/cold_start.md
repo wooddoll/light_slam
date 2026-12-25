@@ -421,8 +421,9 @@ EuRoC/UZH 고동적 opt-in 조합으로만 채택했다.
 | `rev90` p50 | **0.1703 m** | 0.1917 m | — |
 
   - **판정: `88a2ce9` (`uav_imu_mono.cfg`) 유지 확정.** 붕괴 0·총 리셋 동일·커버리지 35승 1패·`rpe1`/`|log s|` 개선으로 섭동 회귀 통과.
-- **남은 과제:**
-  1. reset 후 `reloc_submap` 직후의 `dba_eff`/자세 오차(`V203 ep=4`)를 별도 개선한다.
+- **남은 과제 (`reloc_submap` 후속 완료 → [`reset_imu.md`](reset_imu.md) §18.4):**
+  - `vi.ba_gap_rec_reloc=1`을 `config/uav_imu_mono.cfg`에 채택했다(`V2_03` 섭동 발동 5/5 `ate6` 전승 `-10.1%`, `rpe1 -8.0%`, `reset 17→17`; 클린 `V2_03` `ep=4` `dba_eff` `-45~-76%`).
+  - 클린 15/16·섭동 45/50은 `reloc_submap` 미발동으로 동일하다.
 
 ### 12.3 공통 주의 사항 (`reset_imu.md` 반영)
 

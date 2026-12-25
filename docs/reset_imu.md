@@ -250,7 +250,7 @@ timer15 실행의 마지막 복구 에피소드 9개에서, 각 분석 기준점
 - `vi.ba_gap_rec_stop_k=0`: 조기 종료 비활성. `stop_mode`와 임계치 옵션은 실험용이다.
 - UAV는 `vi.gap_propagate=3`, `vi.ba_bnd_wa_k=20`, `vi.ba_gap_rec_s=15`를 적용하고 마지막 실제 런타임 트리거부터 15초가 지나면 완화를 종료한다.
 - UAV reset 복구는 `vi.reset_carry=1`, `vi.reset_carry_bg_sigma=0.005`, `vi.realign_lineage=1`을 적용한다(§18).
-- `vi.ba_gap_rec_reloc=0` 기본 유지: Lost 재위치와 달리 `reloc_prev`에서의 재무장은 opt-in이다.
+- `vi.ba_gap_rec_reloc=1` (`config/uav_imu_mono.cfg` 채택, §18.4): `reloc_prev`/`reloc_submap` 복원 직후에도 15 s 경계 완화를 무장한다. 코드 기본값은 `0`이다.
 - `ba_std`, `dba3`, 시각-IMU 사후 잔차만으로 조기 종료 금지
 
 ### 오프라인 판정
@@ -483,3 +483,19 @@ python3 tools/eval.py --root results/runs/imu_cull_rotation_replay --dist 1,5 \
 - **전체 50회 합산:** 붕괴(`sdrift90 > 30%`) `0 → 0`, 총 reset `38 (17) → 38 (17)`, `rpe1 p50/p90` `3.90/15.07 → 3.87/13.50%`, `ate6_se3 p50` `0.143 → 0.137 m`, `rev90 p50` `0.190 → 0.170 m`.
 - `config/uav_imu_mono.cfg`에 반영했다(`uav_imu_stereo.cfg`·`uav_imu_mono_tof.cfg` 자동 상속). 실험용 플래그(`vi.ba_bias_link*`, `vi.reset_carry_min_age_s`, `vi.reset_carry_rec`, `vi.ba_bnd_cov*`, `kfcull.local_keep_dt`)는 제거했다.
 - **미검증 범위:** 섭동 seed 3·4(추가 50회), `UGV` 프리셋, `stereo`/`mono_tof` 상속 프리셋은 별도 검증이 필요하다.
+
+### 18.4 채택: `vi.ba_gap_rec_reloc=1` (`reloc_submap` 후 `dba_eff` 개선)
+
+`V2_03` `reloc_submap` 직후(`ep=4`, `gate=0`)는 복원 0.05 s 뒤부터 `dba_eff 0.26~0.38`, `+5~15 s`에도 `0.30~0.43`으로 높게 남았다. `config/uav_imu_mono.cfg`에서 `vi.ba_gap_rec_reloc=1`을 켜면 `reloc_prev`/`reloc_submap` 복원 KF에서도 `vi.ba_gap_rec_s=15`(`b20`) 타이머가 무장된다.
+
+- **클린 `V2_03_difficult` (`LS_BA_IMU_SHADOW`):** `ep=4` `dba_eff`가 `@5 s 0.306→0.168`, `@10 s 0.431→0.107`, `@15 s 0.303→0.100`, `@20 s 0.182→0.043`(**-45~-76%**)으로 감소했다. 단 `88a2ce9` 대비 후반 `reset`이 1회 늘었다(`3→4`, `ate6 0.110→0.131`, `rpe5 2.91→2.50%`).
+- **섭동 50회 중 실제 발동 5건(전부 `V2_03_difficult`: `o0_s1`, `o1_s1`, `o2_s1`, `o2_s2`, `o3_s2`):**
+
+| 지표 (`0 → 1`) | 결과 |
+|---|---|
+| `ate6` (m) | **`0.122 → 0.110` (`5W/0T/0L`, -10.1%)** |
+| `ate6_se3` (m) | **`4W/1T/0L` (-6.3%)** |
+| `rpe1` (%) | **`3.56 → 3.28` (`4W/0T/1L`, -8.0%)** |
+| `reset` / `cov` | `17 → 17` (`5T`) / `5T` 동일 |
+
+- 클린 15/16·섭동 45/50은 `reloc_submap`/`reloc_prev` 미발동으로 동일하다. `config/uav_imu_mono.cfg`에 반영했다(`uav_imu_stereo.cfg`·`uav_imu_mono_tof.cfg` 상속).
