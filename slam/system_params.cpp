@@ -86,6 +86,8 @@ void SystemParams::declare(Config *c)
     c->declare("init.sfm_min_frames", "5", "init.sfm: minimum window frames before attempting SfM (max 10)");
     c->declare("init.sfm_min_px", "20.0", "init.sfm: minimum median pixel parallax between anchor l and newest frame");
     c->declare("init.sfm_max_kfs", "5", "init.sfm: maximum KFs promoted to initial Map");
+    c->declare("init.sfm_wheel_ds", "0", "init.sfm: promote temp KF when wheel linear distance >= ds m instead of time (0 = off)");
+    c->declare("init.sfm_wheel_min_m", "0", "init.sfm: minimum wheel linear distance (m) between anchor and newest frame (0 = off)");
     c->declare("init.reuse_s", "0", "init.multi: after a reset, the keyframe frames of the last S seconds seed the next initialization (reference + candidates) instead of starting empty (0 = off)");
     c->declare("init.min_parallax_deg", "1.0", "initialization: parallax of the 50th smallest point");
     c->declare("track.th_motion", "15", "motion model search radius (px at level 0)");
@@ -147,6 +149,8 @@ void SystemParams::declare(Config *c)
     c->declare("vi.static", "0", "vi.init: gravity and gyro bias from the IMU mean while the init reference stays still (1 = on)");
     c->declare("vi.static_px", "2.0", "vi.static: median track displacement from the init reference below this (px) = still (EuRoC at rest with motors on: ~1.4 px jitter)");
     c->declare("vi.static_min_s", "0.5", "vi.static: shortest still interval used");
+    c->declare("vi.static_bg_sigma", "0", "vi.static: >0 uses bg soft prior sigma (rad/s) instead of hard-fixing bg");
+    c->declare("vi.static_no_g", "0", "vi.static: leave gravity free and use static IMU only for bg (1 = on)");
     c->declare("vi.ba_acc_k", "15", "vi.ba: accelerometer white noise inflation over the EuRoC datasheet 2.0e-3 (imu_noise_default: 15)");
     c->declare("vi.ba_acc_dt_k", "0", "vi.ba: scale acc_n by (1 + k * dt) per IMU factor (0 = off)");
     c->declare("vi.ba_acc_gap_k", "0", "vi.ba: scale acc_n by (1 + k) only on first IMU factor after a gap > vi.ba_max_dt (0 = off)");
@@ -269,6 +273,9 @@ void SystemParams::declare(Config *c)
     c->declare("wheel.slip_w", "0.3", "wheel.enable: max |wz_wheel - wz_imu| (rad/s) before rejecting as slip/lift (0 = off)");
     c->declare("wheel.slip_v", "0.5", "wheel.enable: max |v_est_x - v_wheel_x| (m/s) before rejecting as slip (0 = off)");
     c->declare("wheel.init", "1", "wheel.enable: use wheel-integrated distance for immediate metric scale in vi_init (1 = on)");
+    c->declare("wheel.init_robust", "0", "wheel.init: robust median of per-KF-pair wheel_gyro_delta / visual chord ratios (1 = on)");
+    c->declare("wheel.realign_mode", "0", "wheel.enable: 0=off (pure-IMU vi.realign), 1=gate vi.realign by wheel agreement, 2=wheel-driven vi.realign");
+    c->declare("wheel.realign_agree", "0", "wheel.realign_mode=2: >0 requires same sign and |log(w_scale/vi_scale)| <= agree");
     c->declare("wheel.calib_scale", "0", "wheel.enable: low-frequency online wheel radius scale EMA (1 = on)");
     c->declare("wheel.rel", "0", "wheel.enable + vi.ba: wheel-gyro dead-reckoned relative position between IMU-linked keyframes as a local BA factor (1 = on; ba.kernel f32/f64 only)");
     c->declare("wheel.rel_sigma0", "0.02", "wheel.rel: position sigma constant part (m)");
@@ -569,6 +576,9 @@ SystemParams SystemParams::from(const Config &c)
     p.wheel_slip_w = c.num("wheel.slip_w");
     p.wheel_slip_v = c.num("wheel.slip_v");
     p.wheel_init = c.integer("wheel.init") != 0;
+    p.wheel_init_robust = c.integer("wheel.init_robust") != 0;
+    p.wheel_realign_mode = std::max(0, std::min(2, c.integer("wheel.realign_mode")));
+    p.wheel_realign_agree = std::max(0.0, c.num("wheel.realign_agree"));
     p.wheel_calib_scale = c.integer("wheel.calib_scale") != 0;
     p.wheel_rel = c.integer("wheel.rel") != 0;
     p.wheel_rel_sigma0 = c.num("wheel.rel_sigma0");
@@ -662,6 +672,8 @@ SystemParams SystemParams::from(const Config &c)
     p.init_sfm_min_frames = std::max(3, std::min(10, c.integer("init.sfm_min_frames")));
     p.init_sfm_min_px = c.num("init.sfm_min_px");
     p.init_sfm_max_kfs = std::max(2, std::min(10, c.integer("init.sfm_max_kfs")));
+    p.init_sfm_wheel_ds = std::max(0.0, c.num("init.sfm_wheel_ds"));
+    p.init_sfm_wheel_min_m = std::max(0.0, c.num("init.sfm_wheel_min_m"));
     p.gyro_bias_ema = c.num("track.gyro_bias_ema");
     p.track_vi_bg = c.integer("track.vi_bg") != 0;
     p.track_vi_pred_mode = c.integer("track.vi_pred");
@@ -736,6 +748,8 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_static = c.integer("vi.static") != 0;
     p.vi_static_px = c.num("vi.static_px");
     p.vi_static_min_s = c.num("vi.static_min_s");
+    p.vi_static_bg_sigma = std::max(0.0, c.num("vi.static_bg_sigma"));
+    p.vi_static_no_g = c.integer("vi.static_no_g") != 0;
     p.vi_realign = c.integer("vi.realign") != 0;
     p.vi_realign_min = c.num("vi.realign_min");
     p.vi_realign_agree = c.num("vi.realign_agree");

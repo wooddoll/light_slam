@@ -82,6 +82,8 @@ struct SystemParams {
     int init_sfm_min_frames = 5;       // minimum window frames before attempting SfM (max W=10)
     double init_sfm_min_px = 20.0;     // minimum median pixel parallax between anchor l and newest frame
     int init_sfm_max_kfs = 5;          // max KFs promoted to initial Map
+    double init_sfm_wheel_ds = 0.0;    // >0: promote temp KF by wheel linear distance (m) instead of time
+    double init_sfm_wheel_min_m = 0.0; // >0: require wheel linear baseline (m) between anchor and latest frame
     double init_reuse_s = 0;      // init.multi: seconds of keyframe frames reused after a reset  // multi-frame initialization
     double gyro_bias_ema = 0;     // online gyro bias EMA weight (0: bias 0)
     bool track_vi_bg = false;     // gyro prediction bias from the VI keyframe state (M3 5a)
@@ -167,6 +169,8 @@ struct SystemParams {
     // reference keyframe; the alignment then solves only velocities and scale
     bool vi_static = false;
     double vi_static_px = 2.0, vi_static_min_s = 0.5;
+    double vi_static_bg_sigma = 0.0;  // >0: vi.static uses bg soft prior (rad/s) instead of hard-fixing bg
+    bool vi_static_no_g = false;      // 1: vi.static leaves gravity free (bg-only prior)
     double vi_ba_acc_k = 15, vi_ba_gyr_k = 7;  // vi.ba noise inflation (imu_noise_default)
     double vi_ba_acc_dt_k = 0.0;               // > 0: scale acc_n by (1 + k * dt) per IMU factor
     double vi_ba_acc_gap_k = 0.0;              // > 0: scale acc_n by (1 + k) only on first IMU factor after a gap
@@ -308,6 +312,9 @@ struct SystemParams {
     double wheel_slip_w = 0.3;
     double wheel_slip_v = 0.5;
     bool wheel_init = true;
+    bool wheel_init_robust = false;   // per-KF-pair wheel_gyro_delta median scale0 in vi_init
+    int wheel_realign_mode = 0;       // 0=off, 1=gate pure-IMU vi.realign with wheel, 2=wheel-driven realign
+    double wheel_realign_agree = 0.0; // mode=2: >0 requires same sign & |log(w_scale/vi_scale)| <= agree
     bool wheel_calib_scale = false;
     bool wheel_rel = false;           // wheel-gyro relative position factor in the local BA (kernel BA)
     double wheel_rel_sigma0 = 0.02;   // m
@@ -547,6 +554,7 @@ private:
     bool zupt_still_ = false;
     double vi_static_ref_ = -1, vi_static_end_ = -1, last_init_t_ = -1;  // still interval of the init reference (s)
     double vi_last_check_ = 0;     // last check scale with gravity < vi_realign_grav (0: none)
+    double vi_last_wcheck_ = 0;    // last wheel-window check scale (wheel.realign_mode=2)
     std::string vi_reset_;          // gate fired: reset at the end of this frame
 
     // KLT bridge state, all belonging to last_ (the image the tracks are in)

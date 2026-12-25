@@ -167,7 +167,11 @@ bool System::track(double t, const cv::Mat &img, const std::vector<ImuSample> &i
         if (!bg_pending_) {
             // from the oldest keyframe the next alignment may use (before a map: the init reference)
             const auto kfs = map_.keyframes();
-            double from = have_init_ref_ ? std::min(init_ref_.t, t - 1.0) : t - 1.0;
+            double from = have_init_ref_ ? std::min(init_ref_.t, t - 1.0)
+                        : !sfm_win_.empty() ? std::min(sfm_win_.front().t, t - 1.0)
+                                            : t - 1.0;
+            if (p_.vi_static && !sfm_win_.empty() && vi_static_ref_ > 0.0)
+                from = std::min(from, std::max(vi_static_ref_, t - std::max(20.0, p_.vi_imu_keep_s + 2.0)));
             if (!kfs.empty()) from = vi_done_ ? std::max(kfs.front()->t, t - std::max(p_.vi_check_window, p_.vi_imu_keep_s) - 1.0) : kfs.front()->t;
             if (!kfs.empty() && vi_done_ && vi_prov_) from = std::min(from, std::max(kfs.front()->t, vi_prov_t0_));
             while (vi_imu_.size() > 2 && vi_imu_[1].t < from - 0.1) vi_imu_.pop_front();
@@ -692,6 +696,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                 }
                 vi_prev_check_ = 0;
                 vi_last_check_ = 0;
+    vi_last_wcheck_ = 0;
                 vi_check_after_t_ = cur_.t;
                 vi_next_check_ = cur_.t + std::max(p_.vi_check_s, p_.vi_init_s);
                 trigger_vi_gap_rec(kf->t, "reloc_lost");
@@ -1230,6 +1235,7 @@ void System::reset(const std::string &reason)
     fr_ok_ = pred_ok_ = false;
     vi_prev_check_ = 0;
     vi_last_check_ = 0;
+    vi_last_wcheck_ = 0;
     // init.reuse_s: the recent keyframe frames (and this one, which was extracted) restart the
     // initialization at once; a reference too far away fails its match count and restarts as usual
     init_buf_.clear();

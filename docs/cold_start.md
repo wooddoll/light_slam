@@ -247,7 +247,96 @@ EuRoC/UZH 고동적 opt-in 조합으로만 채택했다.
 
 옵션의 정확한 기본값과 채택 상태는 `docs/options.md` 4.7절을 따른다.
 
-## 12. 남은 과제
+## 12. 플랫폼별 개선 방향 (UAV / UGV 분리)
+
+두 플랫폼은 미터 스케일의 출처가 다르므로 cold-start 개선 방향을 분리한다. 지상주행 로봇은 이제 **휠 오도메트리가 항상 있다**(`ugv_wheel_imu_mono.cfg`)는 전제를 따른다.
+
+### 12.1 UGV (휠 상시 보유) — 2026-12-25 실험 결과
+
+현재 코드 기준 공백 및 수정 완료 항목:
+- **버그 수정 (`init.sfm=1` + `vi.static=1`):**
+  - [`system.cpp`](../slam/system.cpp)의 `vi_imu_` 트리밍 조건이 `have_init_ref_`만 확인하고 `sfm_win_`을 보지 않아, `init.sfm`이 창을 모으는 동안 앞쪽 KF와 정지 구간 IMU 샘플이 `t - 1.0 s` 밖으로 잘려 나갔다. *(UAV `uav_imu_mono.cfg`에도 영향을 주는 버그이므로 UAV 회귀 확인 필요.)*
+  - [`system_init.cpp`](../slam/system_init.cpp)에서 `sfm_win_.pop_front()`와 움직임 시작 직후 `vi_static_end_ < last_init_t_` 조건이 정지 구간(`vi_static_ref_`/`vi_static_end_`)을 `0.00 s`로 초기화했다.
+  - 수정 후 `cid_apartment1_3`(`static used 4.83 s`, `g ratio 1.000`)와 `cid_office_3`(`static used 2.70 s`, `g ratio 1.000`)에서 정지 초기화가 정상 복구됐다.
+- **신규 opt-in 옵션(기본 `0`, off 시 `office1-4` `traj.txt` 바이트 동일):**
+  - `init.sfm_wheel_ds` / `init.sfm_wheel_min_m`: 픽셀 시차/시간(`0.25 s`) 대신 휠 직진 이동 거리(`|vx|·dt`, 제자리 회전 오발동 배제)로 임시 KF 승격 및 앵커 기선을 요구.
+  - `wheel.init_robust`: 스칼라 `l_wheel / l_vis` 대신 KF 쌍별 `wheel_gyro_delta` / IMU 프레임 변위 비의 중앙값 사용(슬립 `mean_dw > wheel.slip_w` 제외).
+
+마운트된 UGV 16종(`OpenLORIS 14` + `cid_apartment1_3`, `cid_office_3`; `cid_apartment1_1/2`, `cid_office_1/2`는 `/data/cid_sims/` 미보유, `ugv_wheel_imu_mono.cfg`, `sys.async=0`):
+
+| 구성 | `inits` | 총 `reset` (OL14) | `quick_reset` (≤5 KF) | `cov` mean | `rpe1` gm (OL14) | `rpe5` gm (OL14) | `ate6` gm (OL14) | `ate6_se3` gm | `\|log s\|` mean |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `ugv_cs_base` | 52 | 39 (6) | 24 | **0.875** | **6.81%** (6.92%) | 4.64% (4.83%) | 0.0637 (0.0557) | **0.0809** | **0.0495** |
+| `ugv_cs_sfm` (`init.sfm=1`, 수정 전) | 55 | 42 (1) | 13 | 0.866 | 7.48% (7.29%) | 4.75% (4.68%) | 0.0630 (0.0540) | 0.0870 | 0.0473 |
+| **`ugv_cs_final`** (`sfm`+수정+`wds=0.04/min=0.06`+`wrob=1`) | **28** | **18 (1)** | **0** | 0.856 | 7.26% (7.19%) | **4.24% (4.10%)** | **0.0584 (0.0497)** | 0.0886 | 0.0528 |
+
+파일럿·보조 확인 요약:
+- `vi.realign=0`(7종 파일럿): `office1-4`(`ate6 0.020→0.126`, `scale 0.994→0.899`)·`office1-7`(`0.022→0.134`, `1.008→0.895`)·`home1-2`(`0.168→0.316`)가 크게 악화해 **기각**.
+- `wheel.init_robust=1` 단독(6종 파일럿 vs 수정 전 `sfm`): 발동 5/5 전승(`home1-4` `scale 1.204→1.018`, `home1-3` `ate6 0.294→0.136`, `cid_office_3` `rpe1 8.02→5.16%`).
+- `init.sfm_wheel_min_m=0.15`(6종 파일럿): `office1-4` 출발 지연으로 `cov 0.85→0.44` → `0.06`으로 조정해 `cov 0.82` 회복.
+- `vi.reset_carry=1, bg_sigma=0.005, vi.realign_lineage=1`(`cid_apartment1_3` 단독): `reset 33→38`, `ate6 0.142→0.234`, `rpe1 8.01→9.16%`로 악화(**UGV 미채택**).
+
+판정 상태 (2라운드 완료):
+- 1라운드 `ugv_cs_final` 회귀 원인 분리:
+  - `cid_office_3` (`rpe1 4.68→7.74%`, `scale 1.031→1.120`): 저여기 순수 IMU `vi check`가 `0.860 → 1.116`으로 흔들리며 `vi realign`이 `1.087 × 3` 과잉 발동.
+  - `home1-4` (`scale 1.056→1.119`): `vi realign 1.1866` 과잉 발동.
+  - `office1-2` (`cov 0.97→0.79`, 실제 `862/900` 포즈·리셋 0): `vi init` 이전 구간이 `4.97 s`(< 5.0 s 컷오프)로 `eval.py` 집계에서 잘린 착시.
+- 2라운드 신규 opt-in 옵션(기본 `0`, off 시 `office1-4` `traj.txt` 바이트 동일):
+  - `wheel.realign_mode`: `1`=휠 교차 일치 시에만 `vi realign` 허용, `2`=연속 2회 `w_scale`(`wheel_gyro_delta` 중앙값) 일치 시 `w_scale`로 직접 재정렬(중력 `+z` 유지).
+  - `vi.static_bg_sigma` / `vi.static_no_g`: `vi.static=1`에서 `bg` soft prior 및 중력 고정 해제 변형.
+- 2라운드 파일럿 판정:
+  - `wheel.realign_mode=1`(`ugv_r2_wgate`): `home1-1`은 개선(`scale 1.084→1.018`, `se3 0.232→0.184`)했지만 `home1-4`에서 실제 시각 축소(`vi 1.1866 vs w_scale 1.1094`)를 차단만 해 `ate6 0.306`, `rpe1 15.49%`로 악화 → **기각**.
+  - `vi.static_bg_sigma=0.005`(`ugv_r2_sbg`) / `+ vi.static_no_g=1`(`ugv_r2_snog`): `cafe1-1`·`office1-1` 동일, `cid_office_3` `ate6 0.186→0.265/0.274`, `rev90 0.340→0.583/0.889 m`로 악화 → **UGV 기각**.
+- **2라운드 전체 16종 (`ugv_r2_wdrv` = `ugv_cs_final` + `wheel.realign_mode=2`):**
+
+| 지표 (16종 / OL14) | `ugv_cs_base` | `ugv_cs_final` | **`ugv_r2_wdrv`** |
+|---|---:|---:|---:|
+| 총 `reset` (OL14) | 39 (6) | **18 (1)** | 19 (2) |
+| `quick_reset` (≤5 KF) | 24 | **0** | **0** |
+| `rpe5` 공통 9 gm (OL14 n=7) | 4.64% (4.83%) | 4.77% (4.71%) | **4.24% (4.43%)** |
+| `\|log s\|` mean (OL14) | 0.0495 (0.0492) | 0.0528 (0.0479) | **0.0434 (0.0406)** |
+| `ate6` gm (OL14) | 0.0637 (0.0557) | **0.0584 (0.0497)** | 0.0608 (0.0566) |
+| `ate6_se3` gm (OL14) | **0.0809 (0.0715)** | 0.0886 (0.0780) | 0.0831 (0.0775) |
+| `rpe1` gm (OL14) | **6.81% (6.92%)** | 7.26% (7.19%) | 7.36% (7.72%) |
+| `cov` mean | **0.875** | 0.856 | 0.845 |
+
+  - `cid_apartment1_3`(reset `33→17`, `rpe1 8.01→5.79%`, `rpe5 4.67→3.73%`, `ate6 0.142→0.123`, `se3 0.178→0.151`, `rev90 0.116→0.082 m`), `cid_office_3`(`ate6 0.189→0.083`, `se3 0.206→0.121`, `rev90 0.433→0.137 m`), `cafe1-1/2`, `home1-1/2/3/4/5` 등 **장거리·실주행 9/9에서 `ate6_se3` 전승**.
+  - `rpe1`·`ate6` 회귀의 단일 이상치는 OpenLORIS 휠이 7% 짧은 `office1-2`(`M7 §8.17` `wheel/GT=0.932`, `w_scale 0.8590` vs `vi 0.9481` → `scale 0.966→1.131`, `ate6 0.008→0.057`, `rpe1 4.66→10.78%`).
+- **3라운드 휠-VI 불일치 가드 (`wheel.realign_agree=0.08`, 같은 부호 + `|log(w_scale/vi_scale)| <= 0.08`) → 채택 (`config/ugv_wheel_imu_mono.cfg` 반영):**
+  - `ugv_r2_wdrv`의 `office1-2` 이상치(`w=0.8590 vs vi=0.9481`, `0.0987`)를 차단해 `ate6 0.057→0.008 m`, `rpe1 10.78→4.66%`, `scale 1.131→0.966`으로 복구했다.
+  - `home1-1` 과잉 재정렬 4건(`rpe1 10.98→9.73%`, `rpe5 7.13→6.00%`)과 `home1-5` 반대 부호 1건(`cov 0.78→0.84`, `scale 1.039→1.024`)도 차단했다.
+  - 단 `cid_apartment1_3`에서는 같은 방향의 큰 시각 축소(`w=1.2830 vs vi=1.0842`, `1.3473 vs 1.1635`)까지 막혀 `reset 17→16`이나 `scale 1.054→1.198`, `ate6 0.123→0.236`으로 악화했다(후속 후보: 같은 부호이면 크기 차이를 넓히는 비대칭 가드).
+
+| 지표 (16종 / OL14) | `ugv_cs_base` | `ugv_cs_final` | `ugv_r2_wdrv` | **`ugv_r3_wdrvg` (채택)** |
+|---|---:|---:|---:|---:|
+| 총 `reset` (OL14) | 39 (6) | **18 (1)** | 19 (2) | **18 (2)** |
+| `quick_reset` (≤5 KF) | 24 | **0** | **0** | **0** |
+| `rpe5` gm (OL14) | 4.64% (4.83%) | 4.24% (4.10%) | **4.06%** (4.17%) | 4.07% (**3.98%**) |
+| `\|log s\|` mean (OL14) | 0.0495 (0.0492) | 0.0528 (0.0479) | 0.0434 (0.0406) | **0.0427 (0.0320)** |
+| `ate6` gm (OL14) | 0.0637 (0.0557) | **0.0584 (0.0497)** | 0.0608 (0.0566) | **0.0584** (0.0508) |
+| `ate6_se3` gm (OL14) | **0.0809 (0.0715)** | 0.0886 (0.0780) | 0.0831 (0.0775) | 0.0871 (0.0777) |
+| `rpe1` gm (OL14) | **6.81% (6.92%)** | 7.26% (7.19%) | 7.36% (7.72%) | 7.17% (7.24%) |
+| `cov` mean | **0.875** | 0.856 | 0.845 | 0.851 |
+
+  - `config/ugv_wheel_imu_mono.cfg`에 `init.sfm=1`, `init.sfm_wheel_ds=0.04`, `init.sfm_wheel_min_m=0.06`, `wheel.init_robust=1`, `wheel.realign_mode=2`, `wheel.realign_agree=0.08` 반영 완료.
+  - 다음 단계: (1) `system.cpp` `vi_imu_` 트리밍 수정의 UAV 16종 회귀 확인 및 UAV cold-start 개선 진행, (2) 선택적 후속: `cid_apartment1_3`의 같은 부호 대스케일 축소(`w>1.2, vi>1.08`)에 대한 비대칭 가드 검증.
+
+### 12.2 UAV (IMU-only, 고동적)
+
+- 스케일 관측성이 IMU 가속도 변화에 묶여 있으므로, 시각 기선 확대만으로 해결되지 않고 `bg`–`ba`–중력–스케일 결합을 다뤄야 한다.
+- 우선순위:
+  1. cold start와 reset 후 새 지도 `vi_init`을 episode 단위로 분리 집계하고, [`tools/gap_gt_check.py`](../tools/gap_gt_check.py)의 `strict+scale K=3`(`dba_eff < 0.05`, `dv_GT < 0.08`, `|log(s)| < 0.03`)과 `LS_BA_IMU_SHADOW`로 +5/+10/+15 s 수렴을 추적한다.
+  2. 정지 시작이 가능하면 중력은 고정하지 않고 `bg`-only soft prior(`σ=0.005 rad/s`)만 적용하는 변형을 검증한다([`reset_imu.md`](reset_imu.md) §18.3).
+  3. `vi_init` 직후(현재 타이머 미발동) `bg`가 안정된 조건에 한해 제한적 경계 완화(`b20` + 15 s dwell)를 A/B한다.
+  4. `init.sfm`의 승격·앵커 조건에서 자이로로 회전을 보정한 시차를 사용하고, 모아둔 창을 버리지 않고 inertial-only MAP → 창 전체 VI-BA(ORB-SLAM3식)로 이어가는 구조를 검토한다.
+
+### 12.3 공통 주의 사항 (`reset_imu.md` 반영)
+
+- **과신하는 내부 지표로 게이트하지 않는다:** `ba_std`, `dba3`, 사후 시각-IMU 잔차, 홀드아웃 재투영 RMSE, 미보정 `Σ_ba`(2σ 커버리지 34.1%)는 모두 GT 수렴/metric 오차와 어긋났다.
+- **긴 단일 사전적분 인자 지양:** 키프레임 삭제 후 연속 IMU 샘플 링크 복원(전체/회전만)은 모두 미채택이었다. 임시 KF를 모아도 촘촘한 IMU 체인을 유지한다.
+- **미채택/제외:** UGV에서 상시 `ba` 완화·`b20` timer15·`P2.2`(`ba`+중력 이월)·`P3`(`Σ_ba` 경계 가중치)는 재시험하지 않는다.
+
+## 13. 남은 과제
 
 1. 짧은 창에서도 스케일이 수배 틀릴 수 있으며, realign을 모든 시점에 안전하게 적용하기 어렵다.
 2. 저여기 중력 check는 신뢰할 수 없고, 스케일도 로컬 창에 따라 잠깐 틀릴 수 있다.
@@ -255,7 +344,7 @@ EuRoC/UZH 고동적 opt-in 조합으로만 채택했다.
 4. 초기화 가드는 EuRoC 고동적 드론에서 유효했지만 저가속 로봇으로 일반화되지 않는다.
 5. M7 섭동 집계에는 cold start와 reset 후 새 지도가 섞이므로 별도 episode 집계가 필요하다.
 
-## 13. 재현 자료
+## 14. 재현 자료
 
 | 구분 | 자료 |
 |---|---|

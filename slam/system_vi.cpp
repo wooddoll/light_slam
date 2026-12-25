@@ -130,7 +130,8 @@ void System::vi_step()
     o.estimate_ba = check && p_.vi_check_ba;
     if (stereo_on_) o.scale_known = true, o.scale0 = 1.0;  // the stereo map is metric
     bool used_static = false;
-    if (!check && p_.vi_static && vi_static_end_ - vi_static_ref_ >= p_.vi_static_min_s && std::abs(all.front()->t - vi_static_ref_) < 1e-6) {
+    if (!check && p_.vi_static && vi_static_end_ - vi_static_ref_ >= p_.vi_static_min_s &&
+        all.front()->t >= vi_static_ref_ - 1e-6 && all.front()->t <= vi_static_end_ + 1e-6) {
         Vec3 am = Vec3::Zero(), gm = Vec3::Zero();
         int m = 0;
         std::unique_lock<std::mutex> ilk(imu_mtx_);
@@ -139,31 +140,96 @@ void System::vi_step()
         ilk.unlock();
         if (m > 20) {
             const Mat3 R_wb0 = (all.front()->T_cw.inv() * cam_.T_bc.inv()).R;  // reference keyframe = still pose
-            o.g_known = o.bg_known = true;
-            o.G_known = R_wb0 * (am / m);
+            if (!p_.vi_static_no_g) {
+                o.g_known = true;
+                o.G_known = R_wb0 * (am / m);
+            }
             o.bg0 = gm / m;
+            if (p_.vi_static_bg_sigma > 0.0) {
+                o.bg_known = false;
+                o.bg_prior_sigma = p_.vi_static_bg_sigma;
+            } else {
+                o.bg_known = true;
+            }
             used_static = true;
         }
     }
+    auto wheel_window_scale = [&](const std::vector<KeyFrame *> &wkfs, const Vec3 &bg_ref,
+                                  int *n_pairs, double *sum_w) -> double {
+        *n_pairs = 0;
+        *sum_w = 0.0;
+        if (!(p_.wheel_enable && has_wheel_) || wkfs.size() < 2) return 0.0;
+        std::vector<OdomSample> obuf;
+        std::vector<ImuSample> ibuf;
+        {
+            std::lock_guard<std::mutex> olk(imu_mtx_);
+            obuf.assign(odom_buf_.begin(), odom_buf_.end());
+            ibuf.assign(vi_imu_.begin(), vi_imu_.end());
+        }
+        if (ibuf.size() < 2 || obuf.size() < 2) return 0.0;
+        std::vector<double> ratios;
+        double sw = 0.0;
+        for (int step = 1; step <= 2; step++) {
+            for (size_t i = 0; i + step < wkfs.size(); i++) {
+                Mat3 dRw;
+                Vec3 dpw;
+                double dist = 0.0, max_dw = 0.0, mean_dw = 0.0;
+                const Vec3 bgi = wkfs[i]->has_imu ? wkfs[i]->bg : bg_ref;
+                if (!wheel_gyro_delta(ibuf, obuf, wkfs[i]->t, wkfs[i + step]->t, bgi, T_bi_, wheel_scale_,
+                                      &dRw, &dpw, &dist, &max_dw, &mean_dw))
+                    continue;
+                if (p_.wheel_slip_w > 0.0 && mean_dw > p_.wheel_slip_w) continue;
+                const double dw_norm = dpw.norm();
+                const Vec3 pi = (wkfs[i]->T_cw.inv() * cam_.T_bc.inv()).t;
+                const Vec3 pj = (wkfs[i + step]->T_cw.inv() * cam_.T_bc.inv()).t;
+                const double dv_norm = (pj - pi).norm();
+                if (dw_norm < 0.03 || dv_norm < 1e-4) continue;
+                ratios.push_back(dw_norm / dv_norm);
+                if (step == 1) sw += dw_norm;
+            }
+        }
+        *n_pairs = (int)ratios.size();
+        *sum_w = sw;
+        if (ratios.empty()) return 0.0;
+        std::nth_element(ratios.begin(), ratios.begin() + ratios.size() / 2, ratios.end());
+        return ratios[ratios.size() / 2];
+    };
     if (!check && !o.scale_known && p_.wheel_enable && p_.wheel_init && has_wheel_) {
-        std::lock_guard<std::mutex> olk(imu_mtx_);  // the foreground appends odom_buf_
+        std::vector<OdomSample> obuf;
+        {
+            std::lock_guard<std::mutex> olk(imu_mtx_);  // the foreground appends odom_buf_
+            obuf.assign(odom_buf_.begin(), odom_buf_.end());
+        }
         const double t0_w = kfs.front()->t, t1_w = kfs.back()->t;
         const Vec3 p_bc = T_bi_.R * cam_.T_bc.t + T_bi_.t;  // camera position in base_link
         double l_wheel = 0.0;
-        for (size_t i = 1; i < odom_buf_.size(); i++) {
-            const double ta = std::max(t0_w, odom_buf_[i - 1].t), tb = std::min(t1_w, odom_buf_[i].t);
+        for (size_t i = 1; i < obuf.size(); i++) {
+            const double ta = std::max(t0_w, obuf[i - 1].t), tb = std::min(t1_w, obuf[i].t);
             if (tb <= ta || tb - ta > 0.3) continue;
-            const double vx = 0.5 * (odom_buf_[i - 1].vx + odom_buf_[i].vx);
-            const double wz = 0.5 * (odom_buf_[i - 1].wz + odom_buf_[i].wz);
+            const double vx = 0.5 * (obuf[i - 1].vx + obuf[i].vx);
+            const double wz = 0.5 * (obuf[i - 1].wz + obuf[i].wz);
             const Vec3 vc(wheel_scale_ * vx - wz * p_bc.y(), wz * p_bc.x(), 0.0);
             l_wheel += vc.norm() * (tb - ta);
         }
         double l_vis = 0.0;
         for (size_t i = 1; i < kfs.size(); i++)
             l_vis += (kfs[i]->T_cw.center() - kfs[i - 1]->T_cw.center()).norm();
-        if (l_wheel >= 0.25 && l_vis > 1e-4) {
+        const double s_legacy = (l_wheel >= 0.25 && l_vis > 1e-4) ? (l_wheel / l_vis) : 0.0;
+        if (p_.wheel_init_robust) {
+            const Vec3 bg0 = (p_.vi_reset_carry && carry_valid_) ? carry_bg_ : Vec3::Zero();
+            int n_pairs = 0;
+            double sum_w = 0.0;
+            const double s_rob = wheel_window_scale(kfs, bg0, &n_pairs, &sum_w);
+            if (n_pairs >= 2 && s_rob > 0.0 && (sum_w >= 0.25 || l_wheel >= 0.25)) {
+                o.scale_known = true;
+                o.scale0 = s_rob;
+                out_->event("wheel init robust at %.6f: %d pairs, scale0 %.4f (legacy %.4f)\n",
+                            t_now, n_pairs, o.scale0, s_legacy);
+            }
+        }
+        if (!o.scale_known && s_legacy > 0.0) {
             o.scale_known = true;
-            o.scale0 = l_wheel / l_vis;
+            o.scale0 = s_legacy;
         }
     }
     if (!check && !o.scale_known && p_.lidar2d_enable && p_.lidar2d_init_scale && has_lidar2d_) {
@@ -254,7 +320,21 @@ void System::vi_step()
             return;
         }
         const double prev_raw = vi_last_check_;
+        const double prev_w = vi_last_wcheck_;
         vi_last_check_ = r.status == 0 && dg < p_.vi_realign_grav ? r.scale : 0;
+        double w_scale_chk = 0.0;
+        int w_pairs_chk = 0;
+        double w_sum_chk = 0.0;
+        if (p_.wheel_realign_mode > 0 && p_.wheel_enable && has_wheel_) {
+            w_scale_chk = wheel_window_scale(kfs, gyro_bias_, &w_pairs_chk, &w_sum_chk);
+            if (w_pairs_chk >= 4 && w_sum_chk >= 0.5 && w_scale_chk > 0.4 && w_scale_chk < 2.5) {
+                vi_last_wcheck_ = w_scale_chk;
+                out_->event("vi wheel check at %.6f: %d pairs, sum %.2f m, w_scale %.4f (vi %.4f)\n",
+                            t_now, w_pairs_chk, w_sum_chk, w_scale_chk, r.scale);
+            } else {
+                vi_last_wcheck_ = 0.0;
+            }
+        }
         if (p_.vi_gate) {
             // results/M3/vi_init.md (3c): the check scale follows the GT local scale (|log| p90 5 %),
             // its gravity does not (low excitation trades it against b_a), so gravity only screens
@@ -273,10 +353,44 @@ void System::vi_step()
             }
             if (why[0]) vi_reset_ = why;
         }
-        if (p_.vi_realign && vi_reset_.empty() && vi_last_check_ > 0 && prev_raw > 0 &&
+        if (p_.vi_realign && vi_reset_.empty() && p_.wheel_realign_mode == 2 && p_.wheel_enable && has_wheel_) {
+            if (vi_last_wcheck_ > 0.0 && prev_w > 0.0 &&
+                std::abs(std::log(vi_last_wcheck_ / prev_w)) < p_.vi_realign_agree &&
+                std::abs(std::log(vi_last_wcheck_)) > p_.vi_realign_min) {
+                const bool vi_ok = (p_.wheel_realign_agree <= 0.0) ||
+                    (vi_last_check_ > 0.0 &&
+                     std::log(vi_last_wcheck_) * std::log(vi_last_check_) > 0.0 &&
+                     std::abs(std::log(vi_last_wcheck_ / vi_last_check_)) <= p_.wheel_realign_agree);
+                if (!vi_ok) {
+                    out_->event("vi wheel realign guarded at %.6f: w_scale %.4f vs vi %.4f\n",
+                                t_now, vi_last_wcheck_, vi_last_check_);
+                } else {
+                    ViInitOptions ow = o;
+                    ow.scale_known = true, ow.scale0 = vi_last_wcheck_;
+                    ow.g_known = true, ow.G_known = Vec3::UnitZ();
+                    const ViInitResult rw = vi_init_align(in, cam_.T_bc, imu, ow);
+                    if (rw.status == 0) {
+                        vi_apply(rw, kfs, "vi realign");
+                        vi_last_check_ = 0, vi_prev_check_ = 0, vi_last_wcheck_ = 0;
+                    }
+                }
+            }
+        } else if (p_.vi_realign && vi_reset_.empty() && vi_last_check_ > 0 && prev_raw > 0 &&
             std::abs(std::log(vi_last_check_ / prev_raw)) < p_.vi_realign_agree && std::abs(std::log(r.scale)) > p_.vi_realign_min) {
+            bool wheel_ok = true;
+            if (p_.wheel_realign_mode == 1 && p_.wheel_enable && has_wheel_) {
+                if (vi_last_wcheck_ <= 0.0 ||
+                    std::log(r.scale) * std::log(vi_last_wcheck_) <= 0.0 ||
+                    std::abs(std::log(r.scale / vi_last_wcheck_)) > p_.vi_realign_agree) {
+                    wheel_ok = false;
+                    out_->event("vi realign blocked by wheel at %.6f: vi %.4f vs w_scale %.4f\n",
+                                t_now, r.scale, vi_last_wcheck_);
+                }
+            }
             bool applied = false;
-            if (p_.vi_realign_keep_g) {
+            if (!wheel_ok) {
+                // skip spurious low-excitation IMU realign when wheel disagrees
+            } else if (p_.vi_realign_keep_g) {
                 // the check's scale follows the GT local scale, its gravity does not (3c): the
                 // re-alignment keeps the current world gravity (+z) and solves velocities and scale
                 ViInitOptions og = o;
@@ -293,7 +407,7 @@ void System::vi_step()
                 vi_apply(r, kfs, "vi realign");
                 applied = true;
             }
-            if (applied) vi_last_check_ = 0, vi_prev_check_ = 0;  // later checks are in the new frame
+            if (applied) vi_last_check_ = 0, vi_prev_check_ = 0, vi_last_wcheck_ = 0;  // later checks are in the new frame
         } else if (vi_reset_.empty() && p_.lidar2d_enable && p_.lidar2d_init_scale && has_lidar2d_ && !lidar_realigned_) {
             // Delayed metric scale realignment from 2D LiDAR when initial vi_init had too little motion
             std::vector<std::pair<double, double>> lpath;

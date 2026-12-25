@@ -211,6 +211,7 @@ bool System::try_reloc_prev(bool from_uninit_map, const cv::Mat *img)
         fr_ok_ = pred_ok_ = false;
         vi_prev_check_ = 0;
         vi_last_check_ = 0;
+        vi_last_wcheck_ = 0;
         vi_scale_ok_ = false;
         vi_check_after_t_ = cur_.t;
         vi_next_check_ = cur_.t + std::max(p_.vi_check_s, p_.vi_init_s);
@@ -500,6 +501,7 @@ bool System::try_reloc_submap(const cv::Mat *img)
             fr_ok_ = pred_ok_ = false;
             vi_prev_check_ = 0;
             vi_last_check_ = 0;
+        vi_last_wcheck_ = 0;
             vi_scale_ok_ = false;
             vi_check_after_t_ = cur_.t;
             vi_next_check_ = cur_.t + std::max(p_.vi_check_s, p_.vi_init_s);
@@ -636,6 +638,7 @@ void System::try_merge_submaps(KeyFrame *kf)
             merge_cand_s_ = 1.0;
             vi_prev_check_ = 0;
             vi_last_check_ = 0;
+        vi_last_wcheck_ = 0;
             vi_check_after_t_ = kf->t;
             vi_next_check_ = kf->t + std::max(p_.vi_check_s, p_.vi_init_s);
             if (p_.loop_enable) {

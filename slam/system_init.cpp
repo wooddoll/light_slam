@@ -169,16 +169,32 @@ void System::initialize_sfm(const std::vector<cv::Mat> &pyr, const cv::Mat &img)
         std::nth_element(d.begin(), d.begin() + d.size() / 2, d.end());
         return d[d.size() / 2];
     };
+    auto wheel_lin_len = [&](double t0, double t1) -> double {
+        if (!(p_.wheel_enable && has_wheel_) || !(t1 > t0)) return 0.0;
+        std::lock_guard<std::mutex> olk(imu_mtx_);
+        double d = 0.0;
+        for (size_t i = 1; i < odom_buf_.size(); i++) {
+            const double ta = std::max(t0, odom_buf_[i - 1].t), tb = std::min(t1, odom_buf_[i].t);
+            if (tb <= ta || tb - ta > 0.3) continue;
+            d += std::abs(0.5 * (odom_buf_[i - 1].vx + odom_buf_[i].vx)) * wheel_scale_ * (tb - ta);
+        }
+        return d;
+    };
+
     const double disp_last = med_disp_vs(sfm_win_.back());
     if (p_.vi_static) {
         const double disp0 = med_disp_vs(sfm_win_.front());
-        if (vi_static_ref_ != sfm_win_.front().t) vi_static_ref_ = vi_static_end_ = sfm_win_.front().t;
+        // Preserve vi_static_ref_/vi_static_end_ across sfm_win_.pop_front() AND once motion starts
+        if (vi_static_ref_ <= 0.0) vi_static_ref_ = vi_static_end_ = sfm_win_.front().t;
         if (disp0 < p_.vi_static_px && vi_static_end_ >= last_init_t_) vi_static_end_ = cur_.t;
     }
     last_init_t_ = cur_.t;
 
-    // 3. Promote to sliding window when parallax, time, or track drop warrants a temporary KF
-    const bool promote = (disp_last >= kPromotePx) || (cur_.t - sfm_win_.back().t >= kPromoteDt) || ((int)new_pts.size() < 120);
+    // 3. Promote to sliding window when parallax, time (or wheel distance), or track drop warrants a temporary KF
+    const bool use_wheel_ds = (p_.wheel_enable && has_wheel_ && p_.init_sfm_wheel_ds > 0.0);
+    const bool promote = use_wheel_ds
+        ? ((wheel_lin_len(sfm_win_.back().t, cur_.t) >= p_.init_sfm_wheel_ds) || (disp_last >= 3.0 * kPromotePx) || ((int)new_pts.size() < 120))
+        : ((disp_last >= kPromotePx) || (cur_.t - sfm_win_.back().t >= kPromoteDt) || ((int)new_pts.size() < 120));
     if (!promote) {
         sfm_tids_.swap(new_tids);
         sfm_pts_.swap(new_pts);
@@ -248,6 +264,9 @@ void System::initialize_sfm(const std::vector<cv::Mat> &pyr, const cv::Mat &img)
             disps.push_back((u2 - o.u_undist).norm());
         }
         if ((int)shared_tids.size() < 40) continue;
+        if (p_.wheel_enable && has_wheel_ && p_.init_sfm_wheel_min_m > 0.0 &&
+            wheel_lin_len(sfm_win_[l].t, sfm_win_[N - 1].t) < p_.init_sfm_wheel_min_m)
+            continue;
         std::nth_element(disps.begin(), disps.begin() + disps.size() / 2, disps.end());
         if (disps[disps.size() / 2] < p_.init_sfm_min_px) continue;
 
