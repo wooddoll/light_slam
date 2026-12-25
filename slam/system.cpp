@@ -355,14 +355,14 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
             GfttParams gp = p_.gftt_p;
             if (p_.front_grav_brief) gp.brief_angle = grav_brief_angle();
             std::shared_ptr<Features> nf = extract_gftt(img, cam_, gp, tp, &ti);
-            if (stereo_on_) stereo_depth(nf.get(), img);
+            if (stereo_on_ && !(p_.stereo_skip_lost && state_ == State::Lost)) stereo_depth(nf.get(), img);
             cur_.f = nf;
             cur_.reset_matches();
             for (size_t i = 0; i < ti.size(); i++)
                 if (ti[i] >= 0 && tm[i]) cur_.mps[ti[i]] = tm[i];
         } else {
             std::shared_ptr<Features> nf = extract_orb(img, cam_, p_.orb);
-            if (stereo_on_) stereo_depth(nf.get(), img);
+            if (stereo_on_ && !(p_.stereo_skip_lost && state_ == State::Lost)) stereo_depth(nf.get(), img);
             cur_.f = nf;
             cur_.reset_matches();
         }

@@ -7,6 +7,60 @@
 
 ## M7 후속 완료 과제 (2026-12-13 ~ 2026-12-25)
 
+### Sparse Stereo 진단 · `stereo_ms` 최적화 · `uav_imu_stereo.cfg` 채택 (2026-12-25)
+- [x] **원인 규명 (`st_cur_euroc`, `uav_imu_stereo.cfg`, `sys.async=0`, EuRoC 11종):**
+  - **`MH_05`/`MH_04` coverage 하락:** `stereo.max_depth_b=40`(`4.4 m`)+`stereo.init_min=80` 때문에 `MH_05`가 초반 **`22.2 s` (444프레임)** 프리-init 대기(`med_nst_pre=7`, `max=81`, `cov 0.775`, `stereo_ms 126.8 s = 56.3%`). `MH_04`도 `9.3 s` (187프레임, `cov 0.877`).
+  - **`V2_03` 비용 급증(`frame_ms p50=215.35 ms`):** `State::Lost`(`path=0`) 구간에서도 `stereo_depth`를 반복 실행(`1158/1922`프레임 호출, `100~275 ms/프레임`).
+  - **전체 비용:** `total_s 3065.3 s` 중 `stereo_ms 892.1 s`(**29.1%**, GFTT+BRIEF `141.0 s`의 **6.3×**).
+- [x] **코드 최적화 (`slam/system_stereo.cpp`, `system.cpp`, `system.h`, `system_params.cpp`, `ctest` 7/7):**
+  - `klt_cur_own_pyr_` 무손실 자동 재사용 + opt-in `stereo.fb_levels`(기본 `-1`), `stereo.max_iters`(기본 `30`), `stereo.skip_lost`(기본 `0`). 기본값 off에서 `MH_05` `traj.txt`·`kf_traj.txt` **바이트 동일**.
+- [x] **Opt-in 1D 에피폴라 ZNCC 스테레오 매처 & 유휴 1코어 DSP 연산 프로파일 (`stereo.method=epi`, 기본 `"klt"` 바이트 동일, `ctest` 7/7):**
+  - **현행 유휴 1코어 기준 (`f32c`, `V1_02`/`MH_05`):**
+    - `mono` `klt2`: `front_ms p50/p99 = 9.7/23.5 ms` (`V1_02`), `7.5/19.9 ms` (`MH_05`), `ops_klt = 31.2/53.8 M` (`V1_02`); `kf`: `24.5/56.1 ms` (`feat = 26.6 M/KF`).
+    - `stereo` (`c3`, `klt`): `kf front_ms = 67.1/159.1 ms` (`V1_02`), `62.5/131.1 ms` (`MH_05`), **`ops_klt(kf) = 156.6/379.5 M`** (`V1_02`), **`153.0/321.4 M`** (`MH_05`) → `stereo_depth` 단독 **125~350 MOPS/KF**.
+  - **`stereo.method=epi` (`slam/system_stereo.cpp`, `stereo.epi_{win,zncc,margin,min_z,min_var,refine}`, 기본 `"klt"` 바이트 동일):**
+    - `epi5_v102` (유휴 1코어): `rst 1→0`, `cov 0.90→0.96`, `rpe1 3.49→3.41%`, `ate6 0.025 m`, `scale 1.006`, **`stereo_ms 39.3/123.3/max 194.6 → 8.2/20.5/max 29.0 ms`(4.8~6.7×↓)**, `ops_klt(kf) 156.6/379.5 → 52.8/105.2 M`.
+    - `epi5_mh05` (유휴 1코어): `rst 0→0`, `cov 0.94→0.96`, `rpe1 2.86→2.39%`, `rpe5 1.63→1.12%`, `n_stereo 104→352`, **`stereo_ms 35.5/105.5/max 145.1 → 7.5/18.5/max 28.1 ms`(4.7~5.7×↓)** (`ate6 0.047→0.111 m`).
+    - `min_var_r <= 1.0` + `epi_win=5`로 `V2_03` 해결(`epi7_v203 reset 8 → e5_v2 reset 2, cov 0.95, ate6 0.097 m, rev90 0.151 m`). `epi_refine=1`(`0.25 px` 추가 폴시)은 `V1_02`/`MH_05`/`V2_03`에서 `refine=0` 대비 전반 열세로 기본 `0` 유지.
+    - **EuRoC 11 전체 (`st_opt_c3` → `epi5`):** `reset 2→2`, 붕괴 `0→0`, **`cov 0.9747→0.9779`**, `rpe1 gm 2.011→2.051%`, `rpe5 gm 1.234→1.250%`, `ate6 gm 0.0402→0.0524 m`, `se3 gm 0.0497→0.0609 m`, `rev90 gm 0.0925→0.1036 m`, **`st_sum 390.3→106.0 s` (3.68×↓; 유휴 정규화 시 ~5~7×↓)**, `p50 40.4~73.7 → 7.5~17.4 ms`, `p99 100.7~189.1 → 18.5~48.0 ms`. (정확도 우선 기본값은 `stereo.method=klt` 유지, DSP 고속 모드는 opt-in 레시피로 보관.)
+    - *(참고: `e5_euroc` 8종은 `-P 4` 병렬 실행 중 CPU 부하로 `klt`/`ba`/`fuse` wall-clock이 ~1.5~1.8× 느렸고 `n_kf`는 11/11 완전 동일; 유휴 실행인 `MH_05`/`V1_02`는 총 시간도 `137.6→128.0 s` / `219.1→190.1 s` 감소.)*
+  - **KLT 파레토 스윕 (`epi5` 조합, `V1_02` / `MH_05` / `V2_03`):**
+    - `klt.fb_levels=0` 단독: `V2_03 rst 2→8`, `V1_02 ate6 0.025→0.126 m` → 단독 비권장.
+    - `klt.own_win=11` 단독: `V2_03 rst 2→0, cov 1.00`, `V1_02 rpe1 3.39%, ate6 0.025 m, rev90 0.059 m` (`MH_05 rst 0→1`).
+    - **`klt.own_win=11, klt.fb_levels=0, klt.iters=15` (`e5_klt_wf`, 최우수 DSP 파레토):** `V1_02 rst 0/cov 0.96/rpe1 3.48%/ate6 0.026 m` (`klt2 6.0/28.6 ms`), `MH_05 rst 1/rpe1 2.20%/ate6 0.061 m` (`5.2/25.7 ms`), `V2_03 rst 2/cov 0.94/rpe1 2.30%/ate6 0.106 m` (`4.0/22.9 ms`, `st 6.6/18.0 ms`).
+  - **경량 KLT + `gftt.n=500` (`V1_02`, 유휴 1코어, `f32c`):**
+    - `fast_mono_v102`: `klt2 front_ms 9.7/23.5 → 2.4/12.9 ms` (**4.0×↓**), `ops_klt 31.2/53.8 → 6.6/11.5 M` (**4.7×↓**), 단 `rst 0→1`, `rpe1 3.84→4.92%`.
+    - `fast_st_epi_v102` (`+ epi5`): `klt2 front_ms 3.3/14.1 ms` (`ops_klt 9.0/29.5 M`), **`kf front_ms 23.4/61.8 ms`**, **`stereo_ms 5.0/15.2/max 16.7 ms` (7.9~11.7×↓)**, `rst 1, cov 0.89, rpe1 3.53%, ate6 0.038 m, scale 1.007`.
+- [x] **단일 요인 A/B (`MH_05` / `V2_03`):**
+  - `stereo.ba=0` **기각**(`stereo.ba=1` 유지): `MH_05` `rpe1 3.04→7.33%`, `ate6 0.076→0.330 m`; `V2_03` `rpe1 1.94→4.31%`, `ate6 0.055→0.114 m`.
+  - `stereo.fb_levels=0` 단독: `MH_05` `cov 0.77→0.89`, `stereo_ms 104.3→45.4 s`(2.3×); `V2_03` `reset 4→1`, `cov 0.91→0.99`, `ate6 0.088 m`.
+  - `stereo.max_depth_b=80`: `MH_05` `cov 0.77→0.97`, `rpe1 3.04→2.64%`, `ate6 0.076→0.061 m`, `tot 225.2→153.0 s`; `V2_03` `reset 4→1`, `cov 0.91→0.99`.
+  - `stereo.win=15, stereo.levels=3`: `stereo_ms` `MH_05 16.7 s`(6.2×) / `V2_03 36.0 s`(3.3×) 단축이나 `V2_03` `reset 2`(vs `c3` `1`).
+- [x] **`config/uav_imu_stereo.cfg` 채택 (`max_depth_b=80, fb_levels=0, max_iters=15, skip_lost=1, new_max=150, klt_gate=1`):**
+  - **EuRoC 11종(`st_cur_euroc → st_opt_c3`):** `reset 4→2`(`V2_03 4→1`, `V1_02 0→1`은 초기 이륙 시점 재초기화로 `ate6 0.029→0.023 m`), 붕괴 `0→0`(max `sdrift90 2.9%`), `cov 0.9427→0.9747`(+3.20%p: `MH_04 0.88→0.95`, `MH_05 0.77→0.94`, `V2_03 0.91→0.99`), `rpe1 gm 2.053→2.011%`, `rpe5 gm 1.235→1.234%`, `ate6 gm 0.0423→0.0402 m`, `ate6_se3 gm 0.0505→0.0497 m`, **`stereo_ms 892.1→390.3 s`(2.29× 단축)**, `fuse_ms 265.3→220.5 s`(−16.9%), 총 시간 `3065.3→2502.9 s`(−18.3%).
+  - **`V2_03` 섭동 5회(o0~o4, s1, `st_cur_v203.p → st_c3_v203.p`):** `reset 9→9`, 붕괴 `0→0`, `cov 0.930→0.940`, `rpe1 2.01→2.05%`, `ate6 0.090→0.118 m`(`o4_s1` `reset 2→1` 연속 구간 드리프트), `sdrift90` max `2.9→2.7%`, **`stereo_ms 930.8→452.3 s`(2.06× 단축)**, 총 시간 `2940.0→2403.8 s`(−18.2%).
+  - **UGV OpenLORIS 4종(`ugv_wheel_imu_stereo.cfg`):** 현행 기준선 4/4 `reset 0`(`office1-2 ate6=0.004`, `office1-4=0.006`, `home1-3=0.156`, `cafe1-2=0.144 m` / `sdrift90=32.8%`). `c3`는 `stereo_ms` 2× 단축했으나 T265 6.4 cm 어안에서 `max_depth_b=80`이 `home1-3` `reset 0→1`로 **`ugv_wheel_imu_stereo.cfg`에는 미적용**(`TODO.md`에 속도 옵션 분리 A/B 이관).
+
+### `reloc_submap`/`reloc_prev` 복구 확장 (`1983c51`, 2026-12-25)
+- [x] **`vi.ba_gap_rec_reloc=1` → `config/uav_imu_mono.cfg` 채택** (`uav_imu_stereo.cfg`·`uav_imu_mono_tof.cfg` 상속, [`docs/reset_imu.md` §18.4](reset_imu.md)):
+  - **동작:** `reloc_prev`/`reloc_submap` 복원 KF에서도 `vi.ba_gap_rec_s=15`(`vi.ba_bnd_wa_k=20`) 타이머를 무장.
+  - **클린 `V2_03_difficult` (`LS_BA_IMU_SHADOW`):** `ep=4` `dba_eff`가 `@5 s 0.306→0.168`, `@10 s 0.431→0.107`, `@15 s 0.303→0.100`, `@20 s 0.182→0.043`(**−45~−76%**) 감소(단 `88a2ce9` 대비 후반 `reset 3→4`, `ate6 0.110→0.131 m`, `rpe5 2.91→2.50%`).
+  - **UAV 섭동 50회(seed 1,2) 발동 5건(전부 `V2_03_difficult`):** `ate6 0.122→0.110 m`(**−10.1%**, 5W/0T/0L), `ate6_se3` **−6.3%**(4W/1T/0L), `rpe1 3.56→3.28%`(**−8.0%**, 4W/0T/1L), `reset 17→17` · `cov` 5T 동일. 클린 15/16·섭동 45/50은 미발동으로 동일.
+  - **미검증 범위:** 섭동 seed 3·4(추가 50회), `stereo`/`mono_tof` 상속 프리셋은 `TODO.md`에 남김.
+
+### Cold-Start 고도화: UGV 휠 구동 · UAV `vi_imu_` 수정 · `vi.init_map_ba` 채택 (`7117c7d` ~ `a4e31bb`, 2026-12-25)
+- [x] **UGV 휠 구동 cold-start + 비대칭 휠-VI realign 가드 → `config/ugv_wheel_imu_mono.cfg` 채택** (`7117c7d`, `9b95557`, [`docs/cold_start.md` §12.1](cold_start.md)):
+  - **버그 수정:** `slam/system.cpp` `vi_imu_` 트리밍 조건이 `sfm_win_`을 누락해 `init.sfm=1` 수집 중 앞쪽 KF/정지 IMU가 잘리던 문제와 `slam/system_init.cpp`의 `vi_static_ref_`/`vi_static_end_` 초기화 버그 수정(`cid_apartment1_3` `4.83 s`, `cid_office_3` `2.70 s` 정지 초기화 복구).
+  - **반영 옵션:** `init.sfm=1`, `init.sfm_wheel_ds=0.04`, `init.sfm_wheel_min_m=0.06`, `wheel.init_robust=1`, `wheel.realign_mode=2`, `wheel.realign_agree=0.08`(+ `slam/system_vi.cpp` 비대칭 가드: 같은 부호에서 `|log(w/vi)| <= 0.08` 또는 `|log w| > |log vi| >= vi.realign_min`).
+  - **UGV 16종(`ugv_cs_base → ugv_r4_asym`, `sys.async=0`):** `quick_reset 24→0`, `reset 39(6)→19(2)`, `rpe5 4.64→3.87%`(OL14 `4.83→3.92%`), `ate6 0.0637→0.0559 m`(OL14 `0.0557→0.0505 m`), `|log s| 0.0495→0.0355`(OL14 `0.0492→0.0329`), `rpe1 6.81→6.94%`, `ate6_se3 0.0809→0.0837 m`, `cov 0.875→0.850`.
+  - **UGV 기각:** `vi.realign=0`, `wheel.realign_mode=1`, `vi.static_bg_sigma=0.005`·`vi.static_no_g=1`(플래그 제거), UGV `vi.reset_carry=1, bg_sigma=0.005, vi.realign_lineage=1`(`cid_apartment1_3` 단독 악화: `reset 33→38`, `ate6 0.142→0.234 m`, `rpe1 8.01→9.16%`).
+- [x] **UAV `vi_imu_` 트리밍 버그 수정 + `vi.init_map_ba=1, min_cond=20` → `config/uav_imu_mono.cfg` 채택** (`7117c7d`, `90c91ac`, `2f88a6b`, `e20d5cc`, `88a2ce9`, `a4e31bb`, [`docs/cold_start.md` §12.2](cold_start.md)):
+  - **`vi_imu_` 트리밍 수정 (`bed1fde → 7117c7d`, UAV 16종):** `cov 0.9499→0.9599`(+1.00%p), `rpe1 3.494→3.213%`(−8.1%), `rpe5 2.372→2.140%`(−9.8%), `ate6 0.1037→0.0953 m`(−8.1%), `ate6_se3 0.1675→0.1547 m`(−7.6%), `|log s| 0.0321→0.0285`(−11.2%), `reset 6→7`.
+  - **`vi.init_map_ba=1, vi.init_map_ba_min_cond=20` (`7117c7d → 88a2ce9`, UAV 16종):** `rpe1 3.213→3.026%`(−5.8%), `rpe5 2.140→2.083%`(−2.7%), `ate6 0.0953→0.0918 m`(−3.7%), `ate6_se3 0.1547→0.1379 m`(−10.9%), `|log s| 0.0285→0.0232`(−18.6%), `reset 7→6`, `cov 0.9599→0.9584`. EuRoC 11 발동 **7/7 전승**(`reset 6→4`, `rpe1 3.261→2.844%`, `rpe5 1.955→1.768%`, `ate6 0.0833→0.0761 m`, `ate6_se3 0.1241→0.1010 m`, `|log s| 0.0312→0.0217`).
+  - **UAV 섭동 50회 PASS (`bed1fde → 88a2ce9`, seed 1,2):** 붕괴 `0→0`, `reset 38(17)→38(19)`, `cov 0.9114→0.9187`(35W/14T/1L), `rpe1 gm 4.020→3.985%`, `rpe5 gm 2.363→2.413%`, `ate6 gm 0.0991→0.0989 m`, `ate6_se3 gm 0.1303→0.1355 m`, `|log s| 0.0358→0.0341`.
+  - **UAV 기각/제거:** `vi.init_ba_rec=1`(5/8 악화)·`init.sfm_rot_comp=1`(8/8 무변화) 플래그 제거(`90c91ac`), EuRoC 11 `vi.static=1`·`bg`-only soft prior 기각(`2f88a6b`, `vi.static=0` 유지 확정), `vi.init_map_ba=1` 무조건 적용(저조건수 4종 과적합) 기각.
+  - **미검증 범위:** 섭동 seed 3·4(추가 50회), `uav_imu_{stereo,mono_tof}.cfg`·`ugv_wheel_imu_{stereo,tof,lidar}.cfg` 상속 프리셋은 `TODO.md`에 남김.
+
 ### IMU Reset 복구(P1–P5) 검증 및 `P2.1` soft `bg` 이월 채택 (`bed1fde`, 2026-12-25)
 - [x] **`vi.reset_carry=1`, `vi.reset_carry_bg_sigma=0.005`, `vi.realign_lineage=1` → `config/uav_imu_mono.cfg` 채택** ([`docs/reset_imu.md` §18](reset_imu.md)):
   - **UAV 클린 16종 (`results/runs/rec_combo_20261225/clean16/`):** 16/16 `carry=0, merge=0`, 기존 기준선(`results/M7/judge_gap_rec_20261224_report.md`)과 소수점 4자리까지 일치(`resets=6`, `cov=0.950`, `rpe1 gm=3.49%`, `rpe5 gm=2.37%`, `ate6 gm=0.1037 m`, `ate6_se3 gm=0.1675 m`, `rev90 gm=0.101 m`; `V2_03_difficult`·`indoor_forward_6` 바이트 동일).

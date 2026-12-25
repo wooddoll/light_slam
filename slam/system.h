@@ -351,6 +351,16 @@ struct SystemParams {
     bool stereo = false;
     double stereo_min_depth = 0.1, stereo_max_depth_b = 40.0, stereo_fb_px = 1.0;
     int stereo_win = 21, stereo_levels = 4;
+    int stereo_fb_levels = -1;        // -1 = same as stereo.levels (default); >=0 = max level for backward FB check
+    int stereo_max_iters = 30;        // max IC-LK iterations per pyramid level in stereo_depth
+    bool stereo_skip_lost = false;    // skip stereo_depth in State::Lost (reloc does not use depth)
+    std::string stereo_method = "klt"; // klt (default) | epi (1D epipolar coarse-to-fine ZNCC)
+    int stereo_epi_win = 7;            // odd patch width (5 or 7) for epi matcher
+    double stereo_epi_zncc = 0.70;     // min ZNCC score [0..1]
+    double stereo_epi_margin = 0.05;   // min gap between best and non-adjacent 2nd peak
+    double stereo_epi_min_z = 0.3;     // min depth (m) for 1D epipolar search range
+    double stereo_epi_min_var = 9.0;   // min patch variance for ZNCC (lower helps dark 0.4x right images like V2_03)
+    int stereo_epi_refine = 0;         // 1: extra fine 1D ZNCC subpixel polish (+-0.5 px at 0.25 px + parabola)
     bool stereo_ba = true;
     int stereo_init_min = 80;
     int stereo_new_max = 0;

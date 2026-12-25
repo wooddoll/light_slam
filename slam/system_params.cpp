@@ -353,6 +353,16 @@ void SystemParams::declare(Config *c)
     c->declare("stereo.fb_px", "1.0", "stereo: left->right->left KLT check (px)");
     c->declare("stereo.win", "21", "stereo: KLT window (px)");
     c->declare("stereo.levels", "4", "stereo: KLT pyramid levels");
+    c->declare("stereo.fb_levels", "-1", "stereo: backward FB check max level (-1 = all stereo.levels, 0 = level 0 only)");
+    c->declare("stereo.max_iters", "30", "stereo: max IC-LK iterations per pyramid level");
+    c->declare("stereo.skip_lost", "0", "stereo: skip stereo_depth while State::Lost (1 = on)");
+    c->declare("stereo.method", "klt", "stereo: depth matcher: klt (default) | epi (1D epipolar ZNCC)");
+    c->declare("stereo.epi_win", "7", "stereo.method=epi: odd patch size (5 or 7)");
+    c->declare("stereo.epi_zncc", "0.70", "stereo.method=epi: minimum ZNCC score");
+    c->declare("stereo.epi_margin", "0.05", "stereo.method=epi: min ZNCC margin vs non-adjacent 2nd peak");
+    c->declare("stereo.epi_min_z", "0.3", "stereo.method=epi: minimum depth (m) for epipolar disparity range");
+    c->declare("stereo.epi_min_var", "9.0", "stereo.method=epi: minimum patch variance for ZNCC");
+    c->declare("stereo.epi_refine", "0", "stereo.method=epi: subpixel 1D ZNCC polish around level-0 peak (1 = on)");
     c->declare("stereo.ba", "1", "stereo: right-camera residual in the own-kernel local BA and pose-only (1 = on)");
     c->declare("stereo.init_min", "80", "stereo: keypoints with depth needed for the one-keyframe initialization");
     c->declare("stereo.new_max", "0", "stereo: points created from depth per keyframe, nearest first (0 = all)");
@@ -629,6 +639,18 @@ SystemParams SystemParams::from(const Config &c)
     p.stereo_fb_px = c.num("stereo.fb_px");
     p.stereo_win = c.integer("stereo.win");
     p.stereo_levels = c.integer("stereo.levels");
+    p.stereo_fb_levels = c.integer("stereo.fb_levels");
+    p.stereo_max_iters = std::max(1, c.integer("stereo.max_iters"));
+    p.stereo_skip_lost = c.integer("stereo.skip_lost") != 0;
+    p.stereo_method = c.str("stereo.method");
+    if (p.stereo_method != "klt" && p.stereo_method != "epi")
+        throw std::runtime_error("stereo.method: klt | epi");
+    p.stereo_epi_win = c.integer("stereo.epi_win");
+    p.stereo_epi_zncc = c.num("stereo.epi_zncc");
+    p.stereo_epi_margin = c.num("stereo.epi_margin");
+    p.stereo_epi_min_z = c.num("stereo.epi_min_z");
+    p.stereo_epi_min_var = std::max(0.25, c.num("stereo.epi_min_var"));
+    p.stereo_epi_refine = c.integer("stereo.epi_refine");
     p.stereo_ba = c.integer("stereo.ba") != 0;
     p.stereo_init_min = c.integer("stereo.init_min");
     p.stereo_new_max = c.integer("stereo.new_max");
