@@ -177,6 +177,147 @@ ViInitResult vi_init_align(const std::vector<ViInitKf> &kfs, const SE3 &T_bc, co
     res.R_gw = Eigen::Quaterniond::FromTwoVectors(gdir, Vec3::UnitZ()).toRotationMatrix();
     if (!(res.scale > 0)) return res.status = -5, res;
     res.status = 0;
+
+    // Optional ORB-SLAM3-style inertial-only MAP refinement over (v_0..v_{n-1}, dg_2d, log_s, ba, bg)
+    // with preintegration covariance + visual pose-error floor and weak Gaussian bias priors.
+    if (o.map_refine && !o.scale_known && !o.g_known && !o.bg_known && n >= 4) {
+        constexpr double kVisRotVar = 0.005 * 0.005;  // ~0.3 deg visual pose floor
+        constexpr double kVisVelVar = 0.01 * 0.01;    // 1 cm/s floor
+        constexpr double kVisPosVar = 0.01 * 0.01;    // 1 cm visual position floor
+        const double sig_ba = o.map_ba_sigma > 0.0 ? o.map_ba_sigma : 0.15;
+        const double sig_bg = o.bg_prior_sigma > 0.0 ? o.bg_prior_sigma : 0.02;
+        const double w_ba2 = 1.0 / (sig_ba * sig_ba);
+        const double w_bg2 = 1.0 / (sig_bg * sig_bg);
+        const Vec3 bg_prior = o.bg_prior_sigma > 0.0 ? o.bg0 : res.bg;
+
+        const int ig = nv, is = nv + 2, iba = nv + 3, ibg = nv + 6, Np = nv + 9;
+        std::vector<Vec3> v = res.v;
+        Vec3 gd = gdir, ba = Vec3::Zero(), bg_m = bg;
+        double sc = res.scale;
+        std::vector<ImuPreint> pre_m(n - 1);
+
+        auto preint_m = [&](const Vec3 &ba_v, const Vec3 &bg_v, std::vector<ImuPreint> *out) {
+            for (int k = 0; k + 1 < n; k++)
+                if (!preintegrate(imu, kfs[k].t, kfs[k + 1].t, ba_v, bg_v, o.noise, &(*out)[k])) return false;
+            return true;
+        };
+
+        auto eval_system = [&](const std::vector<Vec3> &vv, const Vec3 &gv, double sv, const Vec3 &bav, const Vec3 &bgv,
+                               const std::vector<ImuPreint> &pv, Eigen::MatrixXd *H_out, Eigen::VectorXd *g_out,
+                               double *cost_out) -> bool {
+            const Eigen::Matrix<double, 3, 2> B = tangent(gv);
+            const Vec3 Gv = gv * o.g_norm;
+            if (H_out) H_out->setZero(Np, Np);
+            if (g_out) g_out->setZero(Np);
+            double cost = 0.0;
+            for (int k = 0; k + 1 < n; k++) {
+                Mat9 cov = pv[k].cov;
+                for (int d = 0; d < 3; d++) {
+                    cov(d, d) += kVisRotVar;
+                    cov(3 + d, 3 + d) += kVisVelVar;
+                    cov(6 + d, 6 + d) += kVisPosVar;
+                }
+                Eigen::LLT<Mat9> llt(cov);
+                if (llt.info() != Eigen::Success) return false;
+                const Mat9 Linv = llt.matrixL().solve(Mat9::Identity());
+                const double dt = pv[k].dt;
+                const Mat3 Rit = Rb[k].transpose();
+                Vec9 r;
+                r.segment<3>(0) = so3_log(pv[k].dR.transpose() * Rit * Rb[k + 1]);
+                r.segment<3>(3) = Rit * (vv[k + 1] - vv[k] + Gv * dt) - pv[k].dv;
+                r.segment<3>(6) = Rit * (sv * (c[k + 1] - c[k]) + (a[k + 1] - a[k]) - vv[k] * dt + 0.5 * Gv * dt * dt) - pv[k].dp;
+                const Vec9 rw = Linv * r;
+                cost += rw.squaredNorm();
+                if (!H_out || !g_out) continue;
+
+                Eigen::MatrixXd J = Eigen::MatrixXd::Zero(9, Np);
+                // r_R
+                J.block<3, 3>(0, ibg) = -pv[k].J_R_bg;
+                // r_v
+                J.block<3, 3>(3, 3 * k) = -Rit;
+                J.block<3, 3>(3, 3 * (k + 1)) = Rit;
+                J.block<3, 2>(3, ig) = Rit * B * (o.g_norm * dt);
+                J.block<3, 3>(3, iba) = -pv[k].J_v_ba;
+                J.block<3, 3>(3, ibg) = -pv[k].J_v_bg;
+                // r_p
+                J.block<3, 3>(6, 3 * k) = -Rit * dt;
+                J.block<3, 2>(6, ig) = Rit * B * (0.5 * o.g_norm * dt * dt);
+                J.block<3, 1>(6, is) = Rit * (sv * (c[k + 1] - c[k]));
+                J.block<3, 3>(6, iba) = -pv[k].J_p_ba;
+                J.block<3, 3>(6, ibg) = -pv[k].J_p_bg;
+
+                const Eigen::MatrixXd Jw = Linv * J;
+                H_out->noalias() += Jw.transpose() * Jw;
+                g_out->noalias() += Jw.transpose() * rw;
+            }
+            // Weak MAP priors on ba (centered at 0) and bg (centered at bg_prior)
+            const Vec3 dbg = bgv - bg_prior;
+            cost += w_ba2 * bav.squaredNorm() + w_bg2 * dbg.squaredNorm();
+            if (H_out && g_out) {
+                H_out->block<3, 3>(iba, iba).diagonal().array() += w_ba2;
+                g_out->segment<3>(iba) += w_ba2 * bav;
+                H_out->block<3, 3>(ibg, ibg).diagonal().array() += w_bg2;
+                g_out->segment<3>(ibg) += w_bg2 * dbg;
+            }
+            *cost_out = cost;
+            return std::isfinite(cost);
+        };
+
+        if (preint_m(ba, bg_m, &pre_m)) {
+            double cost = 0.0;
+            Eigen::MatrixXd H;
+            Eigen::VectorXd gvec;
+            if (eval_system(v, gd, sc, ba, bg_m, pre_m, &H, &gvec, &cost)) {
+                double lam = 1e-3;
+                for (int it = 0; it < o.map_iters; it++) {
+                    bool accepted = false;
+                    for (int tr = 0; tr < 4; tr++) {
+                        Eigen::MatrixXd Hd = H;
+                        for (int d = 0; d < Np; d++) Hd(d, d) += lam * std::max(1.0, Hd(d, d));
+                        const Eigen::VectorXd dx = Hd.ldlt().solve(-gvec);
+                        if (!dx.allFinite()) break;
+                        const double dls = std::max(-0.3, std::min(0.3, dx[is]));
+                        const double sc_n = sc * std::exp(dls);
+                        const Vec3 gd_n = (gd + tangent(gd) * dx.segment<2>(ig)).normalized();
+                        const Vec3 ba_n = ba + dx.segment<3>(iba);
+                        const Vec3 bg_n = bg_m + dx.segment<3>(ibg);
+                        if (!(sc_n > 0.0) || !gd_n.allFinite() || bg_n.norm() > o.max_bg || ba_n.norm() > 0.8) {
+                            lam *= 10.0;
+                            continue;
+                        }
+                        std::vector<Vec3> v_n(n);
+                        for (int k = 0; k < n; k++) v_n[k] = v[k] + dx.segment<3>(3 * k);
+                        std::vector<ImuPreint> pre_n(n - 1);
+                        if (!preint_m(ba_n, bg_n, &pre_n)) {
+                            lam *= 10.0;
+                            continue;
+                        }
+                        double cost_n = 0.0;
+                        if (eval_system(v_n, gd_n, sc_n, ba_n, bg_n, pre_n, nullptr, nullptr, &cost_n) && cost_n < cost) {
+                            const bool conv = (cost - cost_n) <= 1e-4 * std::max(1.0, cost);
+                            v.swap(v_n), gd = gd_n, sc = sc_n, ba = ba_n, bg_m = bg_n, pre_m.swap(pre_n);
+                            cost = cost_n;
+                            lam = std::max(1e-7, lam * 0.3);
+                            accepted = true;
+                            if (!conv && it + 1 < o.map_iters) eval_system(v, gd, sc, ba, bg_m, pre_m, &H, &gvec, &cost);
+                            if (conv) it = o.map_iters;
+                            break;
+                        }
+                        lam *= 5.0;
+                    }
+                    if (!accepted) break;
+                }
+                if (sc > 0.0 && std::abs(std::log(sc / res.scale)) < 0.4 && bg_m.norm() <= o.max_bg && ba.norm() <= 0.8) {
+                    res.scale = sc;
+                    res.G = gd * o.g_norm;
+                    res.v = v;
+                    res.ba = ba;
+                    res.bg = bg_m;
+                    res.R_gw = Eigen::Quaterniond::FromTwoVectors(gd, Vec3::UnitZ()).toRotationMatrix();
+                }
+            }
+        }
+    }
     return res;
 }
 

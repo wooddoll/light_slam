@@ -187,6 +187,8 @@ struct SystemParams {
     double vi_ba_imu_huber = 0.0;              // > 0: Huber delta on 15-DoF IMU factors in local BA (0 = L2)
     int vi_ba_fixed_max = -1;                  // >= 0: cap fixed_kfs in local_ba when vi.ba is active
     double vi_init_ba_prior = 0.0;             // > 0: MAP prior sigma on ba in vi_init_align (when estimate_ba)
+    bool vi_init_map_ba = false;               // ORB-SLAM3-style inertial-only MAP refinement in vi_init
+    double vi_init_map_ba_sigma = 0.15;
     bool vi_reset_carry = false;               // reset: carry the last VI-aligned generation's bg into the new map's vi_init (P2.1)
     double vi_reset_carry_max_s = 10.0;        // vi.reset_carry: max age of the carried bg (s)
     double vi_reset_carry_bg_sigma = 0.0;      // > 0: soft Gaussian prior sigma on carried bg (0 = hard fix bg_known=true)

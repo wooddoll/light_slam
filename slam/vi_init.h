@@ -41,6 +41,9 @@ struct ViInitOptions {
     double bg_prior_sigma = 0.0;  // > 0 (when !bg_known): soft Gaussian prior on bg centered at bg0 (rad/s)
     bool scale_known = false;     // M5: wheel scale immediate initialization
     double scale0 = 1.0;
+    bool map_refine = false;      // ORB-SLAM3-style inertial-only MAP refinement over (v, g, log_s, ba, bg)
+    double map_ba_sigma = 0.15;   // Gaussian prior sigma on ba (m/s^2) in map_refine
+    int map_iters = 6;
 };
 
 struct ViInitKf {
