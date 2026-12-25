@@ -340,10 +340,23 @@ EuRoC/UZH 고동적 opt-in 조합으로만 채택했다.
 - **UAV 파일럿 8종(`MH_03/05`, `V1_02/03`, `V2_01/03`, `indoor_forward_6/7`, `V1_01` off 시 `BYTE_IDENTICAL`):**
   - **`vi.init_ba_rec=1` (기각, 기본 `0`):** `vi_init` 직후 `vi.ba_gap_rec_s=15`(`b20`)를 무장하자 초기 저여기 구간에서 `ba`가 스케일/중력 오차를 흡수해 **5/8 악화**(`MH_05` `rpe1 3.37→10.64%`, `ate6 0.226→0.440 m`, `scale 0.969→0.920`; `indoor_forward_7` `ate6 0.377→1.216 m`, `rev90 0.983→3.243 m`; `V1_03` `rpe1 4.48→6.00%`; `V2_01` `rpe1 3.38→5.09%`).
   - **`init.sfm_rot_comp=1` (무변화, 기본 `0`):** 8/8 시퀀스에서 `uav_cs_cur`와 완전히 동일한 지표(클린 시작에서는 이미 병진 시차로 앵커 선정).
+  - *두 실험 플래그(`vi.init_ba_rec`, `init.sfm_rot_comp`)는 코드에서 제거했다(`90c91ac`).*
+- **EuRoC 11종 `vi.static` / `bg`-only soft prior A/B (`static used` 8/11 발동, `2.55~6.35 s`):**
+
+| 지표 (`EuRoC 11`) | **`vi.static=0` (현행)** | `vi.static=1` (hard `bg`+`g`) | `bg`-only soft (`σ=0.005, no_g=1`) |
+|---|---:|---:|---:|
+| `reset` sum | 6 | 6 | **5** (`V2_01` 1→0) |
+| `cov` mean | 0.9426 | **0.9435** | 0.9433 |
+| **`rpe1` gm** | **3.2608%** | 3.4239% (+5.0%) | 3.7012% (+13.5%) |
+| **`rpe5` gm** | **1.9550%** | 2.1313% (+9.0%) | 2.3742% (+21.4%) |
+| `ate6` gm | 0.0833 m | **0.0810 m** | 0.0916 m |
+| `ate6_se3` gm | 0.1241 m | **0.1235 m** | 0.1374 m |
+| `\|log s\|` mean | 0.0312 | **0.0301** | 0.0358 |
+
+  - `bg`-only soft prior는 `MH_05`(`rpe1 3.37→7.77%`), `V1_02`(`4.84→6.77%`), `MH_03`(`3.94→5.64%`)에서 크게 악화했고 hard `vi.static=1`도 RPE가 후퇴했다. **UAV `uav_imu_mono.cfg`는 `vi.static=0` 유지 확정.**
 - **남은 UAV 후보:**
   1. cold start와 reset 후 새 지도 `vi_init`을 episode 단위로 분리 집계하고, [`tools/gap_gt_check.py`](../tools/gap_gt_check.py)의 `strict+scale K=3`(`dba_eff < 0.05`, `dv_GT < 0.08`, `|log(s)| < 0.03`)과 `LS_BA_IMU_SHADOW`로 +5/+10/+15 s 수렴을 추적한다.
-  2. 정지 시작이 가능하면 중력은 고정하지 않고 `bg`-only soft prior(`σ=0.005 rad/s`)만 적용하는 변형을 검증한다([`reset_imu.md`](reset_imu.md) §18.3).
-  3. 모아둔 `init.sfm` 창에서 inertial-only MAP → 창 전체 VI-BA(ORB-SLAM3식)로 이어가는 구조를 검토한다.
+  2. 모아둔 `init.sfm` 창에서 inertial-only MAP → 창 전체 VI-BA(ORB-SLAM3식)로 이어가는 구조를 검토한다.
 
 ### 12.3 공통 주의 사항 (`reset_imu.md` 반영)
 
