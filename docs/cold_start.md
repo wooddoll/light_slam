@@ -321,14 +321,29 @@ EuRoC/UZH 고동적 opt-in 조합으로만 채택했다.
   - `config/ugv_wheel_imu_mono.cfg`에 `init.sfm=1`, `init.sfm_wheel_ds=0.04`, `init.sfm_wheel_min_m=0.06`, `wheel.init_robust=1`, `wheel.realign_mode=2`, `wheel.realign_agree=0.08` 반영 완료.
   - 다음 단계: (1) `system.cpp` `vi_imu_` 트리밍 수정의 UAV 16종 회귀 확인 및 UAV cold-start 개선 진행, (2) 선택적 후속: `cid_apartment1_3`의 같은 부호 대스케일 축소(`w>1.2, vi>1.08`)에 대한 비대칭 가드 검증.
 
-### 12.2 UAV (IMU-only, 고동적)
+### 12.2 UAV (IMU-only, 고동적) — 2026-12-25 실험 결과
 
-- 스케일 관측성이 IMU 가속도 변화에 묶여 있으므로, 시각 기선 확대만으로 해결되지 않고 `bg`–`ba`–중력–스케일 결합을 다뤄야 한다.
-- 우선순위:
+- **버그 수정 채택 (`7117c7d`, [`system.cpp`](../slam/system.cpp) `vi_imu_` 트리밍):** `init.sfm=1` 창 수집 중 `t - 1.0 s` 밖으로 잘리던 `vi_imu_`를 보존하자, `uav_imu_mono.cfg` 클린 16종(`EuRoC 11 + UZH-FPV 5`, `sys.async=0`)에서 직전 기준(`rec_combo_20261225`, `bed1fde`) 대비 전 주요 정확도 지표가 크게 개선됐다.
+  - `vi_init` 시점이 `MH_03` 2.1 s, `MH_05` 1.5 s, `V1_02` 1.4 s, `V2_02` 1.8 s, `V2_03` 1.2 s, `indoor_forward_5` 4.2 s 앞당겨지고 `cond`/`rot_rms`가 전반적으로 감소했다.
+
+| 지표 (`UAV 16`) | `bed1fde` (수정 전) | **`7117c7d` (수정 후)** | 변화 |
+|---|---:|---:|---:|
+| `cov` mean | 0.9499 | **0.9599** | **+1.00%p** |
+| `rpe1` gm | 3.4942% | **3.2126%** | **-8.1%** |
+| `rpe5` gm | 2.3721% | **2.1403%** | **-9.8%** |
+| `ate6` gm | 0.1037 m | **0.0953 m** | **-8.1%** |
+| `ate6_se3` gm | 0.1675 m | **0.1547 m** | **-7.6%** |
+| `\|log s\|` mean | 0.0321 | **0.0285** | **-11.2%** |
+| `reset` sum | **6** | 7 | +1 |
+
+  - 대표 개선: `indoor_forward_5`(`rpe1 9.30→4.09%`, `ate6 0.538→0.107 m`, `scale 1.105→1.036`), `MH_03_medium`(`rpe1 6.39→3.94%`, `ate6 0.117→0.057 m`, `realign 1→0`), `V1_01_easy`(`ate6 0.052→0.018 m`), `indoor_forward_9`(`rpe1 4.12→3.06%`).
+- **UAV 파일럿 8종(`MH_03/05`, `V1_02/03`, `V2_01/03`, `indoor_forward_6/7`, `V1_01` off 시 `BYTE_IDENTICAL`):**
+  - **`vi.init_ba_rec=1` (기각, 기본 `0`):** `vi_init` 직후 `vi.ba_gap_rec_s=15`(`b20`)를 무장하자 초기 저여기 구간에서 `ba`가 스케일/중력 오차를 흡수해 **5/8 악화**(`MH_05` `rpe1 3.37→10.64%`, `ate6 0.226→0.440 m`, `scale 0.969→0.920`; `indoor_forward_7` `ate6 0.377→1.216 m`, `rev90 0.983→3.243 m`; `V1_03` `rpe1 4.48→6.00%`; `V2_01` `rpe1 3.38→5.09%`).
+  - **`init.sfm_rot_comp=1` (무변화, 기본 `0`):** 8/8 시퀀스에서 `uav_cs_cur`와 완전히 동일한 지표(클린 시작에서는 이미 병진 시차로 앵커 선정).
+- **남은 UAV 후보:**
   1. cold start와 reset 후 새 지도 `vi_init`을 episode 단위로 분리 집계하고, [`tools/gap_gt_check.py`](../tools/gap_gt_check.py)의 `strict+scale K=3`(`dba_eff < 0.05`, `dv_GT < 0.08`, `|log(s)| < 0.03`)과 `LS_BA_IMU_SHADOW`로 +5/+10/+15 s 수렴을 추적한다.
   2. 정지 시작이 가능하면 중력은 고정하지 않고 `bg`-only soft prior(`σ=0.005 rad/s`)만 적용하는 변형을 검증한다([`reset_imu.md`](reset_imu.md) §18.3).
-  3. `vi_init` 직후(현재 타이머 미발동) `bg`가 안정된 조건에 한해 제한적 경계 완화(`b20` + 15 s dwell)를 A/B한다.
-  4. `init.sfm`의 승격·앵커 조건에서 자이로로 회전을 보정한 시차를 사용하고, 모아둔 창을 버리지 않고 inertial-only MAP → 창 전체 VI-BA(ORB-SLAM3식)로 이어가는 구조를 검토한다.
+  3. 모아둔 `init.sfm` 창에서 inertial-only MAP → 창 전체 VI-BA(ORB-SLAM3식)로 이어가는 구조를 검토한다.
 
 ### 12.3 공통 주의 사항 (`reset_imu.md` 반영)
 
