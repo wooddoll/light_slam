@@ -92,7 +92,7 @@ EuRoC에서는 reset 후 재위치/병합이 clean 정확도와 RPE/ATE를 유�
 - `submap.merge_scale_ok`는 최근 check scale/gravity로 병합을 가드했지만 check scale이 1.05~1.31배를 오가 게이트가 실효성 있게 닫히지 않았다.
 - 결과적으로 EuRoC 이득 없이 `cid_apartment1_3` RPE/ATE가 악화되어 `submap.merge_scale_ok=0`을 유지한다.
 
-후보 과제는 `vi realign`을 현재 지도 계보 KF로 제한하는 것이다.
+후보 과제는 `vi realign`을 현재 지도 계보 KF로 제한하는 것이다. *(2026-12-25 업데이트: `submap.merge_sim3=1`·`P2.1` soft `bg` 이월과 결합한 `vi.realign_lineage=1`을 UAV `uav_imu_mono.cfg`에 채택 완료, §18. UGV는 미검증.)*
 
 ## 7. IMU gap 전파와 복구 게이트
 
@@ -265,11 +265,12 @@ GT가 있는 회귀 실험에서만 다음을 수렴의 충분조건으로 기�
 
 ## 11. 남은 과제
 
-1. KF gap이 중복도 culling에서 자주 생기는 근본 원인과 recovery 비용을 함께 줄여야 한다.
-2. 재위치 직후 velocity/bias를 새 지도 scale에 더 정확히 이을 필요가 있다.
-3. 서브맵 병합 후 realign을 현재 계보 KF로 제한하는 검증이 필요하다.
-4. GT 없는 환경에서 관측 가능성과 정상 가중치 복귀를 분리해 판정한다. 현재 후보와 재현은 §13을 참고한다.
-5. cold start, actual reset, relocalization episode를 실행 집계에서 분리해야 한다.
+1. KF gap이 중복도 culling에서 자주 생기는 근본 원인과 recovery 비용을 함께 줄여야 한다(`P4` 국소 보호는 기각, §18.1).
+2. 재위치 직후 velocity/bias를 새 지도 scale에 더 정확히 이을 필요가 있다(reset 후 `vi_init`의 `bg`는 `P2.1` soft 이월로 채택 완료, §18.3).
+3. 서브맵 병합 후 realign을 현재 계보 KF로 제한하는 검증: UAV는 `vi.realign_lineage=1` 채택 완료(§18.3), UGV(`submap.merge_sim3=1` 포함)는 미검증.
+4. GT 없는 환경에서 관측 가능성과 정상 가중치 복귀를 분리해 판정한다. 현재 후보와 재현은 §13을 참고한다(`P3` `Σ_ba` 경계 가중치는 보류·덤프만 유지, §18.1).
+5. `events.log` 런타임 트리거 태그 분리(`gap`, `post_gap`, `reloc_lost`, `reloc_prev`) 및 `strict+scale K=3` 보완은 완료(§18.2). `cold start` / `actual reset`의 실행 집계 자동 분리가 남아 있다.
+6. `bed1fde` 미검증 범위: UAV 섭동 seed 3·4(추가 50회), UGV 프리셋, `uav_imu_stereo.cfg`·`uav_imu_mono_tof.cfg`.
 
 ## 12. 재현 자료
 

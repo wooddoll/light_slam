@@ -280,7 +280,7 @@ docker/run.sh "cd /light_slam && build/apps/run_seq --seq /data/euroc/V1_01_easy
   - **UZH-FPV 데이터셋 정비:** `~/Workspace/vio_data/uzhfpv/indoor_forward_{5,6,7,9,10}`을 `tools/uzhfpv_to_asl.py` + `tools/uzhfpv_fit_stereo.py`로 재변환·재보정(`dataset: uzhfpv`, `gt_imu.csv`, `imu_td: [-0.016684572]`, 시퀀스별 `T_imu_cam1` yaw −0.26~−0.40° 보정, `calib_kalibr.yaml` 백업; `td_check` `indoor_forward_6` `gt -17.1 ms, corr 0.989`).
   - **다중 Descriptor 로그 거리 다양성 + `LOST` 쿼리 피라미드 확대 (`34e1e3b`):** `map.desc_dist_ratio`(기본 `0`, `Map::add_descriptor`/`MapPoint::distance` 각도+로그 거리 비), `reloc.query_levels`(기본 `0`, `LOST`/Kidnap 쿼리 프레임 전용 `level_step=1` 6~8레벨). 파일럿(`sys.async=0`): Kidnap(`--gap 30,15`) `V1_01` inlier `105→136`·`V2_01` 리셋 `2→1`, 3D UAV `V2_03` `ate6 −35.6%`/`rev90 −70.3%`·`indoor_forward_6` `ate6 −32.5%`, FA `0/313`.
   - **경량 기하 바닥 필터 + `kfcull.cell_m` 앵커·공시 이웃 보호 (`d8f89db`):** `floor.filter=1`(`(T_base_imu * T_imu_cam0).z` 자동 $h_c$ 기반 반사 차단 + `MapPoint::is_floor` MIH·다중 descriptor 격리) + `kfcull.cell_protect=1`(`KeyFrame::loop_anchor`·활성 공시 이웃 보호). UGV 4종 파일럿 결합(`ugv_both`): 리셋 `1→0`, FA `10→3`(max err `0.806→0.366 m`), `cafe1-2` `ate6 −14.6%`·`home1-3 −9.0%`·`office1-4 −10.0%`·`frame_ms −20~29%`.
-  - **계보 한정 `vi_apply` 검증·기각 (`adbc75d`):** `vi.realign_lineage=1`(기본 `0` 기각). 단일 맵 내 이종 스케일 이음매가 GBA/루프에서 왜곡(`cid_apartment1_3` `ate6 0.154→0.582 m`).
+  - **계보 한정 `vi_apply` 검증·기각 (`adbc75d`):** `vi.realign_lineage=1`(기본 `0` 기각). 단일 맵 내 이종 스케일 이음매가 GBA/루프에서 왜곡(`cid_apartment1_3` `ate6 0.154→0.582 m`). *(2026-12-25 업데이트: UAV는 `submap.merge_sim3=1`·`vi.reset_carry=1`·`bg_sigma=0.005`와 결합해 `uav_imu_mono.cfg` 채택, 아래 참조; UGV 미검증.)*
   - **슬립·회전 동적 분산 + 창 내 multi-hop `wheel.rel` (`dec2828`):** `wheel.rel_adapt=1`(`max_dw`/`mean_dw` 슬립 하드 게이트 + 시각-휠 극단 불일치 차단 + `wheel.rel_rot_k` 회전 분산 확대) + `wheel.rel_span`(슬립 없는 연속 구간 multi-hop 팩터). UGV 4종 파일럿(`w_span4`): `vi realign` `8→3`(−63%), `cid_office_3` 리셋 `1→0`·`rpe10 −33%`·FA `10/143→0/147`.
   - **5-DoF(Sim3-gravity) 서브맵 병합 (`7c9623c`):** `submap.merge_sim3=1`(`Map::transform_sim3`, 3D–3D 접합 깊이비 중앙값으로 단일 스케일 통합). `cid_apartment1_3`: 4회 병합 `scale 0.78~0.87` 포착, `vi.realign_lineage` 이음매 왜곡 해소(`ugv_sim3`: 리셋 `36→34`, cov `0.72→0.77`, `rpe5 4.59→4.08%`, `ate6 0.176 m`).
   - **야간 통합 스윕 배치 (`scripts/sweep_20261221.sh`, 30종 × 16종 = 480 runs 완료, 원자료 `results/M7/sweep_20261221_report.md`):**
@@ -316,6 +316,16 @@ docker/run.sh "cd /light_slam && build/apps/run_seq --seq /data/euroc/V1_01_easy
 - `combo_b`에서 간격 스윕 464회와 GP3 대조 232회를 완료했다. V1_02 `o2_s3`의 GP0 단절은 **1.05초 KF gap 이후 IMU 상태가 재시드되지 않은 것**이며 센서 입력의 25초 공백이 아니다. 첫 단절에서 재지역화까지 24.55초(`cap=3 s, k=1`). GP3에서 local BA IMU 인자만 끈 뒤 약 24초에 발생한 짧은 시각 추적 손실은 별개다.
 - 정상 간격 두 개로 GP0를 재시작하면 V1_02는 gap +0.30초에 복구하고 20–25초 1 m RPE p90 `25.35→13.85%`로 개선된다. 그러나 MH_03 `o0_s3` 전체 RPE p90 `4.27→8.37%`, +30–60초 거리 편향 `+1.55→+6.54%`; `o3_s2`도 회귀. 프리셋 변경 없음. 진단 및 실험 코드는 로컬 작업 트리에 남아 있으며 이 문서 커밋에 포함하지 않는다.
 - 다음 분석: `MH_03/o0_s3`에서 같은 local BA 입력을 복제하고 IMU 인자 유무만 바꿔 풀어 KF 변위·거리 변화를 비교한다. 대체 해는 반영하지 않는다. [대조 실험·원자료·다음 판정 기준](../reports/uav_imu_gap_20261222.md)
+
+#### 2026-12-25 IMU Reset 복구(P1–P5) 검증 및 `P2.1` soft `bg` 이월 채택 (`bed1fde`)
+
+- **채택 (`config/uav_imu_mono.cfg`, `uav_imu_stereo.cfg`·`uav_imu_mono_tof.cfg` 자동 상속):** `vi.reset_carry=1`, `vi.reset_carry_bg_sigma=0.005`, `vi.realign_lineage=1` (`vi.gap_propagate=3`, `vi.ba_bnd_wa_k=20`, `vi.ba_gap_rec_s=15` 유지). `timer15` 제거 시 `V203_o0_s1` `reset 3→4`·`rev90 0.135→0.457 m`로 악화하므로 유지.
+- **검증 결과 ([`docs/reset_imu.md` §18](reset_imu.md)):**
+  - UAV 클린 16종(`results/runs/rec_combo_20261225/clean16/`): 16/16 `carry=0, merge=0`, 기준선과 소수점 4자리 일치(`rst=6`, `cov=0.950`, `rpe1 gm=3.49%`, `ate6 gm=0.1037 m`, `ate6_se3 gm=0.1675 m`, `rev90 gm=0.101 m`).
+  - UAV 섭동 50회(`results/runs/rec_combo_20261225/perturb50/`, seed 1,2): 비발동 42/50 무변화(`V203_o1_s1`·`o2_s1` 바이트 동일). 발동 8/50(전부 `V2_03`): `ate6 0.1520→0.1066 m`(−29.8%, 7W/1T/0L), `ate6_se3 0.1823→0.1464 m`(−19.7%, 7W/1T/0L), `rev_t90 0.3254→0.1685 m`(−48.2%, 7W/1T/0L), `rpe1_t50 4.70→4.13%`(5W/1T/2L), `rpe5_t50 2.93→2.34%`(5W/1T/2L), `reset 24→24`. 전체 50회 붕괴 `0→0`, reset `38(17)→38(17)`.
+  - `V2_03/o0_s1` 수렴 속도: `strict GT K=3` 미달성(`>25 s`) → `P2.1` 하드 고정 **`23.40 s`**, +15 s `dba_eff 0.751→0.235`, `dv_GT 0.267→0.048`, `dbg 0.0110→0.0027`, `scale 1.058→1.015`. `bg_sigma=0.005`로 `o1_s2` 회귀(`0.187→0.262→0.160 m`) 해소.
+- **기각·보류 및 계측:** P1(`KBiasPrior`/`KBiasRW`), P2.2(`bg+ba+g`·3 s 이전 KF·`reset_carry_rec=1`), P4(`kfcull.local_keep_dt=1.0`) 기각 및 실험 플래그 제거. P3(`Σ_ba` 경계 가중치) 보류(`LS_BA_IMU_SHADOW`의 `sig_ba_x/y/z/norm` 덤프만 유지). `P5` 트리거 태그(`gap`, `post_gap`, `reloc_lost`, `reloc_prev`)와 `tools/gap_gt_check.py` `strict+scale K=3`(`|log(s)| < 0.03`) 추가.
+- **미검증:** 섭동 seed 3·4(추가 50회), UGV(`ugv_wheel_imu_mono.cfg`), `uav_imu_stereo.cfg`·`uav_imu_mono_tof.cfg`.
 
 **다음 세션 이어서 할 일 (우선순위 순):**
 1. **`kf.decouple` KF 조건 보강:** `slam/system_track.cpp` `need_keyframe_dc()`에 (a) 새 영역 커버리지(추적 맵포인트의 8×6 격자 점유율이 낮거나 빈 셀이 늘면 KF), (b) 시간 상한(예: 마지막 KF 뒤 0.3 s), (c) stereo일 때 더 엄격한 조건을 옵션으로 추가. 끌 때 바이트 동일은 `build_base_src/pilot_dc.sh`(스냅샷 이름만 바꿈)로 확인.
