@@ -169,8 +169,6 @@ struct SystemParams {
     // reference keyframe; the alignment then solves only velocities and scale
     bool vi_static = false;
     double vi_static_px = 2.0, vi_static_min_s = 0.5;
-    double vi_static_bg_sigma = 0.0;  // >0: vi.static uses bg soft prior (rad/s) instead of hard-fixing bg
-    bool vi_static_no_g = false;      // 1: vi.static leaves gravity free (bg-only prior)
     double vi_ba_acc_k = 15, vi_ba_gyr_k = 7;  // vi.ba noise inflation (imu_noise_default)
     double vi_ba_acc_dt_k = 0.0;               // > 0: scale acc_n by (1 + k * dt) per IMU factor
     double vi_ba_acc_gap_k = 0.0;              // > 0: scale acc_n by (1 + k) only on first IMU factor after a gap

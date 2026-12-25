@@ -149,8 +149,6 @@ void SystemParams::declare(Config *c)
     c->declare("vi.static", "0", "vi.init: gravity and gyro bias from the IMU mean while the init reference stays still (1 = on)");
     c->declare("vi.static_px", "2.0", "vi.static: median track displacement from the init reference below this (px) = still (EuRoC at rest with motors on: ~1.4 px jitter)");
     c->declare("vi.static_min_s", "0.5", "vi.static: shortest still interval used");
-    c->declare("vi.static_bg_sigma", "0", "vi.static: >0 uses bg soft prior sigma (rad/s) instead of hard-fixing bg");
-    c->declare("vi.static_no_g", "0", "vi.static: leave gravity free and use static IMU only for bg (1 = on)");
     c->declare("vi.ba_acc_k", "15", "vi.ba: accelerometer white noise inflation over the EuRoC datasheet 2.0e-3 (imu_noise_default: 15)");
     c->declare("vi.ba_acc_dt_k", "0", "vi.ba: scale acc_n by (1 + k * dt) per IMU factor (0 = off)");
     c->declare("vi.ba_acc_gap_k", "0", "vi.ba: scale acc_n by (1 + k) only on first IMU factor after a gap > vi.ba_max_dt (0 = off)");
@@ -748,8 +746,6 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_static = c.integer("vi.static") != 0;
     p.vi_static_px = c.num("vi.static_px");
     p.vi_static_min_s = c.num("vi.static_min_s");
-    p.vi_static_bg_sigma = std::max(0.0, c.num("vi.static_bg_sigma"));
-    p.vi_static_no_g = c.integer("vi.static_no_g") != 0;
     p.vi_realign = c.integer("vi.realign") != 0;
     p.vi_realign_min = c.num("vi.realign_min");
     p.vi_realign_agree = c.num("vi.realign_agree");

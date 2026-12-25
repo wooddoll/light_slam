@@ -140,17 +140,9 @@ void System::vi_step()
         ilk.unlock();
         if (m > 20) {
             const Mat3 R_wb0 = (all.front()->T_cw.inv() * cam_.T_bc.inv()).R;  // reference keyframe = still pose
-            if (!p_.vi_static_no_g) {
-                o.g_known = true;
-                o.G_known = R_wb0 * (am / m);
-            }
+            o.g_known = o.bg_known = true;
+            o.G_known = R_wb0 * (am / m);
             o.bg0 = gm / m;
-            if (p_.vi_static_bg_sigma > 0.0) {
-                o.bg_known = false;
-                o.bg_prior_sigma = p_.vi_static_bg_sigma;
-            } else {
-                o.bg_known = true;
-            }
             used_static = true;
         }
     }
@@ -357,10 +349,13 @@ void System::vi_step()
             if (vi_last_wcheck_ > 0.0 && prev_w > 0.0 &&
                 std::abs(std::log(vi_last_wcheck_ / prev_w)) < p_.vi_realign_agree &&
                 std::abs(std::log(vi_last_wcheck_)) > p_.vi_realign_min) {
+                const double lw = std::log(vi_last_wcheck_);
+                const double lv = vi_last_check_ > 0.0 ? std::log(vi_last_check_) : 0.0;
+                const bool same_sign = (vi_last_check_ > 0.0) && (lw * lv > 0.0);
+                // Allow when VI agrees within wheel.realign_agree, or both agree on a large (>= vi.realign_min) drift
                 const bool vi_ok = (p_.wheel_realign_agree <= 0.0) ||
-                    (vi_last_check_ > 0.0 &&
-                     std::log(vi_last_wcheck_) * std::log(vi_last_check_) > 0.0 &&
-                     std::abs(std::log(vi_last_wcheck_ / vi_last_check_)) <= p_.wheel_realign_agree);
+                    (same_sign && (std::abs(lw - lv) <= p_.wheel_realign_agree ||
+                                   (std::abs(lw) > std::abs(lv) && std::abs(lv) >= p_.vi_realign_min)));
                 if (!vi_ok) {
                     out_->event("vi wheel realign guarded at %.6f: w_scale %.4f vs vi %.4f\n",
                                 t_now, vi_last_wcheck_, vi_last_check_);

@@ -307,19 +307,23 @@ EuRoC/UZH 고동적 opt-in 조합으로만 채택했다.
   - `home1-1` 과잉 재정렬 4건(`rpe1 10.98→9.73%`, `rpe5 7.13→6.00%`)과 `home1-5` 반대 부호 1건(`cov 0.78→0.84`, `scale 1.039→1.024`)도 차단했다.
   - 단 `cid_apartment1_3`에서는 같은 방향의 큰 시각 축소(`w=1.2830 vs vi=1.0842`, `1.3473 vs 1.1635`)까지 막혀 `reset 17→16`이나 `scale 1.054→1.198`, `ate6 0.123→0.236`으로 악화했다(후속 후보: 같은 부호이면 크기 차이를 넓히는 비대칭 가드).
 
-| 지표 (16종 / OL14) | `ugv_cs_base` | `ugv_cs_final` | `ugv_r2_wdrv` | **`ugv_r3_wdrvg` (채택)** |
-|---|---:|---:|---:|---:|
-| 총 `reset` (OL14) | 39 (6) | **18 (1)** | 19 (2) | **18 (2)** |
-| `quick_reset` (≤5 KF) | 24 | **0** | **0** | **0** |
-| `rpe5` gm (OL14) | 4.64% (4.83%) | 4.24% (4.10%) | **4.06%** (4.17%) | 4.07% (**3.98%**) |
-| `\|log s\|` mean (OL14) | 0.0495 (0.0492) | 0.0528 (0.0479) | 0.0434 (0.0406) | **0.0427 (0.0320)** |
-| `ate6` gm (OL14) | 0.0637 (0.0557) | **0.0584 (0.0497)** | 0.0608 (0.0566) | **0.0584** (0.0508) |
-| `ate6_se3` gm (OL14) | **0.0809 (0.0715)** | 0.0886 (0.0780) | 0.0831 (0.0775) | 0.0871 (0.0777) |
-| `rpe1` gm (OL14) | **6.81% (6.92%)** | 7.26% (7.19%) | 7.36% (7.72%) | 7.17% (7.24%) |
-| `cov` mean | **0.875** | 0.856 | 0.845 | 0.851 |
+- **4라운드 비대칭 가드 (`ugv_r4_asym`, 같은 부호에서 `|log(w/vi)| <= 0.08` 또는 `|log w| > |log vi| >= vi.realign_min`) → 채택 반영:**
+  - `cid_apartment1_3`의 같은 방향 대스케일 축소(`w=1.2830 vs vi=1.0842` 등)가 다시 허용되며 **`reset 17, rpe1 5.79%, rpe5 3.73%, ate6 0.123 m, se3 0.151 m, scale 1.054`**로 복구됐다.
+  - `office1-2`(`ate6 0.008 m, rpe1 4.66%, scale 0.966`), `home1-1`(`rpe1 9.73%, rpe5 6.00%`), `home1-3`(`ate6 0.142 m, scale 0.983`)도 모두 이득을 유지했다.
+  - 기각된 `vi.static_bg_sigma` / `vi.static_no_g` 실험 플래그는 코드에서 제거했다.
 
-  - `config/ugv_wheel_imu_mono.cfg`에 `init.sfm=1`, `init.sfm_wheel_ds=0.04`, `init.sfm_wheel_min_m=0.06`, `wheel.init_robust=1`, `wheel.realign_mode=2`, `wheel.realign_agree=0.08` 반영 완료.
-  - 다음 단계: (1) `system.cpp` `vi_imu_` 트리밍 수정의 UAV 16종 회귀 확인 및 UAV cold-start 개선 진행, (2) 선택적 후속: `cid_apartment1_3`의 같은 부호 대스케일 축소(`w>1.2, vi>1.08`)에 대한 비대칭 가드 검증.
+| 지표 (16종 / OL14) | `ugv_cs_base` | `ugv_r2_wdrv` | `ugv_r3_wdrvg` (대칭 0.08) | **`ugv_r4_asym` (채택)** |
+|---|---:|---:|---:|---:|
+| 총 `reset` (OL14) | 39 (6) | 19 (2) | **18 (2)** | 19 (2) |
+| `quick_reset` (≤5 KF) | 24 | **0** | **0** | **0** |
+| `rpe1` gm (OL14) | **6.81% (6.92%)** | 7.36% (7.72%) | 7.17% (7.24%) | **6.94%** (7.17%) |
+| `rpe5` gm (OL14) | 4.64% (4.83%) | 4.06% (4.17%) | 4.07% (3.98%) | **3.87% (3.92%)** |
+| `ate6` gm (OL14) | 0.0637 (0.0557) | 0.0608 (0.0566) | 0.0584 (0.0508) | **0.0559 (0.0505)** |
+| `\|log s\|` mean (OL14) | 0.0495 (0.0492) | 0.0434 (0.0406) | 0.0427 (**0.0320**) | **0.0355** (0.0329) |
+| `ate6_se3` gm (OL14) | **0.0809 (0.0715)** | 0.0831 (0.0775) | 0.0871 (0.0777) | 0.0837 (0.0774) |
+| `cov` mean | **0.875** | 0.845 | 0.851 | 0.850 |
+
+  - `config/ugv_wheel_imu_mono.cfg`는 `init.sfm=1`, `init.sfm_wheel_ds=0.04`, `init.sfm_wheel_min_m=0.06`, `wheel.init_robust=1`, `wheel.realign_mode=2`, `wheel.realign_agree=0.08` 유지(비대칭 가드는 `slam/system_vi.cpp`에 반영).
 
 ### 12.2 UAV (IMU-only, 고동적) — 2026-12-25 실험 결과
 
@@ -354,9 +358,21 @@ EuRoC/UZH 고동적 opt-in 조합으로만 채택했다.
 | `\|log s\|` mean | 0.0312 | **0.0301** | 0.0358 |
 
   - `bg`-only soft prior는 `MH_05`(`rpe1 3.37→7.77%`), `V1_02`(`4.84→6.77%`), `MH_03`(`3.94→5.64%`)에서 크게 악화했고 hard `vi.static=1`도 RPE가 후퇴했다. **UAV `uav_imu_mono.cfg`는 `vi.static=0` 유지 확정.**
+- **`LS_BA_IMU_SHADOW` + `tools/gap_gt_check.py` cold-start vs reset episode 계측 (`MH_03/05`, `V1_02`, `V2_03`, `uav_imu_mono.cfg`, `sys.async=0`):**
+
+| episode | `trigger` | `strict K=3` | @2 s `dba_eff / dv / dbg` | @15 s `dba_eff / dv / dbg` | `scale` | `rot` |
+|---|---|---:|---:|---:|---:|---:|
+| `MH03 ep=0` | `vi_init` | **0.8 s** | `0.023 / 0.026 / 0.0019` | `0.041 / 0.020 / 0.0009` | `0.970` | `2.7°` |
+| `MH05 ep=0` | `vi_init` | **5.5 s** | `0.037 / 0.023 / 0.0018` | `0.042 / 0.021 / 0.0011` | `0.969` | `1.5°` |
+| `V102 ep=0` | `vi_init` | **1.7 s** | `0.044 / 0.029 / 0.0026` | `0.114 / 0.052 / 0.0026` | `1.038` | `1.9°` |
+| `V203 ep=0` | `vi_init` | `18.3 s` | `0.093 / 0.050 / 0.0023` | `0.123 / 0.029 / 0.0059` | **`1.084`** | `0.9°` |
+| `V203 ep=4` | `reloc_submap` | `never` | `0.074 / 0.062 / 0.0033` | **`0.303 / 0.055 / 0.0031`** | `1.038` | **`4.3°`** |
+
+  - 클린 UAV cold-start `vi_init`은 `+2 s` 시점에 이미 `dbg 0.0018~0.0026 rad/s`로 정확하며, `MH03`/`MH05`/`V102`는 `0.8~5.5 s`에 `strict K=3`을 통과한다(이것이 `vi.static`·`bg`-only soft prior·`vi.init_ba_rec`가 모두 회귀한 이유).
+  - 전 구간 `strict+scale K=3`(`|log s| < 0.03`)은 `never`였다. 남은 핵심 병목은 초기/구간 **스케일 오차(3~8%)**와 reset 후 **`reloc_submap`(`V203 ep=4`: `dba_eff 0.30~0.43`, `rot 4.3°`)**이다.
 - **남은 UAV 후보:**
-  1. cold start와 reset 후 새 지도 `vi_init`을 episode 단위로 분리 집계하고, [`tools/gap_gt_check.py`](../tools/gap_gt_check.py)의 `strict+scale K=3`(`dba_eff < 0.05`, `dv_GT < 0.08`, `|log(s)| < 0.03`)과 `LS_BA_IMU_SHADOW`로 +5/+10/+15 s 수렴을 추적한다.
-  2. 모아둔 `init.sfm` 창에서 inertial-only MAP → 창 전체 VI-BA(ORB-SLAM3식)로 이어가는 구조를 검토한다.
+  1. 모아둔 `init.sfm` 창에서 inertial-only MAP → 창 전체 VI-BA(ORB-SLAM3식)로 이어가는 구조를 검토한다(초기 스케일 오차 3~8% 축소).
+  2. reset 후 `reloc_submap` 직후의 `dba_eff`/자세 오차(`V203 ep=4`)를 별도 개선한다.
 
 ### 12.3 공통 주의 사항 (`reset_imu.md` 반영)
 
