@@ -20,7 +20,11 @@
     - *UAV 클린 16 (`val_uav_hyb_vg`):* 리셋 **`7→4`**(UZH `2→0`), 붕괴 `0→0`, `rpe1 −0.1%`, `rpe5 −2.6%`(11/5), `rpe10 −8.5%`(10/6), `ate6 −7.1%`, `ate6_se3 −7.3%`, `rev90 −16.1%`, 단 `sdrift90 1.63→2.05%`·루프 FA **`1/545(0.2%)→8/312(2.6%)`**.
     - *UAV 섭동 50 (`val_uav_hyb_vg`):* 붕괴 `0→0`, 리셋 **`38(19)→43(22)`**(`V1_03` `2→8`: 5건이 `t=1403715907.4` 동일 급선회 `tracking lost`), `rpe1 p50 3.77→4.16%`(p90 `5.63→5.33%`), `rpe5 2.28→2.16%`, `ate6 0.112→0.133 m`, `sdrift90 3.4→4.2%`, 루프 FA `47/1967(2.4%)→37/1153(3.2%)`.
     - *UGV 클린 21 (`val_hyb10`, `gate_max_sig` 적용 전):* OpenLORIS 14 리셋 `2→1`·`rpe5 −32.5%`·`ate6_se3 −26.7%`, 단 CID-SIMS 7 리셋 `33→41`(`cid_floor13_1`만 `gate_max_sig`로 `8→5` 복구; `apt3_1`·`office_1`은 저`sig` 실제 스케일 점프).
-  - **판정 · 다음 후보:** 프리셋 미반영(opt-in 유지). `sdrift90`이 `pure16 >> hyb10 > base` 단조 증가해 `T_chain=10`이 넓은 베이스라인 `best_covis` 슬롯을 잠식하는 경향 확인 → 다음 실험은 `vi.ba_temporal_kfs ∈ {4, 6}` 축소 및 `vi.gate_max_sig` 단독 A/B, `clean_hyb_vg` 루프 FA 8건 원인 확인.
+  - **판정 · 2차 분리 실험 (`val_hyb_tune`, `val_hyb_iso`, `build_snap/run_seq_c08a064`, `sys.async=0`):** 프리셋 미반영(opt-in 유지).
+    - `clean_hyb_vg` 루프 FA 8건 전부가 **`V2_03_difficult` 1종(`8/51`, max `0.412 m`, `err_deg max 2.92°`)** 스케일 드리프트에서 발생(나머지 15/16종 `0/261`). `hyb4`/`hyb6`/`hyb6_ak08`에서는 `V2_03` 루프 FA **`0/17`, `0/13`, `0/31`**로 해소(`hyb6` `MH_05` `ate6 0.226→0.059 m / scale 1.004`, `hyb6_ak08` `forward_10` `scale 1.028 / ate6 0.086 m`·`V2_03` `sdrift90 4.5%`).
+    - 그러나 `V1_03_difficult` 섭동 5건(`o0_s1, o1_s1, o1_s2, o2_s2, o4_s1`)에서 `base 2 → hyb10 7 → hyb4 10 → hyb6 12 → hyb6_ak08 12`로 **`temporal_kfs` 축소는 반증됨**.
+    - **`V1_03_difficult/o0_s1` 요인 분리:** `base` `rst=1`, **`only_hyb10` `rst=0`**(`ba_drop 17, old_fac 4`), **`hyb10_of` `rst=0`**(`ba_drop 6, old_fac 2, bnd_old 0, rpe1 5.63→3.84%, rpe5 1.87→1.51%, rpe10 1.45→0.92%, scale 1.082→1.011`), **`ak05_of` `rst=0`**(`ate6 0.167→0.108, sdrift90 8.1→3.7%`), **`only_of` `rst=0`**(`rev90 0.279→0.126, sdrift90 8.1→3.8%`), **`only_ak05` `rst=0`** — 반면 **`hyb10 + active_keep_dt` 결합만 실패**(`hyb10_ak05 rst=2`, `hyb10_ak08 rst=1`, `hyb10_ak05_of rst=1`).
+    - **다음 후보:** `active_keep_dt`를 뺀 **`hyb10_of`** vs **`only_of`** vs **`ak05_of`** 3종을 UAV 클린 16 + 섭동 50으로 직접 비교.
 - [ ] **`[후속 검증]` `bed1fde` · `88a2ce9` · `1983c51` · `7117c7d`/`9b95557` 미검증 범위:**
   - UAV 섭동 **seed 3·4**(추가 50회) — `bed1fde` · `88a2ce9` · `1983c51` 통합 회귀 확인.
   - `uav_imu_mono.cfg` 상속 프리셋(`uav_imu_stereo.cfg`·`uav_imu_mono_tof.cfg`) 및 `ugv_wheel_imu_mono.cfg` 상속 프리셋(`ugv_wheel_imu_stereo.cfg`·`ugv_wheel_imu_tof.cfg`·`ugv_wheel_imu_lidar.cfg`) 검증.
