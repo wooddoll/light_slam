@@ -697,6 +697,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                     }
                 }
                 vi_prev_check_ = 0;
+                vi_nonpos_streak_ = 0;
                 vi_last_check_ = 0;
     vi_last_wcheck_ = 0;
                 vi_check_after_t_ = cur_.t;
@@ -1236,6 +1237,7 @@ void System::reset(const std::string &reason)
     zupt_since_ = -1, zupt_still_ = false;
     fr_ok_ = pred_ok_ = false;
     vi_prev_check_ = 0;
+    vi_nonpos_streak_ = 0;
     vi_last_check_ = 0;
     vi_last_wcheck_ = 0;
     // init.reuse_s: the recent keyframe frames (and this one, which was extracted) restart the

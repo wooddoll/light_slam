@@ -335,17 +335,29 @@ void System::vi_step()
             // results/M3/vi_init.md (3c): the check scale follows the GT local scale (|log| p90 5 %),
             // its gravity does not (low excitation trades it against b_a), so gravity only screens
             char why[96] = "";
-            if (r.status == -5 && vi_prev_check_ > 0)
-                std::snprintf(why, sizeof why, "vi scale non-positive");
-            else if (r.status == 0 && dg < p_.vi_gate_grav) {
-                if (vi_prev_check_ > 0 && std::abs(std::log(r.scale / vi_prev_check_)) > p_.vi_gate_jump)
-                    std::snprintf(why, sizeof why, "vi scale jump %.3f -> %.3f", vi_prev_check_, r.scale);
-                else if (p_.health_scale_hard > 0 && std::abs(std::log(r.scale)) > p_.health_scale_hard)
-                    std::snprintf(why, sizeof why, "health scale drift %.3f", r.scale);
-                vi_prev_check_ = r.scale;
-            } else if (p_.health_scale_hard > 0 && r.status == 0 && vi_prev_check_ > 0 &&
-                       std::abs(std::log(r.scale / vi_prev_check_)) > p_.health_scale_hard) {
-                std::snprintf(why, sizeof why, "health hard scale jump %.3f -> %.3f", vi_prev_check_, r.scale);
+            const double rel_sig = r.scale > 0.0 ? r.scale_sig / r.scale : 1e9;
+            const bool sig_ok = p_.vi_gate_max_sig <= 0.0 || (r.scale > 0.0 && rel_sig <= p_.vi_gate_max_sig);
+            if (r.status == -5 && vi_prev_check_ > 0) {
+                if (++vi_nonpos_streak_ >= p_.vi_gate_nonpos_consist)
+                    std::snprintf(why, sizeof why, "vi scale non-positive");
+                else
+                    out_->event("vi gate non-positive ignored at %.6f (streak %d/%d, %zu keyframes)\n",
+                                t_now, vi_nonpos_streak_, p_.vi_gate_nonpos_consist, kfs.size());
+            } else {
+                vi_nonpos_streak_ = 0;
+                if (r.status == 0 && !sig_ok) {
+                    out_->event("vi gate low-obs ignored at %.6f (scale %.4f, grav %.2f deg, rel_sig %.4f > %.4f)\n",
+                                t_now, r.scale, dg, rel_sig, p_.vi_gate_max_sig);
+                } else if (r.status == 0 && dg < p_.vi_gate_grav) {
+                    if (vi_prev_check_ > 0 && std::abs(std::log(r.scale / vi_prev_check_)) > p_.vi_gate_jump)
+                        std::snprintf(why, sizeof why, "vi scale jump %.3f -> %.3f", vi_prev_check_, r.scale);
+                    else if (p_.health_scale_hard > 0 && std::abs(std::log(r.scale)) > p_.health_scale_hard)
+                        std::snprintf(why, sizeof why, "health scale drift %.3f", r.scale);
+                    vi_prev_check_ = r.scale;
+                } else if (p_.health_scale_hard > 0 && r.status == 0 && vi_prev_check_ > 0 &&
+                           std::abs(std::log(r.scale / vi_prev_check_)) > p_.health_scale_hard) {
+                    std::snprintf(why, sizeof why, "health hard scale jump %.3f -> %.3f", vi_prev_check_, r.scale);
+                }
             }
             if (why[0]) vi_reset_ = why;
         }
@@ -370,7 +382,7 @@ void System::vi_step()
                     const ViInitResult rw = vi_init_align(in, cam_.T_bc, imu, ow);
                     if (rw.status == 0) {
                         vi_apply(rw, kfs, "vi realign");
-                        vi_last_check_ = 0, vi_prev_check_ = 0, vi_last_wcheck_ = 0;
+                        vi_last_check_ = 0, vi_prev_check_ = 0, vi_last_wcheck_ = 0, vi_nonpos_streak_ = 0;
                     }
                 }
             }
@@ -406,7 +418,7 @@ void System::vi_step()
                 vi_apply(r, kfs, "vi realign");
                 applied = true;
             }
-            if (applied) vi_last_check_ = 0, vi_prev_check_ = 0, vi_last_wcheck_ = 0;  // later checks are in the new frame
+            if (applied) vi_last_check_ = 0, vi_prev_check_ = 0, vi_last_wcheck_ = 0, vi_nonpos_streak_ = 0;  // later checks are in the new frame
         } else if (vi_reset_.empty() && p_.lidar2d_enable && p_.lidar2d_init_scale && has_lidar2d_ && !lidar_realigned_) {
             // Delayed metric scale realignment from 2D LiDAR when initial vi_init had too little motion
             std::vector<std::pair<double, double>> lpath;

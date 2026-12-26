@@ -207,6 +207,8 @@ struct SystemParams {
     double vi_zupt_acc_std = 0.0, vi_zupt_gyr_max = 0.0, vi_zupt_huber = 0.0;
     bool vi_gate = false;
     double vi_gate_jump = 0.3, vi_gate_grav = 10.0;
+    double vi_gate_max_sig = 0.0;     // > 0: ignore vi.check results with rel scale_sig > this for vi.gate / health.scale_hard
+    int vi_gate_nonpos_consist = 1;   // consecutive status == -5 checks required before resetting (1 = legacy)
     // vi_init effective moving span + conditioning guard (default off)
     bool vi_init_guard = false;
     double vi_init_max_cond = 80.0;
@@ -577,6 +579,7 @@ private:
     double vi_prov_acc_ = 1.0, vi_prov_prev_ = 0.0;  // scale applied since the init; previous check scale in init-frame units
     double vi_check_after_t_ = 0;  // vi check ignores keyframes before a relocalization discontinuity
     double vi_prev_check_ = 0;     // last trusted check scale of this map (0: none)
+    int vi_nonpos_streak_ = 0;     // consecutive status == -5 vi.check results (vi.gate_nonpos_consist)
     double zupt_since_ = -1;  // start of the current small-flow run (-1: moving)
     bool zupt_still_ = false;
     double vi_static_ref_ = -1, vi_static_end_ = -1, last_init_t_ = -1;  // still interval of the init reference (s)
