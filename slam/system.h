@@ -136,6 +136,9 @@ struct SystemParams {
     double kf_cell_yaw_deg = 60.0;
     int kf_cell_max = 2;
     double kf_cell_keep_dt = 0.0;  // kfcull.cell_keep_dt: keep a KF whose temporal neighbors would be farther apart (s)
+    double kf_active_keep_dt = 0.0;  // kfcull.active_keep_dt: guard redundancy culls in active temporal window (s)
+    int kf_active_kfs = 0;           // kfcull.active_kfs: recent live KF count guarded by active_keep_dt (0 = auto)
+    bool kf_red_oldest_first = false; // kfcull.red_oldest_first: cull oldest redundant KFs before newest ones
     int local_kf_max = 80;
     int local_kf_cap = 0;         // track.local_kf_cap: hard cap on total local_kfs_ (incl. 1st-order; 0 = legacy unbounded 1st-order)
     // visual-inertial alignment (M3 step 3b, slam/vi_init.h): after vi_init_s seconds of map,
@@ -152,6 +155,8 @@ struct SystemParams {
     // checks (|log ratio| > vi_gate_jump, check gravity < vi_gate_grav) or turns non-positive is reset
     bool vi_ba = false;           // IMU factors in the local BA after the alignment (M3 step 4)
     double vi_ba_max_dt = 1.0;    // longest keyframe gap with an IMU factor (s)
+    int vi_ba_temporal_kfs = 0;   // > 0: scope IMU factors to contiguous temporal chain (max KFs incl. cur_kf)
+    int vi_ba_temporal_mode = 0;  // 0 = hybrid free, 1 = pure temporal free, 2 = legacy free + IMU scope only
     double vi_ba_cull_bridge_s = 0.0, vi_ba_cull_bridge_imu_dt = 0.0;  // max bridge span and raw sample interval (s)
     bool vi_ba_cull_bridge_rot_only = false;
     int vi_gap_propagate = 0;          // 0 = chain stops, 1 = preintegrate across gap, 2 = visual delta v, 3 = short-interval exact v init
@@ -770,8 +775,13 @@ private:
     int n_cell_culled_ = 0;
     std::unordered_set<long> cell_kept_dt_ids_;  // kfcull.cell_keep_dt: distinct KFs kept at least once
     int n_red_kept_dt_ = 0;     // kfcull.cell_keep_dt: redundancy culls skipped
+    int n_red_kept_active_ = 0; // kfcull.active_keep_dt: active-window redundancy culls skipped
     int n_cull_gap_red_ = 0, n_cull_gap_cell_ = 0;  // culls that left a live KF gap > vi.ba_max_dt
+    int n_cull_gap_red_recent_ = 0, n_cull_gap_red_old_ = 0;  // rank from newest <= max_free vs > max_free
+    int n_cull_gap_red_age5_ = 0, n_cull_gap_red_agege5_ = 0; // cur->t - k->t < 5s vs >= 5s
     long n_ba_imu_gap_ = 0;     // local BA free KFs without IMU factor because of a gap > vi.ba_max_dt
+    long n_ba_imu_gap_chain_ = 0, n_ba_imu_gap_recent_ = 0, n_ba_imu_gap_old_ = 0;
+    long n_ba_imu_old_fac_ = 0, n_ba_imu_bnd_ = 0, n_ba_imu_bnd_old_ = 0;
     long n_ba_imu_cull_bridge_ = 0, n_ba_imu_cull_uncovered_ = 0;
     int n_bo_created_ = 0;
     int n_bo_promoted_ = 0;

@@ -1331,6 +1331,9 @@ void System::finish()
     if (!cell_kept_dt_ids_.empty() || n_red_kept_dt_ > 0)
         out_->event("kf cull keep_dt: %zu distinct KFs kept from area culls, %d redundancy culls skipped (gap > %.2fs)\n",
                     cell_kept_dt_ids_.size(), n_red_kept_dt_, p_.kf_cell_keep_dt);
+    if (n_red_kept_active_ > 0)
+        out_->event("kf cull active_keep_dt: %d redundancy culls skipped (dt > %.2fs)\n",
+                    n_red_kept_active_, p_.kf_active_keep_dt);
     if (vi_done_) {
         std::vector<KeyFrame *> live;
         for (KeyFrame *k : map_.keyframes())
@@ -1344,8 +1347,11 @@ void System::finish()
             if (g > p_.vi_ba_max_dt) n_gap++;
             max_gap = std::max(max_gap, g);
         }
-        out_->event("kf gaps: %d live gaps > %.2fs (max %.2fs) over %zu KFs; culls opening a gap: %d redundancy, %d area; local BA IMU factors dropped by gap: %ld\n",
-                    n_gap, p_.vi_ba_max_dt, max_gap, live.size(), n_cull_gap_red_, n_cull_gap_cell_, n_ba_imu_gap_);
+        out_->event("kf gaps: %d live gaps > %.2fs (max %.2fs) over %zu KFs; culls opening a gap: %d redundancy (recent<=%d:%d old:%d age<5s:%d >=5s:%d), %d area; local BA IMU factors dropped by gap: %ld (chain:%ld recent<=5s:%ld old>5s:%ld) | old_fac:%ld bnd:%ld (old>5s:%ld)\n",
+                    n_gap, p_.vi_ba_max_dt, max_gap, live.size(), n_cull_gap_red_, p_.ba.max_free,
+                    n_cull_gap_red_recent_, n_cull_gap_red_old_, n_cull_gap_red_age5_, n_cull_gap_red_agege5_,
+                    n_cull_gap_cell_, n_ba_imu_gap_, n_ba_imu_gap_chain_, n_ba_imu_gap_recent_, n_ba_imu_gap_old_,
+                    n_ba_imu_old_fac_, n_ba_imu_bnd_, n_ba_imu_bnd_old_);
     }
     if (p_.vi_reset_carry) out_->event("vi reset carry: %ld vi inits carried\n", n_carry_used_);
     if (p_.vi_ba_cull_bridge_s > 0)

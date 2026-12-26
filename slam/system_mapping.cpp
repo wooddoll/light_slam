@@ -144,6 +144,8 @@ void System::local_mapping(KeyFrame *kf)
             ib.bnd_wa_k = gap_rec_active ? p_.vi_ba_bnd_wa_k : 1.0;
             ib.imu_huber = p_.vi_ba_imu_huber;
             ib.max_dt = p_.vi_ba_max_dt;
+            ib.temporal_kfs = p_.vi_ba_temporal_kfs;
+            ib.temporal_mode = p_.vi_ba_temporal_mode;
             ib.cull_bridge_s = p_.vi_ba_cull_bridge_s;
             ib.cull_bridge_imu_dt = p_.vi_ba_cull_bridge_imu_dt;
             ib.cull_bridge_rot_only = p_.vi_ba_cull_bridge_rot_only;
@@ -214,6 +216,12 @@ void System::local_mapping(KeyFrame *kf)
         if (use_imu) out_->value("ba_imu", st.n_imu);
         if (use_imu) {
             n_ba_imu_gap_ += st.n_imu_gap;
+            n_ba_imu_gap_chain_ += st.n_imu_gap_chain;
+            n_ba_imu_gap_recent_ += st.n_imu_gap_recent;
+            n_ba_imu_gap_old_ += st.n_imu_gap_old;
+            n_ba_imu_old_fac_ += st.n_imu_old_fac;
+            n_ba_imu_bnd_ += st.n_imu_bnd;
+            n_ba_imu_bnd_old_ += st.n_imu_bnd_old;
             n_ba_imu_cull_bridge_ += st.n_imu_cull_bridge;
             n_ba_imu_cull_uncovered_ += st.n_imu_cull_uncovered;
             if (st.n_imu_cull_rot > 0)
@@ -674,7 +682,13 @@ void System::cull_keyframes(KeyFrame *kf)
         map_.set_bad(k);
     };
     const bool keep_dt = vi_done_ && p_.kf_cell_keep_dt > 0.0;
-    for (KeyFrame *k : std::vector<KeyFrame *>(kf->ordered)) {
+    const bool keep_active = vi_done_ && p_.kf_active_keep_dt > 0.0;
+    const int active_kfs = p_.kf_active_kfs > 0 ? p_.kf_active_kfs
+                         : (p_.vi_ba_temporal_kfs > 0 ? p_.vi_ba_temporal_kfs + 2 : p_.ba.max_free + 2);
+    std::vector<KeyFrame *> red_cands(kf->ordered);
+    if (p_.kf_red_oldest_first)
+        std::sort(red_cands.begin(), red_cands.end(), [](const KeyFrame *a, const KeyFrame *b) { return a->id < b->id; });
+    for (KeyFrame *k : red_cands) {
         if (k->bad || k->id == 0 || k == kf) continue;
         int n = 0, redundant = 0;
         for (int i = 0; i < (int)k->mps.size(); i++) {
@@ -697,7 +711,32 @@ void System::cull_keyframes(KeyFrame *kf)
                 n_red_kept_dt_++;
                 continue;
             }
-            if (g > p_.vi_ba_max_dt) n_cull_gap_red_++;
+            if (keep_active) {
+                const auto it_pos = t_pos.find(k);
+                int live_after = 0;
+                if (it_pos != t_pos.end()) {
+                    for (size_t j = it_pos->second + 1; j < by_t.size(); j++)
+                        if (!by_t[j]->bad) live_after++;
+                }
+                const double g_active = prev && next && !next->imu_break ? next->t - prev->t : 0.0;
+                if (live_after <= active_kfs && (g_active > p_.kf_active_keep_dt || k->imu_break)) {
+                    n_red_kept_active_++;
+                    continue;
+                }
+            }
+            if (g > p_.vi_ba_max_dt) {
+                n_cull_gap_red_++;
+                const auto it_pos = t_pos.find(k);
+                int live_after = 0;
+                if (it_pos != t_pos.end()) {
+                    for (size_t j = it_pos->second + 1; j < by_t.size(); j++)
+                        if (!by_t[j]->bad) live_after++;
+                }
+                if (live_after <= p_.ba.max_free) n_cull_gap_red_recent_++;
+                else n_cull_gap_red_old_++;
+                if (kf->t - k->t < 5.0) n_cull_gap_red_age5_++;
+                else n_cull_gap_red_agege5_++;
+            }
             if (ref_kf_ == k) ref_kf_ = kf;
             cull(k, prev, next);
         }

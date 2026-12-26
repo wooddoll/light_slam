@@ -150,14 +150,14 @@ bool ba_preintegrate(const ImuBa &imu, const KeyFrame &ki, const KeyFrame &kj, B
 
 BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vector<KeyFrame *> &fixed_kfs,
                     const std::vector<MapPoint *> &pts, const PinholeCamera &cam, const Pyramid &pyr, const BaParams &p, int iters1,
-                    int iters2, const ImuBa *imu);
+                    int iters2, const ImuBa *imu, const IdMap<KeyFrame, char> *imu_scope);
 
 // the BA core shared by local and global BA
 BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vector<KeyFrame *> &fixed_kfs,
                const std::vector<MapPoint *> &pts, const PinholeCamera &cam, const Pyramid &pyr, const BaParams &p, int iters1,
-               int iters2, const ImuBa *imu = nullptr)
+               int iters2, const ImuBa *imu = nullptr, const IdMap<KeyFrame, char> *imu_scope = nullptr)
 {
-    if (kernel_code(p.kernel) != 0) return run_ba_kern(map, free_kfs, fixed_kfs, pts, cam, pyr, p, iters1, iters2, imu);
+    if (kernel_code(p.kernel) != 0) return run_ba_kern(map, free_kfs, fixed_kfs, pts, cam, pyr, p, iters1, iters2, imu, imu_scope);
     if (imu && imu->cull_bridge_rot_only) throw std::invalid_argument("rotation-only cull bridges require the own BA kernel");
     BaStats st;
     st.n_free = (int)free_kfs.size(), st.n_fixed = (int)fixed_kfs.size();
@@ -256,6 +256,7 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
             return d;
         };
         for (KeyFrame *kj : free_kfs) {
+            if (imu_scope && !imu_scope->count(kj)) continue;
             auto pi = pred.find(kj);
             if (!kj->has_imu || kj->imu_break || pi == pred.end()) continue;
             KeyFrame *ki = pi->second;
@@ -421,7 +422,7 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
 // Ceres path stays byte-identical (dev_plan: new options default off).
 BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vector<KeyFrame *> &fixed_kfs,
                     const std::vector<MapPoint *> &pts, const PinholeCamera &cam, const Pyramid &pyr, const BaParams &p, int iters1,
-                    int iters2, const ImuBa *imu)
+                    int iters2, const ImuBa *imu, const IdMap<KeyFrame, char> *imu_scope)
 {
     const int code = kernel_code(p.kernel);
     BaStats st;
@@ -613,20 +614,38 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             P.wrels.push_back(wr);
             return true;
         };
+        KeyFrame *diag_cur_kf = nullptr;
+        for (KeyFrame *fk : free_kfs)
+            if (!diag_cur_kf || fk->t > diag_cur_kf->t) diag_cur_kf = fk;
         for (KeyFrame *kj : free_kfs) {
+            if (imu_scope && !imu_scope->count(kj)) continue;
             auto pi = pred.find(kj);
             if (!kj->has_imu || kj->imu_break || pi == pred.end()) continue;
             KeyFrame *ki = pi->second;
             const double idt = kj->t - ki->t;
             if (!ki->has_imu) continue;
+            const bool is_old_j = diag_cur_kf && (diag_cur_kf->t - kj->t) > 5.0;
+            const bool is_old_i = diag_cur_kf && (diag_cur_kf->t - ki->t) > 5.0;
+            const int prev_gap = st.n_imu_gap;
             ImuPreint pre;
-            if (!ba_preintegrate(*imu, *ki, *kj, st, &pre)) continue;
+            if (!ba_preintegrate(*imu, *ki, *kj, st, &pre)) {
+                if (st.n_imu_gap > prev_gap) {
+                    if (is_old_j) st.n_imu_gap_old++;
+                    else st.n_imu_gap_recent++;
+                }
+                continue;
+            }
             if (!ci.count(ki)) {
                 add_cam(ki, false);  // predecessor outside the window: fixed
                 if (idt > imu->max_dt && imu->cull_bridge_rot_only) rot_only_cams.insert(ki);
             }
             if (idt <= imu->max_dt) rot_only_cams.erase(ki);
             const bool fi = !is_free[ki];
+            if (is_old_j) st.n_imu_old_fac++;
+            if (fi) {
+                st.n_imu_bnd++;
+                if (is_old_i) st.n_imu_bnd_old++;
+            }
             if (idt > imu->max_dt && (imu->cull_bridge_rot_only || log_trial)) {
                 kern::KImuRot rot;
                 rot.ci = ci[ki], rot.cj = ci[kj], rot.huber = imu->imu_huber;
@@ -663,6 +682,23 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             st.n_imu++;
             if (imu->wheel_rel && imu->odom && idt <= imu->max_dt) {
                 if (try_add_wrel(ki, kj, f.ci, f.cj, 0.0)) wrel_adj_ok.insert(kj);
+            }
+        }
+        // Diagnose whether the contiguous temporal chain backwards from cur_kf hits a gap inside free_kfs
+        {
+            KeyFrame *walk = diag_cur_kf;
+            for (int step = 0; step < (int)free_kfs.size() && walk; step++) {
+                if (!walk->has_imu || walk->imu_break) break;
+                auto pi = pred.find(walk);
+                if (pi == pred.end()) break;
+                KeyFrame *pw = pi->second;
+                if (!pw || !pw->has_imu) break;
+                if (walk->t - pw->t > imu->max_dt) {
+                    st.n_imu_gap_chain++;
+                    break;
+                }
+                if (!is_free.count(pw) || !is_free[pw]) break;
+                walk = pw;
             }
         }
         for (size_t j = 0; j < rot_predecessors.size(); j++) {
@@ -1420,9 +1456,57 @@ bool compute_pose_cov(const Frame &f, const PinholeCamera &cam, const Pyramid &p
 
 BaStats local_ba(Map &map, KeyFrame *kf, const PinholeCamera &cam, const Pyramid &pyr, const BaParams &p, const ImuBa *imu)
 {
-    std::vector<KeyFrame *> free_kfs = {kf};
-    for (auto *k : kf->best_covis(p.max_free))
-        if (!k->bad) free_kfs.push_back(k);
+    std::vector<KeyFrame *> free_kfs;
+    IdMap<KeyFrame, char> imu_scope;
+    const bool use_tscope = imu && imu->temporal_kfs > 0 && kf->has_imu && !imu->chain.empty();
+    if (use_tscope) {
+        std::vector<KeyFrame *> t_chain;
+        t_chain.push_back(kf);
+        const int cap_t = std::min(imu->temporal_kfs, p.max_free + 1);
+        auto it_kf = std::find(imu->chain.begin(), imu->chain.end(), kf);
+        if (it_kf != imu->chain.end()) {
+            size_t idx = (size_t)(it_kf - imu->chain.begin());
+            while ((int)t_chain.size() < cap_t && idx > 0) {
+                KeyFrame *cur = imu->chain[idx];
+                if (!cur || cur->bad || !cur->has_imu || cur->imu_break) break;
+                size_t pidx = idx - 1;
+                while (pidx > 0 && imu->chain[pidx]->bad) pidx--;
+                KeyFrame *prev = imu->chain[pidx];
+                if (!prev || prev->bad || !prev->has_imu) break;
+                if (cur->t - prev->t > imu->max_dt) break;
+                t_chain.push_back(prev);
+                idx = pidx;
+                if (pidx == 0) break;
+            }
+        }
+        for (KeyFrame *k : t_chain) imu_scope[k] = 1;
+        if (imu->temporal_mode == 1) {
+            // Pure temporal free window (ORB-SLAM3 style): non-temporal covisible KFs become fixed visual constraints
+            free_kfs = t_chain;
+        } else if (imu->temporal_mode == 2) {
+            // Legacy free window (best_covis) with IMU factors strictly scoped to t_chain
+            free_kfs.push_back(kf);
+            for (auto *k : kf->best_covis(p.max_free))
+                if (!k->bad) free_kfs.push_back(k);
+        } else {
+            // Hybrid free window (mode 0): guarantee t_chain slots, fill remaining budget with visual-only best_covis
+            free_kfs = t_chain;
+            IdMap<KeyFrame, char> in_free;
+            for (KeyFrame *k : free_kfs) in_free[k] = 1;
+            const int total_cap = p.max_free + 1;
+            for (auto *k : kf->best_covis(p.max_free)) {
+                if ((int)free_kfs.size() >= total_cap) break;
+                if (!k->bad && !in_free.count(k)) {
+                    free_kfs.push_back(k);
+                    in_free[k] = 1;
+                }
+            }
+        }
+    } else {
+        free_kfs.push_back(kf);
+        for (auto *k : kf->best_covis(p.max_free))
+            if (!k->bad) free_kfs.push_back(k);
+    }
     for (auto *k : free_kfs) k->local_ba_for = kf->id;
     std::vector<MapPoint *> pts;
     for (auto *k : free_kfs)
@@ -1578,7 +1662,7 @@ BaStats local_ba(Map &map, KeyFrame *kf, const PinholeCamera &cam, const Pyramid
         }
     }
     std::sort(free_kfs.begin(), free_kfs.end(), [](KeyFrame *a, KeyFrame *b) { return a->id < b->id; });
-    return run_ba(map, free_kfs, fixed_kfs, pts, cam, pyr, p, p.iters1, p.iters2, imu);
+    return run_ba(map, free_kfs, fixed_kfs, pts, cam, pyr, p, p.iters1, p.iters2, imu, use_tscope ? &imu_scope : nullptr);
 }
 
 BaStats global_ba(Map &map, const std::vector<KeyFrame *> &kfs, const PinholeCamera &cam, const Pyramid &pyr, const BaParams &p,
