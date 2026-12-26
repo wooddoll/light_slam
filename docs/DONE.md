@@ -82,6 +82,21 @@
   - **`V2_03` 섭동 5회(o0~o4, s1, `st_cur_v203.p → st_c3_v203.p`):** `reset 9→9`, 붕괴 `0→0`, `cov 0.930→0.940`, `rpe1 2.01→2.05%`, `ate6 0.090→0.118 m`(`o4_s1` `reset 2→1` 연속 구간 드리프트), `sdrift90` max `2.9→2.7%`, **`stereo_ms 930.8→452.3 s`(2.06× 단축)**, 총 시간 `2940.0→2403.8 s`(−18.2%).
   - **UGV OpenLORIS 4종(`ugv_wheel_imu_stereo.cfg`):** 현행 기준선 4/4 `reset 0`(`office1-2 ate6=0.004`, `office1-4=0.006`, `home1-3=0.156`, `cafe1-2=0.144 m` / `sdrift90=32.8%`). `c3`는 `stereo_ms` 2× 단축했으나 T265 6.4 cm 어안에서 `max_depth_b=80`이 `home1-3` `reset 0→1`로 **`ugv_wheel_imu_stereo.cfg`에는 미적용**(`TODO.md`에 속도 옵션 분리 A/B 이관).
 
+### `CID-SIMS 7` 순수 `radtan` 핀홀 UGV 단독 재평가 (KB4 어안 분리, 2026-12-26)
+- [x] **OpenLORIS(T265 KB4 어안)에서 기각/보류된 비-KB4 옵션 7종을 `CID-SIMS 7` (`640×480 radtan` + IMU + 휠, `ugv_wheel_imu_mono.cfg`, `sys.async=0`, 56런)만으로 재평가:**
+  - 대상 7종: 신규 `cid_apartment1_1`, `cid_apartment2_1`, `cid_apartment3_1`, `cid_floor13_1`, `cid_office_1` + 기존 `cid_apartment1_3`, `cid_office_3`.
+  - | 설정 | `rst` | `col` (max `sd90`) | `cov` | `rpe1` | `rpe5` | `ate6` | `se3` | `rev90` | `|log s|` | `loop` | `rel` | `orb` | `tot` | 판별 |
+    |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+    | **`cid7_base`** | 33 | 1 (`15.4%`) | 0.8771 | **4.669%** | **2.891%** | **0.1131** | **0.1441** | 0.1400 | 0.0452 | 551 | 0 | 276 s | 3035 s | **전 정확도 1위 (현행 유지)** |
+    | `cid7_rev_c03` (`klt.revive=1, close_ratio=0.3`) | 31 | **0 (`6.2%`)** | 0.8829 | 5.474% | 3.468% | 0.1581 | 0.1869 | 0.1493 | 0.0483 | 522 | 1 | 253 s | 2830 s | 부분 KB4 차이(`col=0`), 정밀도 악화 기각 |
+    | `cid7_fl_cp` (`floor.filter=1, cell_protect=1`) | 32 | 1 (`10.4%`) | 0.8743 | 5.830% | 3.946% | 0.1634 | 0.2041 | **0.1279** | 0.1003 | 368 | 3 | 280 s | 3041 s | 진짜 UGV 비적합(`|log s| 2.2×`, `loop −33%`) |
+    | `cid7_wrel_sp2` (`wheel.rel=1, adapt=1, rot_k=0.08, span=2`) | 32 | 1 (`16.6%`) | 0.8786 | 5.015% | 3.392% | 0.1458 | 0.1817 | 0.1295 | 0.0626 | 552 | 2 | 275 s | 2965 s | 진짜 UGV 비적합(오피스 2종만 우세) |
+    | `cid7_desc_ql8` (`desc_dist_ratio=1.8, query_levels=8`) | 33 | **0 (`9.2%`)** | 0.8700 | 5.199% | 3.205% | 0.1278 | 0.1609 | 0.1843 | **0.0370** | 507 | 3 | 263 s | 2897 s | 진짜 UGV 비적합(`rpe/ate/rev90` 악화) |
+    | `cid7_rcarry` (`reset_carry=1, bg_sigma=0.005, realign_lineage=1`) | 33 | 2 (`17.6%`) | 0.8757 | 4.904% | 3.115% | 0.1294 | 0.1645 | 0.1447 | 0.0445 | 675 | 0 | 264 s | 2880 s | 진짜 UGV 비적합(`rst 33→33`, `col 1→2`) |
+    | `cid7_harris` (`score=harris, q=0.000025`) | **29** | **0 (`6.5%`)** | **0.8886** | 5.838% | 3.705% | 0.1334 | 0.1718 | 0.2542 | 0.0633 | 467 | 1 | 254 s | 2914 s | 부분 KB4 차이(`rst −4, orb −8%`), 정밀도 악화 기각 |
+    | `cid7_blur3` (`gftt.blur=3`) | 30 | **0 (`9.5%`)** | 0.8771 | 5.259% | 3.244% | 0.1335 | 0.1705 | 0.1609 | 0.0443 | 565 | 2 | 258 s | **2821 s** | KB4 BRIEF 리셋 없음, 정밀도 +12~18% 악화 기각 |
+  - **결론:** 7종 모두 순수 `radtan` 핀홀 UGV에서도 `rpe1`/`rpe5`/`ate6`/`se3`가 기준선(`ugv_wheel_imu_mono.cfg`)보다 악화되어 **기존 기각 판정이 KB4 착시만으로 생긴 것은 아님**을 확인. 단 `rev_c03`·`harris`·`blur3`·`desc_ql8`의 붕괴(`col=0`) 및 T265 `home1-3` 리셋 여부는 KB4 특유 차이로 명확히 분리됨. *(참고: 기준선 `rst=33` 중 `25`건이 저높이 아파트 `apt1_3`(17)·`apt2_1`(8)에 집중; `apt3_1`/`office_1`/`office_3`은 모두 `rst=0`.)*
+
 ### `reloc_submap`/`reloc_prev` 복구 확장 (`1983c51`, 2026-12-25)
 - [x] **`vi.ba_gap_rec_reloc=1` → `config/uav_imu_mono.cfg` 채택** (`uav_imu_stereo.cfg`·`uav_imu_mono_tof.cfg` 상속, [`docs/reset_imu.md` §18.4](reset_imu.md)):
   - **동작:** `reloc_prev`/`reloc_submap` 복원 KF에서도 `vi.ba_gap_rec_s=15`(`vi.ba_bnd_wa_k=20`) 타이머를 무장.
