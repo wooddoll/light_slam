@@ -170,6 +170,8 @@ std::shared_ptr<Features> extract_gftt(const cv::Mat &img, const PinholeCamera &
         fo.grid_valid_roi = (float)p.grid_valid_roi;
         fo.brief_angle = p.brief_angle;
         fo.kb4_patch = p.kb4_patch && cam.is_kb4();
+        fo.use_harris = p.use_harris;
+        fo.blur_size = p.blur_size;
         fo.cam_fx = (float)cam.fx, fo.cam_fy = (float)cam.fy;
         fo.cam_cx = (float)cam.cx, fo.cam_cy = (float)cam.cy;
         for (int d = 0; d < 4; d++) fo.cam_d[d] = (float)cam.distortion(d);

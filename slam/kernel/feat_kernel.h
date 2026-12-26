@@ -25,6 +25,8 @@ struct FeatOptions {
     float cam_fx = 0.0f, cam_fy = 0.0f, cam_cx = 0.0f, cam_cy = 0.0f;
     float cam_d[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float mask_cx = 0.0f, mask_cy = 0.0f, mask_r = 0.0f;  // circular lens mask at level 0 (mask_r <= 0 = off)
+    bool use_harris = false;  // true: branchless Harris (det - 0.04*tr^2), false: Shi-Tomasi lambda_min
+    int blur_size = 5;        // BRIEF pre-blur: 5 (5x5 binomial, default) | 3 (3x3 binomial) | 0 (skip blur)
 };
 
 struct FeatTrack {

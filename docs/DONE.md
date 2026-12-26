@@ -28,6 +28,16 @@
     - `klt.fb_levels=0` 단독: `V2_03 rst 2→8`, `V1_02 ate6 0.025→0.126 m` → 단독 비권장.
     - `klt.own_win=11` 단독: `V2_03 rst 2→0, cov 1.00`, `V1_02 rpe1 3.39%, ate6 0.025 m, rev90 0.059 m` (`MH_05 rst 0→1`).
     - **`klt.own_win=11, klt.fb_levels=0, klt.iters=15` (`e5_klt_wf`, 최우수 DSP 파레토):** `V1_02 rst 0/cov 0.96/rpe1 3.48%/ate6 0.026 m` (`klt2 6.0/28.6 ms`), `MH_05 rst 1/rpe1 2.20%/ate6 0.061 m` (`5.2/25.7 ms`), `V2_03 rst 2/cov 0.94/rpe1 2.30%/ate6 0.106 m` (`4.0/22.9 ms`, `st 6.6/18.0 ms`).
+  - **`e5_klt_wf` EuRoC 11 전체 (`epi5 + klt.own_win=11, klt.fb_levels=0, klt.iters=15` vs `st_opt_c3`):** `reset 2→3`(`V1_02 1→0`, `MH_05 0→1`, `V2_03 1→2`), 붕괴 `0→0`(max `sdrift90 3.6%`), `cov 0.9747→0.9736`, `rpe1 gm 2.011→2.091%`, `rpe5 gm 1.234→1.266%`, `ate6 gm 0.0402→0.0539 m`(`V1_03 0.038→0.166 m`), `se3 gm 0.0497→0.0624 m`, `rev90 gm 0.0925→0.1075 m`, **`klt2 p50 8.8~14.6 → 4.0~7.7 ms`(`klt_sum 382.8→245.6 s`, −35.8%)**, **`st_sum 390.3→94.4 s`(4.13×↓, `p50 6.6~16.4 ms`, `p99 18.0~51.8 ms`)**.
+  - **OpenLORIS 14/14 전체 채택 (`config/ugv_wheel_imu_stereo.cfg`: `stereo.method=epi, stereo.epi_win=5, stereo.skip_lost=1`, `max_depth_b=40` 유지):**
+    - **`ugv_st_cur → ugv_st_epi5` (T265 KB4 어안, `sys.async=0`):** `reset 0→0` (14/14 무리셋), 붕괴 `1→1`(`cafe1-2 sdrift90 32.8→31.8%`), **`rpe1 gm 6.282→6.249%`**, **`rpe5 gm 3.173→2.911%`(−8.3%)**, **`ate6 gm 0.0280→0.0266 m`(−5.0%)**, **`ate6_se3 gm 0.0530→0.0489 m`(−7.7%)**, **`stereo_ms 340.1→18.4 s`(18.5×↓, −94.6%!)**, **`p50 75.7~130.5 → 3.5~6.1 ms`(20~34×↓)**, 총 시간 `1217.1→1059.1 s`(−13.0%).
+    - *(참고: `office1-3 cov 1.00→0.59`는 `vi init`이 `5.3→4.9 s`로 빨라져 `eval.py` 5 s 컷오프에 걸린 착시, 리셋 0 · 579 pts vs 502 pts 정상.)*
+    - `ugv_st_spd` (`fb_levels=0, max_iters=15, skip_lost=1`): 4종 시험에서 절감 미미(`home1-3 83.2→73.4 s`) → `epi5` 채택.
+  - **`feat_kernel.cpp` 고속화 (`slam/kernel/feat_kernel.{h,cpp}`, `orb_features.{h,cpp}`, `system_params.cpp`, `ctest` 7/7, `BYTE_IDENTICAL_FEAT_OFF`):**
+    - **Arena flat-list NMS (항상 적용, 바이트 동일):** `V1_02` mono 유휴 1코어 `orb_ms 13.29/31.05→11.73/25.75 ms`(p99 **−17%**), `fe_kf 24.50/56.10→22.83/40.02 ms`(p99 **−29%**), `frame p50 14.37→12.32 ms`(−14%).
+    - **`gftt.blur=3` (기본 `5`):** `ops_feat_desc 10.10→5.15 M`(−49%), `orb_ms p99 25.75→21.50 ms`, `rst 0, cov 0.93, ate6 0.109→0.098 m, rev90 0.250→0.223 m`.
+    - **`gftt.score=harris` (기본 `"shitomasi"`):** `ops_feat_det 16.53→11.27 M`(−32%), `orb_ms 11.73/25.75→9.49/16.72 ms`, `fe_kf 22.83/40.02→14.89/27.63 ms`, `frame p50 6.17 ms` (단 `quality=0.005`가 제곱 스케일에서 과도해 `rst 0→1, rpe1 3.84→5.46%` → `quality` 재스케일 필요, 기본 `"shitomasi"` 유지).
+    - **`harris + blur=0`:** `tot_feat 26.63→11.36 M`(−57%, `ops_feat_desc 0.09 M`), `ate6 0.066 m, rev90 0.123 m` (`rst 1`).
   - **경량 KLT + `gftt.n=500` (`V1_02`, 유휴 1코어, `f32c`):**
     - `fast_mono_v102`: `klt2 front_ms 9.7/23.5 → 2.4/12.9 ms` (**4.0×↓**), `ops_klt 31.2/53.8 → 6.6/11.5 M` (**4.7×↓**), 단 `rst 0→1`, `rpe1 3.84→4.92%`.
     - `fast_st_epi_v102` (`+ epi5`): `klt2 front_ms 3.3/14.1 ms` (`ops_klt 9.0/29.5 M`), **`kf front_ms 23.4/61.8 ms`**, **`stereo_ms 5.0/15.2/max 16.7 ms` (7.9~11.7×↓)**, `rst 1, cov 0.89, rpe1 3.53%, ate6 0.038 m, scale 1.007`.

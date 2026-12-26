@@ -114,6 +114,30 @@ void blur5x5(const uint8_t *src, int w, int h, int stride, uint8_t *dst, uint16_
     if (ops) *ops += (unsigned long long)w * (unsigned long long)h * 16ULL;
 }
 
+// Separable 3x3 binomial blur ([1, 2, 1] / 4) using Arena temp buffer (pure add/shift)
+void blur3x3(const uint8_t *src, int w, int h, int stride, uint8_t *dst, uint16_t *tmp, unsigned long long *ops)
+{
+    for (int y = 0; y < h; y++) {
+        const uint8_t *s = src + (size_t)y * stride;
+        uint16_t *t = tmp + (size_t)y * w;
+        if (w < 3) {
+            for (int x = 0; x < w; x++) t[x] = (uint16_t)(s[x] * 4);
+            continue;
+        }
+        t[0] = (uint16_t)(3 * s[0] + s[1]);
+        for (int x = 1; x < w - 1; x++) t[x] = (uint16_t)(s[x - 1] + 2 * s[x] + s[x + 1]);
+        t[w - 1] = (uint16_t)(s[w - 2] + 3 * s[w - 1]);
+    }
+    for (int y = 0; y < h; y++) {
+        const uint16_t *r0 = tmp + (size_t)std::max(0, y - 1) * w;
+        const uint16_t *r1 = tmp + (size_t)y * w;
+        const uint16_t *r2 = tmp + (size_t)std::min(h - 1, y + 1) * w;
+        uint8_t *d = dst + (size_t)y * w;
+        for (int x = 0; x < w; x++) d[x] = (uint8_t)(((uint32_t)r0[x] + 2u * r1[x] + r2[x] + 8u) >> 4);
+    }
+    if (ops) *ops += (unsigned long long)w * (unsigned long long)h * 8ULL;
+}
+
 // Compute 256-bit BRIEF descriptor at integer pixel (ix, iy) on blurred image using pattern P
 inline void compute_brief(const uint8_t *blur, int w, int ix, int iy, const BriefPattern &P, uint8_t desc[32])
 {
@@ -221,7 +245,7 @@ struct Cand {
 // Separable Shi-Tomasi (3x3 Sobel + 3x3 box sum -> lambda_min) + 3x3 local max + grid NMS
 void detect_gftt_level(const uint8_t *im, int w, int h, int stride, int max_n, float quality, float min_dist, int border,
                        const FeatTrack *tracks, int n_tracks, float inv_scale, float mask_cx, float mask_cy, float mask_r,
-                       float grid_valid_roi, Arena &A, std::vector<Cand> *out, unsigned long long *ops)
+                       float grid_valid_roi, bool use_harris, Arena &A, std::vector<Cand> *out, unsigned long long *ops)
 {
     out->clear();
     const int margin = std::max(border, 2);
@@ -296,13 +320,20 @@ void detect_gftt_level(const uint8_t *im, int w, int h, int stride, int max_n, f
             const float sxx = xx0[x] + xx1[x] + xx2[x];
             const float sxy = xy0[x] + xy1[x] + xy2[x];
             const float syy = yy0[x] + yy1[x] + yy2[x];
-            const float diff = sxx - syy;
-            const float lam = 0.5f * ((sxx + syy) - std::sqrt(diff * diff + 4.0f * sxy * sxy));
+            const float tr = sxx + syy;
+            float lam;
+            if (use_harris) {
+                const float det = sxx * syy - sxy * sxy;
+                lam = det - 0.04f * tr * tr;
+            } else {
+                const float diff = sxx - syy;
+                lam = 0.5f * (tr - std::sqrt(diff * diff + 4.0f * sxy * sxy));
+            }
             ro[x] = lam;
             if (lam > max_r) max_r = lam;
         }
     }
-    if (ops) *ops += (unsigned long long)(w - 2 * margin) * (unsigned long long)(h - 2 * margin) * 28ULL;
+    if (ops) *ops += (unsigned long long)(w - 2 * margin) * (unsigned long long)(h - 2 * margin) * (use_harris ? 18ULL : 28ULL);
 
     const float thresh = max_r * quality;
     if (!(thresh > 0.0f)) {
@@ -333,12 +364,19 @@ void detect_gftt_level(const uint8_t *im, int w, int h, int stride, int max_n, f
         return a.y != b.y ? a.y < b.y : a.x < b.x;
     });
 
-    // Step 4: Spatial grid NMS with min_dist (seeding existing tracks first)
+    // Step 4: Spatial grid NMS with min_dist (Arena flat linked list, zero heap allocs)
     const int cell = std::max(1, (int)std::ceil(min_dist));
     const int gw = (w + cell - 1) / cell;
     const int gh = (h + cell - 1) / cell;
     const float md2 = min_dist * min_dist;
-    std::vector<std::vector<std::pair<float, float>>> grid((size_t)gw * (size_t)gh);
+    const size_t n_cells = (size_t)gw * (size_t)gh;
+    const int max_pts = std::max(1, n_tracks + max_n);
+    int *head = A.array<int>(n_cells);
+    std::memset(head, -1, n_cells * sizeof(int));
+    int *nxt = A.array<int>((size_t)max_pts);
+    float *px = A.array<float>((size_t)max_pts);
+    float *py = A.array<float>((size_t)max_pts);
+    int n_pt = 0;
 
     auto blocked = [&](float x, float y) -> bool {
         const int cx = std::max(0, std::min(gw - 1, (int)(x / cell)));
@@ -349,8 +387,8 @@ void detect_gftt_level(const uint8_t *im, int w, int h, int stride, int max_n, f
             for (int dx = -1; dx <= 1; dx++) {
                 const int nx = cx + dx;
                 if (nx < 0 || nx >= gw) continue;
-                for (const auto &p : grid[(size_t)ny * gw + nx]) {
-                    const float rx = x - p.first, ry = y - p.second;
+                for (int id = head[(size_t)ny * gw + nx]; id >= 0; id = nxt[id]) {
+                    const float rx = x - px[id], ry = y - py[id];
                     if (rx * rx + ry * ry < md2) return true;
                 }
             }
@@ -358,9 +396,14 @@ void detect_gftt_level(const uint8_t *im, int w, int h, int stride, int max_n, f
         return false;
     };
     auto mark_pt = [&](float x, float y) {
+        if (n_pt >= max_pts) return;
         const int cx = std::max(0, std::min(gw - 1, (int)(x / cell)));
         const int cy = std::max(0, std::min(gh - 1, (int)(y / cell)));
-        grid[(size_t)cy * gw + cx].push_back({x, y});
+        const size_t ci = (size_t)cy * gw + cx;
+        px[n_pt] = x;
+        py[n_pt] = y;
+        nxt[n_pt] = head[ci];
+        head[ci] = n_pt++;
     };
 
     for (int i = 0; i < n_tracks; i++) {
@@ -466,14 +509,21 @@ void feat_extract_gftt_brief(const uint8_t *img, int w, int h, int stride, const
         cands.clear();
         if (nl > 0)
             detect_gftt_level(lim, lw, lh, lstr, nl, opt.quality, opt.min_dist, opt.border, tracks, n_tracks, inv_sc,
-                              opt.mask_cx, opt.mask_cy, opt.mask_r, opt.grid_valid_roi, A, &cands, p_det);
+                              opt.mask_cx, opt.mask_cy, opt.mask_r, opt.grid_valid_roi, opt.use_harris, A, &cands, p_det);
 
-        // Blur active level once for upright 256-bit BRIEF
+        // Blur active level once for upright 256-bit BRIEF (or skip if blur_size == 0)
         const bool need_blur = (!cands.empty()) || (oct == 0 && n_tracks > 0);
         if (need_blur) {
-            uint8_t *blur = A.array<uint8_t>((size_t)lw * (size_t)lh);
-            uint16_t *tmp = A.array<uint16_t>((size_t)lw * (size_t)lh);
-            blur5x5(lim, lw, lh, lstr, blur, tmp, p_desc);
+            const uint8_t *blur = lim;
+            int bstr = lstr;
+            if (opt.blur_size > 0) {
+                uint8_t *bb = A.array<uint8_t>((size_t)lw * (size_t)lh);
+                uint16_t *tmp = A.array<uint16_t>((size_t)lw * (size_t)lh);
+                if (opt.blur_size == 3) blur3x3(lim, lw, lh, lstr, bb, tmp, p_desc);
+                else blur5x5(lim, lw, lh, lstr, bb, tmp, p_desc);
+                blur = bb;
+                bstr = lw;
+            }
 
             // Surviving tracks at octave 0
             if (oct == 0 && n_tracks > 0) {
@@ -498,7 +548,7 @@ void feat_extract_gftt_brief(const uint8_t *img, int w, int h, int stride, const
                         compute_brief_kb4(blur, lw, lh, ix, iy, *pat_ptr, opt.cam_fx * inv_sc, opt.cam_fy * inv_sc,
                                          opt.cam_cx * inv_sc, opt.cam_cy * inv_sc, opt.cam_d, kp.desc);
                     else
-                        compute_brief(blur, lw, ix, iy, *pat_ptr, kp.desc);
+                        compute_brief(blur, bstr, ix, iy, *pat_ptr, kp.desc);
                     out->push_back(kp);
                     if (p_desc) *p_desc += 256ULL;
                 }
@@ -517,7 +567,7 @@ void feat_extract_gftt_brief(const uint8_t *img, int w, int h, int stride, const
                     compute_brief_kb4(blur, lw, lh, c.x, c.y, *pat_ptr, opt.cam_fx * inv_sc, opt.cam_fy * inv_sc,
                                      opt.cam_cx * inv_sc, opt.cam_cy * inv_sc, opt.cam_d, kp.desc);
                 else
-                    compute_brief(blur, lw, c.x, c.y, *pat_ptr, kp.desc);
+                    compute_brief(blur, bstr, c.x, c.y, *pat_ptr, kp.desc);
                 out->push_back(kp);
                 if (p_desc) *p_desc += 256ULL;
             }

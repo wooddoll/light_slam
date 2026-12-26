@@ -108,6 +108,8 @@ void SystemParams::declare(Config *c)
     c->declare("gftt.level_step", "2", "gftt: octave step between detection levels");
     c->declare("gftt.radius", "1.0", "gftt: local map search radius factor");
     c->declare("gftt.quality", "0.01", "gftt: relative minimum eigenvalue");
+    c->declare("gftt.score", "shitomasi", "gftt (feat_kernel=own): corner score: shitomasi (default) | harris (no sqrt)");
+    c->declare("gftt.blur", "5", "gftt (feat_kernel=own): BRIEF pre-blur kernel size: 5 (default) | 3 | 0 (none)");
     c->declare("gftt.fast", "0", "gftt: > 0 = FAST threshold; corners are FAST candidates ranked by the Shi-Tomasi score (no full-image eigenvalue pass)");
     c->declare("gftt.grid_valid_roi", "0", "fraction of new GFTT corners selected with adaptive per-cell caps in an 8x6 grid over the KB4 valid-circle bounding box (0..1; own kernel)");
     c->declare("gftt.kb4_patch", "0", "sample own-kernel BRIEF pattern on a rectified pinhole patch for KB4 fisheye (1 = on)");
@@ -821,6 +823,12 @@ SystemParams SystemParams::from(const Config &c)
     p.gftt_p.n = c.integer("gftt.n");
     p.gftt_p.min_dist = c.num("gftt.min_dist");
     p.gftt_p.quality = c.num("gftt.quality");
+    const std::string gs = c.str("gftt.score");
+    if (gs != "shitomasi" && gs != "harris") throw std::runtime_error("gftt.score: shitomasi | harris");
+    p.gftt_p.use_harris = (gs == "harris");
+    p.gftt_p.blur_size = c.integer("gftt.blur");
+    if (p.gftt_p.blur_size != 5 && p.gftt_p.blur_size != 3 && p.gftt_p.blur_size != 0)
+        throw std::runtime_error("gftt.blur: 5 | 3 | 0");
     p.gftt_p.fast = c.integer("gftt.fast");
     p.gftt_p.grid_valid_roi = std::clamp(c.num("gftt.grid_valid_roi"), 0.0, 1.0);
     p.gftt_p.kb4_patch = c.integer("gftt.kb4_patch") != 0;

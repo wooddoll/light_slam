@@ -38,6 +38,8 @@ struct GfttParams {
     bool count_ops = false;         // M7-7: record PH_FEAT_DETECT / PH_FEAT_DESC opcounts
     float brief_angle = 0.0f;       // BRIEF pattern rotation (rad, 0 = upright; gravity-aligned when non-zero)
     bool kb4_patch = false;          // rectified-pin-hole BRIEF sampling for KB4 fisheye
+    bool use_harris = false;         // feat_kernel=own: Harris (no sqrt) instead of Shi-Tomasi
+    int blur_size = 5;               // feat_kernel=own: BRIEF pre-blur size (5 | 3 | 0)
 };
 
 // Scale pyramid factors shared by extraction, matching and optimization.
