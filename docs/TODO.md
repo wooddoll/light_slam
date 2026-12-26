@@ -12,7 +12,15 @@
 
 이미 구현·완료(`DONE.md`)됐으나 알려진 결함이 남아 있거나, 기대와 다르게 결과가 나와 구현 버그 점검 또는 개선이 필요한 항목이다.
 
-- [ ] **`[2026-12-21 g103~g105]` `kfcull.cell_keep_dt` 기각 이후 잔여 결함:** 계측 결과 IMU 간격은 면적 퇴출이 아니라 **중복도 퇴출**이 만든다(UAV 660·UGV 1,786회, local BA IMU 인자 탈락 3,807/949). `kfcull.cell_keep_dt` 보호는 기각([`DONE.md`](DONE.md))됐으나, 중복도 퇴출이 IMU 인자를 끊는 결함 자체는 남아 있음.
+- [ ] **`[2026-12-21 g103~g105]` `kfcull.cell_keep_dt` 기각 이후 잔여 결함 (`cba947e`, `c08a064` 2차 검증 완료 · 미채택 opt-in 유지):**
+  - **원인 실측:** 중복도 퇴출 갭의 **74.5~100%**가 최근 15 KF 내부에서 발생하고, Local BA 탈락 IMU 인자의 **32~67%**는 `age > 5 s` 과거 재방문 KF이며 고정 경계(`bnd`)의 **24~75%**가 과거 경계(`old_fac` 수백~1,164건).
+  - **구현(기본 `0`, `ctest` 7/7·바이트 동일):** `vi.ba_temporal_kfs`, `vi.ba_temporal_mode`(0=hybrid, 1=pure, 2=scope-only), `kfcull.active_keep_dt`, `kfcull.active_kfs`, `kfcull.red_oldest_first`, `vi.gate_max_sig`, `vi.gate_nonpos_consist`.
+  - **검증 (`hyb10_ak05_of + vi.gate_max_sig=0.06 + vi.gate_nonpos_consist=2`, `build_snap/run_seq_c08a064`, `sys.async=0`):**
+    - *IMU 단절/과거 오염 제거:* UAV 클린 `ba_drop 4,562→75`(−98%), 섭동 50 `11,152→1,783`(−84%), `old_fac 32,402→337`(−99%), `bnd old>5s 10,124→84`(−99%).
+    - *UAV 클린 16 (`val_uav_hyb_vg`):* 리셋 **`7→4`**(UZH `2→0`), 붕괴 `0→0`, `rpe1 −0.1%`, `rpe5 −2.6%`(11/5), `rpe10 −8.5%`(10/6), `ate6 −7.1%`, `ate6_se3 −7.3%`, `rev90 −16.1%`, 단 `sdrift90 1.63→2.05%`·루프 FA **`1/545(0.2%)→8/312(2.6%)`**.
+    - *UAV 섭동 50 (`val_uav_hyb_vg`):* 붕괴 `0→0`, 리셋 **`38(19)→43(22)`**(`V1_03` `2→8`: 5건이 `t=1403715907.4` 동일 급선회 `tracking lost`), `rpe1 p50 3.77→4.16%`(p90 `5.63→5.33%`), `rpe5 2.28→2.16%`, `ate6 0.112→0.133 m`, `sdrift90 3.4→4.2%`, 루프 FA `47/1967(2.4%)→37/1153(3.2%)`.
+    - *UGV 클린 21 (`val_hyb10`, `gate_max_sig` 적용 전):* OpenLORIS 14 리셋 `2→1`·`rpe5 −32.5%`·`ate6_se3 −26.7%`, 단 CID-SIMS 7 리셋 `33→41`(`cid_floor13_1`만 `gate_max_sig`로 `8→5` 복구; `apt3_1`·`office_1`은 저`sig` 실제 스케일 점프).
+  - **판정 · 다음 후보:** 프리셋 미반영(opt-in 유지). `sdrift90`이 `pure16 >> hyb10 > base` 단조 증가해 `T_chain=10`이 넓은 베이스라인 `best_covis` 슬롯을 잠식하는 경향 확인 → 다음 실험은 `vi.ba_temporal_kfs ∈ {4, 6}` 축소 및 `vi.gate_max_sig` 단독 A/B, `clean_hyb_vg` 루프 FA 8건 원인 확인.
 - [ ] **`[후속 검증]` `bed1fde` · `88a2ce9` · `1983c51` · `7117c7d`/`9b95557` 미검증 범위:**
   - UAV 섭동 **seed 3·4**(추가 50회) — `bed1fde` · `88a2ce9` · `1983c51` 통합 회귀 확인.
   - `uav_imu_mono.cfg` 상속 프리셋(`uav_imu_stereo.cfg`·`uav_imu_mono_tof.cfg`) 및 `ugv_wheel_imu_mono.cfg` 상속 프리셋(`ugv_wheel_imu_stereo.cfg`·`ugv_wheel_imu_tof.cfg`·`ugv_wheel_imu_lidar.cfg`) 검증.
