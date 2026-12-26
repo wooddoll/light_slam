@@ -363,6 +363,8 @@ struct SystemParams {
     int stereo_epi_refine = 0;         // 1: extra fine 1D ZNCC subpixel polish (+-0.5 px at 0.25 px + parabola)
     int stereo_epi_klt = 0;            // 1: level-0 2D IC-LK polish on accepted epi matches (kills 1D kpr scale bias)
     int stereo_epi_klt_win = 11;       // patch width for stereo.epi_klt level-0 polish
+    double stereo_epi_klt_jump = 2.0;  // max px jump from initial epi match (0 = disabled)
+    double stereo_epi_klt_fb = 0.0;    // level-0 backward FB threshold in px (0 = disabled)
     bool stereo_ba = true;
     int stereo_init_min = 80;
     int stereo_new_max = 0;

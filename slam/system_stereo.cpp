@@ -305,15 +305,22 @@ void System::stereo_depth(Features *f, const cv::Mat &left)
                 pl[k] = {f->kps[i].pt.x, f->kps[i].pt.y};
                 pr[k] = {kr[k].pt.x, kr[k].pt.y};
             }
-            kern::klt_track_points(*pl_pyr, st_pyr_r_, pl.data(), pr.data(), st.data(), m, true, ko);
+            if (p_.stereo_epi_klt_fb > 0.0)
+                kern::klt_track_fb(*pl_pyr, st_pyr_r_, pl.data(), pr.data(), st.data(), m, true, ko, (float)p_.stereo_epi_klt_fb, 0);
+            else
+                kern::klt_track_points(*pl_pyr, st_pyr_r_, pl.data(), pr.data(), st.data(), m, true, ko);
             std::vector<int> ids2;
             std::vector<cv::KeyPoint> kr2;
             ids2.reserve(m);
             kr2.reserve(m);
+            const bool use_jump = (p_.stereo_epi_klt_jump > 0.0);
+            const float jump2 = (float)(p_.stereo_epi_klt_jump * p_.stereo_epi_klt_jump);
             for (int k = 0; k < m; k++) {
                 if (!st[k]) continue;
-                const float dx = pr[k].x - kr[k].pt.x, dy = pr[k].y - kr[k].pt.y;
-                if (dx * dx + dy * dy > 4.0f) continue;  // guard against jumping >2 px off epi match
+                if (use_jump) {
+                    const float dx = pr[k].x - kr[k].pt.x, dy = pr[k].y - kr[k].pt.y;
+                    if (dx * dx + dy * dy > jump2) continue;
+                }
                 if (pr[k].x < 0 || pr[k].y < 0 || pr[k].x >= cam1_.width || pr[k].y >= cam1_.height) continue;
                 ids2.push_back(ids[k]);
                 kr2.emplace_back(cv::Point2f(pr[k].x, pr[k].y), 1.0f, -1.0f, 0.0f, kr[k].octave);
