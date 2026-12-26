@@ -40,7 +40,7 @@
     4. `[기각]` **`stereo.new_bal=1,2`:** 근거리 고SNR 우선(`new_bal=0`)이 유리(`MH_03/V2_03/UZH` 전반 후퇴) → 기본 `0` 유지.
     5. `[대기]` **`stereo_klt_gate()`와 `stereo_depth()` 중복 제거:** `st_pyr_r_` frame-id 캐시 재사용, `method=epi`일 때 gate `epi` 옵션, KF 미채택 프레임 `stereo_depth()` 호출 비율 점검.
     6. `[대기]` **`stereo.method=epi` DSP 자체 가속:** `5×5` 고정 언롤, 레벨 `2→1→0` 3단 탐색, 에피폴라 스텝 축소, SIMD/NEON.
-    7. `[대기]` **잔여 검증:** `st_c3_v203.p` 섭동 seed 2~4(15회) + `o4_s1` 드리프트, `cafe1-2` `sdrift90 ≈ 31.8%` 원인.
+    7. `[완료 → DONE.md]` **잔여 검증 A·B·C 완료 (2026-12-26):** ① A: `dc_e5_b30dy` `V2_03` 섭동 `s1` `rst=29`(`klt+c3` 기본 유지 최종 확정; `s2_ek_dy`는 `rst=5`). ② B: `ba_weight_depth_b=20/30`·`b=40` 기각(`b=30` 하드 컷오프 유지). ③ C: `cafe1-2` `sdrift90 ≈ 32%`는 `gt_imu.csv` 고주파 지터 착시 확정(1 s 경로비 `0.945~0.961`, `disp_r 0.969~1.022`, OpenLORIS 14/14 실질 무붕괴). *(잔여 선택 항목: `st_c3_v203.p` 섭동 seed 2~4 및 `o4_s1` 연속 드리프트.)*
   - **DSP 1코어 ≥30 Hz 고속화:** `feat_kernel` Arena NMS(채택·바이트 동일, `orb_ms p99 −17%`, `fe_kf p99 −29%`), `gftt.blur=3`(기각·기본 `5` 유지), `gftt.score=harris`(기각·기본 `"shitomasi"` 유지: EuRoC 11 `rpe1 +17.5%`/`se3 +35.5%`, OpenLORIS 14 `rpe5 +9.3%`) 판정 완료. 향후 `feat_det` 추가 절감은 **DSP SIMD / 다운샘플 또는 격자 FAST** 경로 검토.
 - [ ] **`[개선 여지]` `lidar2d.enable=1`의 `office1-2/3/4` 초기 정지 노이즈 (`odom_ate6` 소폭 상승):**
   - **현상:** OpenLORIS 14종 붕괴 `1→0`·`home1-3` −66% 달성했으나 초기 정지 구간의 ICP 노이즈가 `odom_ate6`에 유입(`options.md` 4.11.1).

@@ -31,6 +31,7 @@ using namespace ba;
 int g_pose_kernel = 0;  // 0 ceres, 1 f64, 2 f32, 3 f32 counted
 bool g_stereo = false;  // stereo.ba
 double g_stereo_ba_max_z = 0.0;  // stereo.ba_max_depth_b * baseline (0 = no cutoff)
+double g_stereo_ba_weight_z = 0.0;  // stereo.ba_weight_depth_b * baseline (0 = uniform)
 SE3 g_T_rl;
 
 int kernel_code(const std::string &k)
@@ -525,7 +526,9 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             if (g_stereo && o.first->f->has_depth(o.second) &&
                 (g_stereo_ba_max_z <= 0.0 || o.first->f->depth[o.second] <= g_stereo_ba_max_z)) {
                 const Vec2 &ur = o.first->f->kpr[o.second];
-                ko.u = ur.x(), ko.v = ur.y(), ko.right = 1;
+                const double z_r = o.first->f->depth[o.second];
+                const double zw = (g_stereo_ba_weight_z > 0.0 && z_r > g_stereo_ba_weight_z) ? (g_stereo_ba_weight_z / z_r) : 1.0;
+                ko.u = ur.x(), ko.v = ur.y(), ko.right = 1, ko.inv_s = zw / pyr.s[oc];
                 P.obs.push_back(ko);
                 obs.push_back({mp, o.first, o.second});
                 obs_right.push_back(1);
@@ -1222,6 +1225,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
 void set_pose_kernel(const std::string &k) { g_pose_kernel = kernel_code(k); }
 void set_stereo(bool on, const SE3 &T_rl) { g_stereo = on, g_T_rl = T_rl; }
 void set_stereo_ba_max_depth(double max_z) { g_stereo_ba_max_z = max_z > 0.0 ? max_z : 0.0; }
+void set_stereo_ba_weight_depth(double w_z) { g_stereo_ba_weight_z = w_z > 0.0 ? w_z : 0.0; }
 
 static int optimize_pose_kern(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double huber2, const PosePrior *prior, int passes)
 {
@@ -1258,7 +1262,9 @@ static int optimize_pose_kern(Frame &f, const PinholeCamera &cam, const Pyramid 
             kern::KPoseObs o;
             const Vec3 &X = f.mps[i]->X;
             o.X[0] = X.x(), o.X[1] = X.y(), o.X[2] = X.z();
-            o.u = f.f->kpr[i].x(), o.v = f.f->kpr[i].y(), o.inv_s = 1.0 / pyr.s[f.f->kps[i].octave];
+            const double z_r = f.f->depth[i];
+            const double zw = (g_stereo_ba_weight_z > 0.0 && z_r > g_stereo_ba_weight_z) ? (g_stereo_ba_weight_z / z_r) : 1.0;
+            o.u = f.f->kpr[i].x(), o.v = f.f->kpr[i].y(), o.inv_s = zw / pyr.s[f.f->kps[i].octave];
             o.right = true;
             P.obs.push_back(o);
             ridx.push_back(i);

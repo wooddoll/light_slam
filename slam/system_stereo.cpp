@@ -30,6 +30,7 @@ void System::set_stereo_camera(const Camera &cam1)
     stereo_on_ = stereo_b_ > 1e-3;
     set_stereo(stereo_on_ && p_.stereo_ba, T_rl_);
     set_stereo_ba_max_depth(p_.stereo_ba_max_depth_b > 0.0 ? p_.stereo_ba_max_depth_b * stereo_b_ : 0.0);
+    set_stereo_ba_weight_depth(p_.stereo_ba_weight_depth_b > 0.0 ? p_.stereo_ba_weight_depth_b * stereo_b_ : 0.0);
     epi_ox_ = 0.0f;
     epi_oy_ = 0.0f;
     epi_perp_ready_ = false;

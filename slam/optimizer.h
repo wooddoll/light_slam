@@ -131,6 +131,7 @@ void set_pose_kernel(const std::string &k);
 // local BA and pose-only solves (T_rl: right <- left camera); the Ceres paths ignore it
 void set_stereo(bool on, const SE3 &T_rl);
 void set_stereo_ba_max_depth(double max_z);  // <=0: no cutoff; >0: add right kpr residual only when depth <= max_z
+void set_stereo_ba_weight_depth(double w_z);  // <=0: uniform weight; >0: multiply kpr inv_s by min(1, w_z / depth)
 
 // M7 own-kernel counters, accumulated until the caller resets them (per frame in System)
 struct KernelStats {

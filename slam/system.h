@@ -366,6 +366,7 @@ struct SystemParams {
     double stereo_epi_klt_jump = 2.0;  // max px jump from initial epi match (0 = disabled)
     double stereo_epi_klt_fb = 0.0;    // level-0 backward FB threshold in px (0 = disabled)
     double stereo_ba_max_depth_b = 0.0;// max depth/baseline for right kpr residual in BA/pose (0 = same as max_depth_b)
+    double stereo_ba_weight_depth_b = 0.0; // >0: soft kpr weight min(1, (K*b)/z) in BA/pose (0 = uniform)
     int stereo_epi_dy_calib = 0;       // 1: online median perpendicular epipolar offset calibration for epi matcher
     int stereo_klt_init_tp = 0;        // 1: seed klt stereo from tracked MPs (<=4px, ml=0), 2: also cell depth (ml=1); fallback ml=3
     int stereo_new_bal = 0;            // create_stereo_points: 0=nearest, 1=8x6 grid round-robin, 2=8x6 grid depth-balanced
