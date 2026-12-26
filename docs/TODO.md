@@ -33,7 +33,7 @@
 - [ ] **`[개선 여지]` Sparse Stereo 잔여 과제 (`stereo.enable=1`):**
   - **UGV (`ugv_wheel_imu_stereo.cfg`):** `stereo.method=epi, stereo.epi_win=5, stereo.skip_lost=1` **OpenLORIS 14/14 채택 완료**(`rst 0→0`, `rpe5 −8.3%`, `ate6 −5.0%`, `se3 −7.7%`, **`stereo_ms 340.1→18.4 s` 18.5×↓**). 잔여: `cafe1-2` `sdrift90 31.8%`(T265 6.4 cm 단기선) 확인.
   - **UAV (`uav_imu_stereo.cfg`):** UZH-FPV 5종 및 `V2_03` 섭동 seed 2~4(추가 15회) 검증, `V2_03` 연속 추적 구간(`o4_s1`: `reset 2→1`, `ate6 0.059→0.259 m`) 원인 점검, `ba_ms`(`983.3 s`, 이제 `stereo_ms`의 `2.5×`) 단축.
-  - **DSP 1코어 ≥30 Hz 고속화:** `feat_kernel` Arena NMS(바이트 동일, `orb_ms p99 −17%`, `fe_kf p99 −29%`), `gftt.score=harris, gftt.quality=0.000025`(EuRoC 4종 `rst 4→1`, CID-SIMS 2종 `orb_ms −10~−21%` / `apt1_3 rst 17→15`, `det −32%`), `gftt.blur=3`(`desc −49%`; T265 `home1-3`는 BRIEF `inliers` 급감 리셋, 핀홀 CID-SIMS는 리셋 없으나 `ate6` 악화 → 기본 `blur=5` 유지). 남은 항목: `harris(q=2.5e-5)` **UAV 16종 + 섭동 50회** 및 **OpenLORIS(T265 KB4) / CID-SIMS** 채택 판정.
+  - **DSP 1코어 ≥30 Hz 고속화:** `feat_kernel` Arena NMS(채택·바이트 동일, `orb_ms p99 −17%`, `fe_kf p99 −29%`), `gftt.blur=3`(기각·기본 `5` 유지), `gftt.score=harris`(기각·기본 `"shitomasi"` 유지: EuRoC 11 `rpe1 +17.5%`/`se3 +35.5%`, OpenLORIS 14 `rpe5 +9.3%`) 판정 완료. 향후 `feat_det` 추가 절감은 **DSP SIMD / 다운샘플 또는 격자 FAST** 경로 검토.
 - [ ] **`[개선 여지]` `lidar2d.enable=1`의 `office1-2/3/4` 초기 정지 노이즈 (`odom_ate6` 소폭 상승):**
   - **현상:** OpenLORIS 14종 붕괴 `1→0`·`home1-3` −66% 달성했으나 초기 정지 구간의 ICP 노이즈가 `odom_ate6`에 유입(`options.md` 4.11.1).
   - **확인/개선:** ZUPT 정지 구간에서 2D ICP 포즈 주입 억제 및 문턱/카펫 통과 시 IMU pitch/roll 급변 바닥 스캔 게이트 보강(`dev_plan.md` 2.7절).
