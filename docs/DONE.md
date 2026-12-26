@@ -82,6 +82,22 @@
   - **`V2_03` 섭동 5회(o0~o4, s1, `st_cur_v203.p → st_c3_v203.p`):** `reset 9→9`, 붕괴 `0→0`, `cov 0.930→0.940`, `rpe1 2.01→2.05%`, `ate6 0.090→0.118 m`(`o4_s1` `reset 2→1` 연속 구간 드리프트), `sdrift90` max `2.9→2.7%`, **`stereo_ms 930.8→452.3 s`(2.06× 단축)**, 총 시간 `2940.0→2403.8 s`(−18.2%).
   - **UGV OpenLORIS 4종(`ugv_wheel_imu_stereo.cfg`):** 현행 기준선 4/4 `reset 0`(`office1-2 ate6=0.004`, `office1-4=0.006`, `home1-3=0.156`, `cafe1-2=0.144 m` / `sdrift90=32.8%`). `c3`는 `stereo_ms` 2× 단축했으나 T265 6.4 cm 어안에서 `max_depth_b=80`이 `home1-3` `reset 0→1`로 **`ugv_wheel_imu_stereo.cfg`에는 미적용**(`TODO.md`에 속도 옵션 분리 A/B 이관).
 
+### Sparse Stereo 추가 4종 테스트 · `ba_max_depth_b=30` + `epi_dy_calib=1` 채택 (2026-12-26)
+- [x] **구현 및 바이트 동일성 (`slam/optimizer.{h,cpp}`, `system.h`, `system_params.cpp`, `system.cpp`, `system_stereo.cpp`, `ctest` 7/7):** `stereo.ba_max_depth_b`, `stereo.epi_dy_calib`, `stereo.klt_init_tp`, `stereo.new_bal` 추가(전부 기본 `0`, `BYTE_IDENTICAL_ST4_OFF_KLT`, `BYTE_IDENTICAL_ST4_OFF_EPI`).
+- [x] **#1 `stereo.ba_max_depth_b=30` (`epi5` 대성공, `klt+c3` 기본 `0` 유지):**
+  - `epi5`: `UZH f10` `rst 1→0, rpe1 9.32→2.33%(−75%), ate6 0.500→0.077 m(−85%), sc 1.102→1.020, ba 77.4→45.6 s(−41%)`; `UZH f5` `rpe1 7.99→2.95%(−63%), ate6 0.403→0.093 m(−77%), sc 1.083→1.030, ba 218.8→114.8 s(−48%)`; `OL cafe1-2` `rpe1 6.50→5.93%, rpe5 4.08→3.52%, ate6 0.156→0.143, sc 1.026→1.016`; `OL home1-3` `ba 45.6→37.2 s(−18%), sc 1.000`. (`b=20`은 `f10 rst 1` 과도.)
+  - `klt+c3`: `V2_03` `ate6 0.069→0.241(b30)/0.200(b40)` 악화 → `uav_imu_stereo.cfg` 기본 `0` 유지.
+- [x] **#2 `stereo.epi_dy_calib=1` (1회 온라인 수직 에피폴라 오프셋 중앙값 보정, 대성공):**
+  - **검출 정확도:** EuRoC **V2 리그 3/3** 자동 검출(`V2_01 -1.538 px`, `V2_02 -1.552 px`, `V2_03 -1.570 px`), **잘 보정된 16/16 시퀀스**(`MH_01~05`, `V1_01~03`, `OL home1-1~5/cafe1-1~2`, `UZH f10`) **`(+0.000, +0.000) px` 무개입**.
+  - **`V2_03` 클린 `s2_e5_dy` (`epi5`):** `init 263→498(+89%)`, `n_st 284→414`, `rst 2→1`, `cov 0.95→0.99`, `rpe1 2.35→1.89%`, `sc 1.021→1.000`, `st 13.5→11.2 s(p50 8.2 ms)`.
+  - **`V2_03` 섭동 `s1` (`ek_w21_j4f1 + epi_dy_calib=1`):** **`rst 21→5` (1,1,1,1,1 — `c3`의 `9` 대비 −44%!)**, `cov 0.888→0.946`, `rpe1 1.90%`, `ate6 0.098 m`, `st 117.6 s`(`c3 452.3 s` 대비 **3.85×↓**).
+- [x] **#3 `stereo.klt_init_tp=1,2` 기각 (기본 `0` 유지):** `tp1`은 실패 폴백 이중 비용(`MH_05 st 30.5→35.8 s, p99 156→252 ms, ate6 0.077→0.206`); `tp2`는 `st p50 −18~−28%`이나 `MH_05 p99 156→263 ms`, `V2_03 rst 1→7 (cov 0.99→0.91)` 악화.
+- [x] **#4 `stereo.new_bal=1,2` 기각 (기본 `0` 최근접 우선 유지):** 시차 SNR이 높은 근거리 우선이 유리(`MH_03 rpe5 1.58→1.77/1.81%`, `V2_03 ate6 0.069→0.162/0.083`, `UZH f10 rpe1 2.02→2.38/3.55%, sc 1.014→1.020/1.037`).
+- [x] **#1+#2 드림 콤보 전체 검증 & 채택 (`dc_ol_b30dy` OpenLORIS 14 → `ugv_wheel_imu_stereo.cfg`, `dc_e5_b30dy` UAV 16 → `uav_imu_stereo.cfg` DSP opt-in 레시피):**
+  - **OpenLORIS 14 (`baopt_ol_epi5 → dc_ol_b30dy`, `sys.async=0`):** `rst 0→0`, `col 1→1`, `rpe1 6.106→6.070%`, `rpe5 2.805→2.824%`, **`ate6 0.0292→0.0272 m`(−6.8%)**, **`rev90 0.1177→0.0947 m`(−19.5%)**, **`sc [0.963,1.034]→[0.962,1.016]`**(`cafe1-1/1-2 1.034/1.026→1.010/1.016`), `st 17.1→20.7 s(p50 4.0~5.1 ms)` → **`config/ugv_wheel_imu_stereo.cfg` 채택**.
+  - **UZH-FPV 5 (`dc_e5_b30dy` vs `uzh_st_c3`):** **`rst 2→1`**, **`col 0(max 1.7%)`**, `cov 1.000`, **`rpe1 1.817→1.875%`**, `rpe5 1.380→1.514%`, `ate6 0.0717→0.0882 m`, `se3 0.1208→0.1416 m`, `sc [1.000,1.030]`, **`st 260.5→25.9 s`(10.1×↓, `p50 4.4~4.9 ms`)**, **`ba 640.2→300.2 s`(2.13×↓)**, **`tot 2423.1→1339.5 s`(−44.7%)**.
+  - **EuRoC 11 (`dc_e5_b30dy` vs `baopt_eur_c3`):** `rst 2→2`, **`col 0(max 1.8%)`**, `cov 0.9745`, `rpe1 1.981→2.157%`, `rpe5 1.213→1.328%`, `ate6 0.0456→0.0638 m`, `sc [0.978,1.013]`, **`st 419.8→75.2 s`(5.58×↓, `p50 7.6~10.1 ms, p99 18.9~31.2 ms`)**, **`ba 603.3→545.2 s`**, **`tot 2268.7→1884.3 s`(−17.0%)** → `config/uav_imu_stereo.cfg` DSP opt-in 레시피 교체(`klt+c3` 기본 유지).
+
 ### `CID-SIMS 7` 순수 `radtan` 핀홀 UGV 단독 재평가 (KB4 어안 분리, 2026-12-26)
 - [x] **OpenLORIS(T265 KB4 어안)에서 기각/보류된 비-KB4 옵션 7종을 `CID-SIMS 7` (`640×480 radtan` + IMU + 휠, `ugv_wheel_imu_mono.cfg`, `sys.async=0`, 56런)만으로 재평가:**
   - 대상 7종: 신규 `cid_apartment1_1`, `cid_apartment2_1`, `cid_apartment3_1`, `cid_floor13_1`, `cid_office_1` + 기존 `cid_apartment1_3`, `cid_office_3`.

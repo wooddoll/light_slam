@@ -33,6 +33,14 @@
 - [ ] **`[개선 여지]` Sparse Stereo 잔여 과제 (`stereo.enable=1`):**
   - **UGV (`ugv_wheel_imu_stereo.cfg`):** `stereo.method=epi, stereo.epi_win=5, stereo.skip_lost=1` **OpenLORIS 14/14 채택 완료**(`rst 0→0`, `rpe5 −8.3%`, `ate6 −5.0%`, `se3 −7.7%`, **`stereo_ms 340.1→18.4 s` 18.5×↓**). `ek_w21_j4f1` opt-in 검증 완료(`cafe1-1/1-2` 스케일 `1.036/1.035→1.002/1.007`, `ba −22%`, `tot −10%`, `st p50 13.3~21.3 ms`; `epi5` 기본 유지 + 주석 opt-in 기록). 잔여: `cafe1-2` `sdrift90 31.8%`(T265 6.4 cm 단기선) 확인.
   - **UAV (`uav_imu_stereo.cfg`):** EuRoC 11 + UZH-FPV 5 검증 완료. **`ek_w21_j4f1` 기본값 승격 기각(`klt+c3` 기본 유지 확정)**: `V2_03` 섭동 `s1`에서 `rst 9→21`(`cov 0.940→0.888`, `s1~s4` 20런 `rst=64`, `col=0`). **`ba_kernel.cpp` `solve_streaming()` 최적화 완료(`DONE.md`)**: 중복-`tc` 병합 + `pd==3` 언롤(`mono` 바이트 동일, `stereo` `ops_ba_schur 2.86×↓`, 유휴 `ba 2.34~2.58×↓`, EuRoC 11 `ba 983.3→603.3 s`, OpenLORIS 14 `ba 434.6→232.7 s` / `tot −22.5%`). 남은 항목: `V2_03` `y +1.53 px` 캘리브레이션 오프셋 대응 여부, `st_c3_v203.p` 섭동 seed 2~4(15회) 및 `o4_s1` 연속 구간 드리프트 점검, `ba_ms` 추가 절감(SIMD/`backsub` 재선형화 제거 검토).
+  - **추가 개선 아이디어 판정 (2026-12-26, [`DONE.md`](DONE.md)):**
+    1. `[채택 완료 → ugv_wheel_imu_stereo.cfg + uav DSP opt-in]` **`stereo.ba_max_depth_b=30`:** `epi5` UZH-FPV(`f10 rpe1 9.32→2.33%, ba −41%`, `f5 7.99→2.95%, ba −48%`)·OpenLORIS 14(`cafe1-1/1-2 sc 1.034/1.026→1.010/1.016, ate6 −6.8%, rev90 −19.5%`) 대성공. `klt+c3`(EuRoC)는 기본 `0` 유지.
+    2. `[채택 완료 → ugv_wheel_imu_stereo.cfg + uav DSP opt-in]` **`stereo.epi_dy_calib=1`:** EuRoC V2 리그 3/3(`-1.538~-1.570 px`) 자동 보정, 잘 보정된 16/16 시퀀스 `(+0.000,+0.000)` 무개입. `V2_03` 섭동 `s1` `rst 21→5` (`c3`의 `9` 대비 −44%, `st 3.85×↓`).
+    3. `[기각]` **`stereo.klt_init_tp=1,2`:** `tp1` 폴백 이중 비용(`MH_05 p99 156→252 ms`), `tp2` `V2_03 rst 1→7` 악화 → 기본 `0` 유지.
+    4. `[기각]` **`stereo.new_bal=1,2`:** 근거리 고SNR 우선(`new_bal=0`)이 유리(`MH_03/V2_03/UZH` 전반 후퇴) → 기본 `0` 유지.
+    5. `[대기]` **`stereo_klt_gate()`와 `stereo_depth()` 중복 제거:** `st_pyr_r_` frame-id 캐시 재사용, `method=epi`일 때 gate `epi` 옵션, KF 미채택 프레임 `stereo_depth()` 호출 비율 점검.
+    6. `[대기]` **`stereo.method=epi` DSP 자체 가속:** `5×5` 고정 언롤, 레벨 `2→1→0` 3단 탐색, 에피폴라 스텝 축소, SIMD/NEON.
+    7. `[대기]` **잔여 검증:** `st_c3_v203.p` 섭동 seed 2~4(15회) + `o4_s1` 드리프트, `cafe1-2` `sdrift90 ≈ 31.8%` 원인.
   - **DSP 1코어 ≥30 Hz 고속화:** `feat_kernel` Arena NMS(채택·바이트 동일, `orb_ms p99 −17%`, `fe_kf p99 −29%`), `gftt.blur=3`(기각·기본 `5` 유지), `gftt.score=harris`(기각·기본 `"shitomasi"` 유지: EuRoC 11 `rpe1 +17.5%`/`se3 +35.5%`, OpenLORIS 14 `rpe5 +9.3%`) 판정 완료. 향후 `feat_det` 추가 절감은 **DSP SIMD / 다운샘플 또는 격자 FAST** 경로 검토.
 - [ ] **`[개선 여지]` `lidar2d.enable=1`의 `office1-2/3/4` 초기 정지 노이즈 (`odom_ate6` 소폭 상승):**
   - **현상:** OpenLORIS 14종 붕괴 `1→0`·`home1-3` −66% 달성했으나 초기 정지 구간의 ICP 노이즈가 `odom_ate6`에 유입(`options.md` 4.11.1).

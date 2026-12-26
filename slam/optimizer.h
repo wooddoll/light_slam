@@ -130,6 +130,7 @@ void set_pose_kernel(const std::string &k);
 // stereo.ba: keypoints with depth (Features::kpr) add a right-camera residual in the own-kernel
 // local BA and pose-only solves (T_rl: right <- left camera); the Ceres paths ignore it
 void set_stereo(bool on, const SE3 &T_rl);
+void set_stereo_ba_max_depth(double max_z);  // <=0: no cutoff; >0: add right kpr residual only when depth <= max_z
 
 // M7 own-kernel counters, accumulated until the caller resets them (per frame in System)
 struct KernelStats {

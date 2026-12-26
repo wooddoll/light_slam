@@ -369,6 +369,10 @@ void SystemParams::declare(Config *c)
     c->declare("stereo.epi_klt_win", "11", "stereo.epi_klt: patch width (px)");
     c->declare("stereo.epi_klt_jump", "2.0", "stereo.epi_klt: max displacement (px) from initial epi match (0 = no jump gate)");
     c->declare("stereo.epi_klt_fb", "0", "stereo.epi_klt: level-0 backward FB check threshold in px (0 = off)");
+    c->declare("stereo.ba_max_depth_b", "0", "stereo.ba: max depth / baseline for right kpr residual (0 = no extra cutoff)");
+    c->declare("stereo.epi_dy_calib", "0", "stereo.method=epi: calibrate median perpendicular epipolar offset online (1 = on)");
+    c->declare("stereo.klt_init_tp", "0", "stereo.method=klt: seed KLT from tracked MPs (1 = <=4px ml=0, 2 = +cell depth ml=1; fallback ml=3)");
+    c->declare("stereo.new_bal", "0", "create_stereo_points: 0 = nearest first, 1 = 8x6 grid round-robin, 2 = 8x6 grid depth-balanced");
     c->declare("stereo.ba", "1", "stereo: right-camera residual in the own-kernel local BA and pose-only (1 = on)");
     c->declare("stereo.init_min", "80", "stereo: keypoints with depth needed for the one-keyframe initialization");
     c->declare("stereo.new_max", "0", "stereo: points created from depth per keyframe, nearest first (0 = all)");
@@ -661,6 +665,10 @@ SystemParams SystemParams::from(const Config &c)
     p.stereo_epi_klt_win = c.integer("stereo.epi_klt_win");
     p.stereo_epi_klt_jump = std::max(0.0, c.num("stereo.epi_klt_jump"));
     p.stereo_epi_klt_fb = std::max(0.0, c.num("stereo.epi_klt_fb"));
+    p.stereo_ba_max_depth_b = std::max(0.0, c.num("stereo.ba_max_depth_b"));
+    p.stereo_epi_dy_calib = c.integer("stereo.epi_dy_calib");
+    p.stereo_klt_init_tp = c.integer("stereo.klt_init_tp");
+    p.stereo_new_bal = c.integer("stereo.new_bal");
     p.stereo_ba = c.integer("stereo.ba") != 0;
     p.stereo_init_min = c.integer("stereo.init_min");
     p.stereo_new_max = c.integer("stereo.new_max");

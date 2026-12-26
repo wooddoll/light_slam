@@ -365,6 +365,10 @@ struct SystemParams {
     int stereo_epi_klt_win = 11;       // patch width for stereo.epi_klt level-0 polish
     double stereo_epi_klt_jump = 2.0;  // max px jump from initial epi match (0 = disabled)
     double stereo_epi_klt_fb = 0.0;    // level-0 backward FB threshold in px (0 = disabled)
+    double stereo_ba_max_depth_b = 0.0;// max depth/baseline for right kpr residual in BA/pose (0 = same as max_depth_b)
+    int stereo_epi_dy_calib = 0;       // 1: online median perpendicular epipolar offset calibration for epi matcher
+    int stereo_klt_init_tp = 0;        // 1: seed klt stereo from tracked MPs (<=4px, ml=0), 2: also cell depth (ml=1); fallback ml=3
+    int stereo_new_bal = 0;            // create_stereo_points: 0=nearest, 1=8x6 grid round-robin, 2=8x6 grid depth-balanced
     bool stereo_ba = true;
     int stereo_init_min = 80;
     int stereo_new_max = 0;
@@ -430,7 +434,7 @@ private:
 
     void initialize();
     // M8 sparse stereo (system_stereo.cpp)
-    void stereo_depth(Features *f, const cv::Mat &left);
+    void stereo_depth(Features *f, const cv::Mat &left, const Frame *hint_frame = nullptr);
     bool stereo_klt_gate(const SE3 &Tp, SE3 *T_out);
     int create_stereo_points(KeyFrame *kf);
     void initialize_stereo();
@@ -439,6 +443,8 @@ private:
     SE3 T_rl_;  // right <- left camera
     double stereo_b_ = 0.0;
     cv::Mat right_img_;
+    float epi_ox_ = 0.0f, epi_oy_ = 0.0f;
+    bool epi_perp_ready_ = false;
     bool track_motion();
     bool track_projection(const SE3 &T, std::vector<MapPoint *> pts, std::initializer_list<double> ths);  // pose T + projection search of pts
     bool track_motion_map();  // KLT lost after a KLT frame: motion-model pose + projection search of the last frame's map points
