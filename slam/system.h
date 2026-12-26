@@ -361,6 +361,8 @@ struct SystemParams {
     double stereo_epi_min_z = 0.3;     // min depth (m) for 1D epipolar search range
     double stereo_epi_min_var = 9.0;   // min patch variance for ZNCC (lower helps dark 0.4x right images like V2_03)
     int stereo_epi_refine = 0;         // 1: extra fine 1D ZNCC subpixel polish (+-0.5 px at 0.25 px + parabola)
+    int stereo_epi_klt = 0;            // 1: level-0 2D IC-LK polish on accepted epi matches (kills 1D kpr scale bias)
+    int stereo_epi_klt_win = 11;       // patch width for stereo.epi_klt level-0 polish
     bool stereo_ba = true;
     int stereo_init_min = 80;
     int stereo_new_max = 0;

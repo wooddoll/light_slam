@@ -288,6 +288,39 @@ void System::stereo_depth(Features *f, const cv::Mat &left)
             kr.emplace_back(cv::Point2f(rx, ry), 1.0f, -1.0f, 0.0f, f->kps[i].octave);
         }
         if (count_ops) kern::g_ops[kern::PH_KLT_TRACK].other += ops;
+        if (p_.stereo_epi_klt > 0 && !ids.empty()) {
+            // Level-0 2D IC-LK polish on accepted epi matches (already within ~0.5 px; removes 1D kpr scale bias)
+            const int m = (int)ids.size();
+            kern::KltOptions ko;
+            ko.win = p_.stereo_epi_klt_win;
+            ko.max_level = 0;
+            ko.max_iters = 8;
+            ko.count_ops = count_ops;
+            if (p_.klt_photo == "mean_norm") ko.photo = kern::KltPhoto::MeanNorm;
+            else if (p_.klt_photo == "affine") ko.photo = kern::KltPhoto::Affine;
+            std::vector<kern::KltPt> pl(m), pr(m);
+            std::vector<uint8_t> st(m, 0);
+            for (int k = 0; k < m; k++) {
+                const int i = ids[k];
+                pl[k] = {f->kps[i].pt.x, f->kps[i].pt.y};
+                pr[k] = {kr[k].pt.x, kr[k].pt.y};
+            }
+            kern::klt_track_points(*pl_pyr, st_pyr_r_, pl.data(), pr.data(), st.data(), m, true, ko);
+            std::vector<int> ids2;
+            std::vector<cv::KeyPoint> kr2;
+            ids2.reserve(m);
+            kr2.reserve(m);
+            for (int k = 0; k < m; k++) {
+                if (!st[k]) continue;
+                const float dx = pr[k].x - kr[k].pt.x, dy = pr[k].y - kr[k].pt.y;
+                if (dx * dx + dy * dy > 4.0f) continue;  // guard against jumping >2 px off epi match
+                if (pr[k].x < 0 || pr[k].y < 0 || pr[k].x >= cam1_.width || pr[k].y >= cam1_.height) continue;
+                ids2.push_back(ids[k]);
+                kr2.emplace_back(cv::Point2f(pr[k].x, pr[k].y), 1.0f, -1.0f, 0.0f, kr[k].octave);
+            }
+            ids.swap(ids2);
+            kr.swap(kr2);
+        }
     } else {
         kern::KltOptions ko;
         ko.win = p_.stereo_win;

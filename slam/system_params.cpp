@@ -365,6 +365,8 @@ void SystemParams::declare(Config *c)
     c->declare("stereo.epi_min_z", "0.3", "stereo.method=epi: minimum depth (m) for epipolar disparity range");
     c->declare("stereo.epi_min_var", "9.0", "stereo.method=epi: minimum patch variance for ZNCC");
     c->declare("stereo.epi_refine", "0", "stereo.method=epi: subpixel 1D ZNCC polish around level-0 peak (1 = on)");
+    c->declare("stereo.epi_klt", "0", "stereo.method=epi: level-0 2D KLT subpixel polish on accepted epi matches (1 = on)");
+    c->declare("stereo.epi_klt_win", "11", "stereo.epi_klt: patch width (px)");
     c->declare("stereo.ba", "1", "stereo: right-camera residual in the own-kernel local BA and pose-only (1 = on)");
     c->declare("stereo.init_min", "80", "stereo: keypoints with depth needed for the one-keyframe initialization");
     c->declare("stereo.new_max", "0", "stereo: points created from depth per keyframe, nearest first (0 = all)");
@@ -653,6 +655,8 @@ SystemParams SystemParams::from(const Config &c)
     p.stereo_epi_min_z = c.num("stereo.epi_min_z");
     p.stereo_epi_min_var = std::max(0.25, c.num("stereo.epi_min_var"));
     p.stereo_epi_refine = c.integer("stereo.epi_refine");
+    p.stereo_epi_klt = c.integer("stereo.epi_klt");
+    p.stereo_epi_klt_win = c.integer("stereo.epi_klt_win");
     p.stereo_ba = c.integer("stereo.ba") != 0;
     p.stereo_init_min = c.integer("stereo.init_min");
     p.stereo_new_max = c.integer("stereo.new_max");
