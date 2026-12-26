@@ -634,15 +634,31 @@ struct Ba {
                             for (int b = 0; b < pd; b++) Hpp_p[a * pd + b] += Jp[a] * Jp[b] + Jp[pd + a] * Jp[pd + b];
                         }
                         if (tc >= 0) {
-                            T *Wt_ = wtmp + (size_t)nl * 6 * pd;
-                            for (int a = 0; a < 6; a++)
-                                for (int b = 0; b < pd; b++) Wt_[a * pd + b] = Jt[a] * Jp[b] + Jt[6 + a] * Jp[pd + b];
-                            lcol[nl++] = tc;
+                            // Merge duplicate pose slots (e.g. stereo left+right on the same KF) so Schur is O(n_kf^2), not O(n_obs^2)
+                            int slot = -1;
+                            for (int s = 0; s < nl; s++)
+                                if (lcol[s] == tc) {
+                                    slot = s;
+                                    break;
+                                }
+                            if (slot < 0) {
+                                slot = nl++;
+                                lcol[slot] = tc;
+                                T *ws = wtmp + (size_t)slot * 6 * pd;
+                                for (int k = 0; k < 6 * pd; k++) ws[k] = T(0.0);
+                            }
+                            T *Wt_ = wtmp + (size_t)slot * 6 * pd;
+                            for (int a = 0; a < 6; a++) {
+                                const T j0 = Jt[a], j1 = Jt[6 + a];
+                                for (int b = 0; b < pd; b++) Wt_[a * pd + b] += j0 * Jp[b] + j1 * Jp[pd + b];
+                            }
                         }
                         if (hc >= 0) {
                             T *Wh_ = wtmp;
-                            for (int a = 0; a < 6; a++)
-                                for (int b = 0; b < pd; b++) Wh_[a * pd + b] += Jh[a] * Jp[b] + Jh[6 + a] * Jp[pd + b];
+                            for (int a = 0; a < 6; a++) {
+                                const T j0 = Jh[a], j1 = Jh[6 + a];
+                                for (int b = 0; b < pd; b++) Wh_[a * pd + b] += j0 * Jp[b] + j1 * Jp[pd + b];
+                            }
                         }
                     }
                 }
@@ -661,31 +677,62 @@ struct Ba {
                         if (!inv3_spd(Hpp_p, Hi_p)) return false;
                     }
                     if (nl == 0) continue;
-                    for (int a = 0; a < nl; a++) {
-                        T V[18];
-                        const T *Wa = wtmp + (size_t)a * 6 * pd;
-                        for (int i = 0; i < 6; i++)
-                            for (int k = 0; k < pd; k++) {
-                                T s_ = T(0.0);
-                                for (int q = 0; q < pd; q++) s_ += Wa[i * pd + q] * Hi_p[q * pd + k];
-                                V[i * pd + k] = s_;
-                            }
-                        for (int i = 0; i < 6; i++) {
-                            T s_ = T(0.0);
-                            for (int k = 0; k < pd; k++) s_ += V[i * pd + k] * gp_p[k];
-                            rhs[lcol[a] + i] += s_;
-                        }
-                        for (int b = 0; b < nl; b++) {
-                            if (lcol[a] < lcol[b]) continue;  // packed lower triangle: lcol[a] >= lcol[b]
-                            const T *Wb = wtmp + (size_t)b * 6 * pd;
-                            const bool diag = (lcol[a] == lcol[b]);
+                    if (pd == 3) {
+                        const T h00 = Hi_p[0], h01 = Hi_p[1], h02 = Hi_p[2];
+                        const T h11 = Hi_p[4], h12 = Hi_p[5], h22 = Hi_p[8];
+                        const T g0 = gp_p[0], g1 = gp_p[1], g2 = gp_p[2];
+                        for (int a = 0; a < nl; a++) {
+                            const int ca = lcol[a];
+                            const T *Wa = wtmp + (size_t)a * 18;
+                            T V[18];
                             for (int i = 0; i < 6; i++) {
-                                const size_t ri = (size_t)(lcol[a] + i) * (size_t)(lcol[a] + i + 1) / 2 + (size_t)lcol[b];
-                                const int kend = diag ? (i + 1) : 6;
-                                for (int k = 0; k < kend; k++) {
-                                    T s_ = T(0.0);
-                                    for (int q = 0; q < pd; q++) s_ += V[i * pd + q] * Wb[k * pd + q];
-                                    S[ri + k] -= s_;
+                                const T w0 = Wa[i * 3 + 0], w1 = Wa[i * 3 + 1], w2 = Wa[i * 3 + 2];
+                                const T v0 = w0 * h00 + w1 * h01 + w2 * h02;
+                                const T v1 = w0 * h01 + w1 * h11 + w2 * h12;
+                                const T v2 = w0 * h02 + w1 * h12 + w2 * h22;
+                                V[i * 3 + 0] = v0;
+                                V[i * 3 + 1] = v1;
+                                V[i * 3 + 2] = v2;
+                                rhs[ca + i] += v0 * g0 + v1 * g1 + v2 * g2;
+                            }
+                            for (int b = 0; b < nl; b++) {
+                                const int cb = lcol[b];
+                                if (ca < cb) continue;  // packed lower triangle: ca >= cb
+                                const T *Wb = wtmp + (size_t)b * 18;
+                                const bool diag = (a == b);
+                                size_t ri = (size_t)ca * (size_t)(ca + 1) / 2 + (size_t)cb;
+                                for (int i = 0; i < 6; i++) {
+                                    const T v0 = V[i * 3 + 0], v1 = V[i * 3 + 1], v2 = V[i * 3 + 2];
+                                    const int kend = diag ? (i + 1) : 6;
+                                    for (int k = 0; k < kend; k++) {
+                                        const T *wk = Wb + k * 3;
+                                        S[ri + k] -= v0 * wk[0] + v1 * wk[1] + v2 * wk[2];
+                                    }
+                                    ri += (size_t)(ca + i + 1);
+                                }
+                            }
+                        }
+                    } else {
+                        const T hi = Hi_p[0], g0 = gp_p[0];
+                        for (int a = 0; a < nl; a++) {
+                            const int ca = lcol[a];
+                            const T *Wa = wtmp + (size_t)a * 6;
+                            T V[6];
+                            for (int i = 0; i < 6; i++) {
+                                V[i] = Wa[i] * hi;
+                                rhs[ca + i] += V[i] * g0;
+                            }
+                            for (int b = 0; b < nl; b++) {
+                                const int cb = lcol[b];
+                                if (ca < cb) continue;
+                                const T *Wb = wtmp + (size_t)b * 6;
+                                const bool diag = (a == b);
+                                size_t ri = (size_t)ca * (size_t)(ca + 1) / 2 + (size_t)cb;
+                                for (int i = 0; i < 6; i++) {
+                                    const T vi = V[i];
+                                    const int kend = diag ? (i + 1) : 6;
+                                    for (int k = 0; k < kend; k++) S[ri + k] -= vi * Wb[k];
+                                    ri += (size_t)(ca + i + 1);
                                 }
                             }
                         }
