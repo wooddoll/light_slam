@@ -12,9 +12,6 @@
 
 이미 구현·완료(`DONE.md`)됐으나 알려진 결함이 남아 있거나, 기대와 다르게 결과가 나와 구현 버그 점검 또는 개선이 필요한 항목이다.
 
-- [ ] **`[후속 검증]` 최근 채택 프리셋 · 커밋 미검증 범위:**
-  - UAV 섭동 **seed 3·4**(추가 50회) — `bed1fde` · `88a2ce9` · `1983c51` 및 `m3_all`(`f89f1e0`) 통합 회귀 확인.
-  - 자식 프리셋 검증: `uav_imu_mono_tof.cfg`(ToF 실측/모의 검증 시), `ugv_wheel_imu_{stereo,tof,lidar}.cfg`(`f698114` 상속 확인).
 - [ ] **`[개선 여지]` UGV / CID-SIMS 잔여 `tracking lost` 및 드리프트 완화 (현재 27/28건 리셋 전원 `tracking lost`):**
   - **대변위 광류 이탈:** `apt1_3`·`apt2_1`·`floor13_1`에서 `n_kp=800`, `new_mp=35~114`로 충분한데 `flow90=15~39 px`에서 `n_klt_inl`이 `11~25`로 급감 → `track.wheel_pred=1` + `klt.pred` 연계로 초기 광류 예측 보강, 고-`flow90` 프레임 한정 조대 피라미드 레벨/적응형 탐색 창(상시 `win=21` +78% 비용 회피), `klt.revive` 튜닝 검토.
   - **약한 `reloc submap` 핑퐁 방지:** `apt1_3`에서 `38~40`-inlier 복원 직후 `0.03~2.1 s` 내 재리셋 반복 → 최소 inlier 상향(50+) 또는 복원 실패 직후 짧은 쿨다운/히스테리시스 적용.
@@ -25,7 +22,7 @@
   - **`stereo_klt_gate()`와 `stereo_depth()` 중복 제거:** `st_pyr_r_` frame-id 캐시 재사용, `method=epi`일 때 gate `epi` 옵션, KF 미채택 프레임 `stereo_depth()` 호출 비율 점검.
   - **추가 알고리즘/회귀 점검:** `stereo.method=epi` 레벨 `2→1→0` 3단 탐색 · 에피폴라 스텝 축소, `st_c3_v203.p` 섭동 seed 2~4(15회) 및 `o4_s1` 연속 구간 드리프트 점검, `ba_ms` `backsub` 재선형화 제거 검토, `feat_det` 다운샘플 또는 격자 FAST 경로 검토. *(순수 DSP 언롤·SIMD/NEON 항목은 [`dev_plan.md`](dev_plan.md) 5.2절로 이관.)*
 - [ ] **`[개선 여지]` `lidar2d.enable=1`의 `office1-2/3/4` 초기 정지 노이즈 (`odom_ate6` 소폭 상승):**
-  - **현상:** OpenLORIS 14종 붕괴 `1→0`·`home1-3` −66% 달성했으나 초기 정지 구간의 ICP 노이즈가 `odom_ate6`에 유입(`options.md` 4.11.1).
+  - **현상:** OpenLORIS 14종 붕괴 `1→0`·`home1-3` −66% 달성했으나 초기 정지 구간의 ICP 노이즈가 `odom_ate6`에 유입(`options.md` 4.11.1). `f698114` 상속 재검증(`val_child_presets`)에서도 기존 `l2d14_s3` 대비 크게 개선(`rst 11→0, ate6 0.1277→0.0682 m`)됐으나 `mono` 대비 `office1-2`(`rpe1 3.18→9.17%, ate6 0.007→0.047 m`)·`office1-4`(`3.07→6.06%, 0.006→0.033 m`)·`office1-5`(`3.33→5.43%, 0.010→0.032 m`)·`home1-3`(`11.81→15.81%, scale 1.019→1.173`) 열화 잔존.
   - **확인/개선:** ZUPT 정지 구간에서 2D ICP 포즈 주입 억제 및 문턱/카펫 통과 시 IMU pitch/roll 급변 바닥 스캔 게이트 보강(`dev_plan.md` 2.7절).
 - [ ] **`[개선 여지]` `sys.async` 비동기 백엔드 지연 시 정확도 하락 (`sim_ms=150`):**
   - **현상:** hand-over 수정 후에도 150 ms 지연 모의에서 Robot 16 `sim3` `0.073→0.185` 악화(`reports/M7.md` 8.13절).
@@ -39,7 +36,7 @@
 
 ### 2.1 다중 센서 & DSP 백엔드 확장 (`dev_plan.md` 2.7~2.8절)
 - [ ] **ToF / RGB-D 깊이 주입 (`hw.depth=tof|rgbd`):**
-  - `Features::depth` 공통 인터페이스 재사용, `T_cam_tof` 기반 근거리(`0.3~3.5 m`) 1프레임 미터 초기화·삼각측량·BA 깊이/가상시차 잔차 연결(원거리/유리 반사 단안 폴백).
+  - `Features::depth` 공통 인터페이스 재사용, `T_cam_tof` 기반 근거리(`0.3~3.5 m`) 1프레임 미터 초기화·삼각측량·BA 깊이/가상시차 잔차 연결(원거리/유리 반사 단안 폴백). 구현 완료 후 `uav_imu_mono_tof.cfg` · `ugv_wheel_imu_tof.cfg` 실측/모의 검증 수행.
 - [ ] **3D LiDAR ICP 외부 상대 포즈 Factor (`hw.lidar=3d`) 및 2D LiDAR Tightly-Coupled 확장(선택):**
   - 6×6 Hessian 정보 행렬 `Λ` 기반 `RelPoseCost` 확장; 필요 시 2D LiDAR 대표 에지 100~150점 `point-to-line` 잔차의 `ba_kernel.cpp` 직접 통합(256 KB IDM 내).
 - [ ] **Full Global BA (`gba_kernel`) 4-DoF 경량화 (`dev_plan.md` 2.8절):**

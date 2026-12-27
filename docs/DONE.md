@@ -7,6 +7,18 @@
 
 ## M7 후속 완료 과제 (2026-12-13 ~ 2026-12-27)
 
+### UAV 섭동 seed 3·4(통합 100회) 및 자식 프리셋 상속 검증 (2026-12-27)
+- [x] **UAV 섭동 `seed 3·4` 추가 50회 (`val_uav_m3_s34`, `build_snap/run_seq_wg`, `config/uav_imu_mono.cfg --set sys.async=0`):**
+  - `bed1fde` · `88a2ce9` · `1983c51` 및 `m3_all`(`f89f1e0`) 통합 회귀 통과(`8f513ea`는 `vi.gate_wheel_agree=0`으로 UAV 비활성).
+  - **`s3·s4` (50회):** 붕괴 **`0/50`**(`sdrift90` p50 `4.00%` / max **`8.22%`**), 리셋 **`29 (14 runs)`**(전원 `tracking lost`, VI/스케일 리셋 **0건**; `MH_03` 1, `MH_05` 2, `V1_02` 1, `V1_03` **0**, `V2_03` 25), `cov 0.9236`, `rpe1 3.634%`, `rpe5 2.144%`, `ate6 0.1140 m`, `ate6_se3 0.1342 m`, `rev90 0.1550 m`, 루프 FA **`0 / 2,176 (0.0%, err_m p50 0.038 / max 0.228 m, err_deg p50 0.72° / max 3.06°)`**.
+  - 이벤트 발동: `vi reset carry 59`, `gap rec 489`, `vi gate low-obs ignored 6`, `vi gate non-pos 1`, `submap merge 18`(스케일 **`[0.931, 1.162]`**, 조기 축소 병합 0건).
+  - **`s1~s4` 통합 100회 (`val_uav_m3/m3_p` + `val_uav_m3_s34`):** 붕괴 **`0/100`**(`sdrift90` p50 `4.16%` / max **`10.36%`**), 리셋 **`65 (32 runs)`**(`MH_03` 2/20, `MH_05` 5/20, `V1_02` 3/20, `V1_03` 2/20, `V2_03` 53/20), `cov 0.9216`, `rpe1 3.692%`, `rpe5 2.152%`, `ate6 0.1123 m`, `ate6_se3 0.1347 m`, `rev90 0.1640 m`, 루프 FA **`0 / 4,104 (0.0%)`**(`clean 16` `0/419` 포함 총 **116회 `0 / 4,523 = 0.0%`**).
+- [x] **자식 프리셋 상속 · 회귀 검증 (`val_child_presets`, OpenLORIS 14종, `sys.async=0`, `build_snap/run_seq_wg`):**
+  - 정적 상속 diff 확인: `uav_imu_mono_tof.cfg`·`ugv_wheel_imu_tof.cfg`는 `hw.depth`만 변경, `stereo`/`lidar`는 각 센서 키만 오버라이드.
+  - ToF 바이트 동일성: `ugv_wheel_imu_tof.cfg`(`office1-3`) ↔ `val_ugv_wg_span2`, `uav_imu_mono_tof.cfg`(`V1_01_easy`) ↔ `val_uav_m3/clean_m3` **바이트 동일**.
+  - **`ugv_wheel_imu_stereo.cfg` (14종):** `rst 0`, `cov 0.927`(`mono` 대비 `+7.5%p`), `rpe1 6.348%`(기존 `ugv_st_epi5 7.349%` 대비 **−13.6%**), `rpe5 3.793%`(`4.042%` 대비 **−6.2%**), `ate6 0.0551 m`(`0.0574 m` 대비 **−4.0%**), `|s−1| 0.012`, 루프 FA **`0/19 (0.0%, max 0.238 m)`**.
+  - **`ugv_wheel_imu_lidar.cfg` (14종):** `rst 0`(기존 `l2d14_s3 11→0`), `cov 0.854`, `rpe1 7.095%`(`10.896%` 대비 **−34.9%**), `rpe5 4.025%`(`4.896%` 대비 **−17.8%**), `ate6 0.0682 m`(`0.1277 m` 대비 **−46.6%**), `|s−1| 0.040`(`0.056→0.040`), 루프 FA **`0/16 (0.0%, max 0.236 m)`**, 6,832 스캔 / 6,079 `icp_ok` / 509 `prior_used` / 32 `pg_loops`. *(단, `mono` 대비 `office1-2/4/5`·`home1-3` 열화 잔존은 TODO `lidar2d` 항목에 기록. `cafe1-2` `sdrift90`: stereo `32.5%` / lidar `32.4%` / mono `33.0%`.)*
+
 ### 중복도 퇴출 IMU 인자 단절 결함 해소 · Dangling `vb` 수정 · UAV/Stereo `m3_all` 채택 (2026-12-27)
 - [x] **원인 규명 및 1차 opt-in 구현 (`cba947e`, `c08a064`, 기본 `0`, `ctest` 7/7·바이트 동일):**
   - 중복도 퇴출 갭의 **74.5~100%**가 최근 15 KF 내부에서 발생; Local BA 탈락 IMU 인자의 **32~67%**가 `age > 5 s` 과거 재방문 KF(`old_fac`), 고정 경계(`bnd`)의 **24~75%**가 과거 경계.
