@@ -62,7 +62,12 @@
         - `cid_apartment1_1` (`base→mil=1`): `rst 3→3`, 루프 FA **`4/87(4.6%)→0/87(0.0%, max 0.068 m)`**, `rpe1 2.40→2.39%`, `ate6 0.039→0.038 m`.
         - `cid_apartment1_3` (`base→mok→mok+mil`): `rst` **`17→16→15`**, `cov` **`0.74→0.75→0.77`**, 유효 루프 `55→98→130`(`FA 8/55→1/98→9/130`), `rpe5 5.99→4.35%`, `ate6 0.186→0.178 m`. (`mil=1` 단독: `rst 17→16`, `FA 8/55→7/151`, `rpe5 3.73→3.63%`.)
         - `cid_floor13_1` (`base→mil=1`): `rst 5→5`, `FA 2/12→1/6`, `rpe5 6.84→6.62%`.
-      - *다음 후보:* ① `config/uav_imu_mono.cfg`에 `submap.merge_into_larger = 1` 채택(섭동 50 잔여 `7/26` FA 해소 → `1/1,842 = 0.05%`), ② `sdrift90` 상승 원인 분리(`vi.gate_max_sig=0.06` 단독 vs `active_keep_dt=0.5` vs `temporal_kfs=10`).
+      - *`sdrift90` 상승 원인 분리 (`val_sdrift_iso`, `build_snap/run_seq_e4d1c60`, 16건):*
+        - `vi.gate_max_sig=0.06` / `vi.gate_nonpos_consist=2`: 클린 5종 발동 `0`건 — **완전 무관**.
+        - **주범 = `vi.ba_temporal_kfs=10` (`old_fac` `738~2,131 → 0~26` 제거로 재방문 KF 미터 스케일 앵커 소실):** `V1_02` `only_hyb10 sd90 1.87→4.02%`(`old=0`), `forward_10` `only_hyb10 0.52→3.28%`(`scale 1.142`, `old=0`), `MH_05/o0_s1` `only_hyb10 3.69→4.85% / ate6 0.099→0.291 m`(`old=22`; `final 9.04%`).
+        - **부요인 = `kfcull.active_keep_dt=0.5` (활성 KF 밀집으로 `best_covis(15)` 베이스라인 단축):** `V1_02` `only_ak05 sd90 1.87→4.27%`, `MH_05/o0_s1` `only_ak05 3.69→4.34% / ate6 0.099→0.171 m`. *(단 `forward_5`는 `only_hyb10 1.41%`로 개선되고 `only_of 4.22%`가 악화.)*
+        - 즉, 기존 `old_fac`(`age > 5 s` 재방문 KF의 IMU 인자)은 **과거 오염인 동시에 장기 미터 스케일 앵커**였으며, `hyb10`은 리셋·FA·`ba_drop`을 낮추는 대신 `sdrift90`을 높이는 물리적 트레이드오프를 가짐.
+      - *다음 후보:* ① `config/uav_imu_mono.cfg`에 무손실 **`submap.merge_into_larger = 1`** 채택(섭동 50 잔여 `7/26` FA 해소 → `1/1,842 = 0.05%`), ② **`vi.gate_max_sig=0.06`(+ `vi.gate_nonpos_consist=2`) 단독 A/B** (`sdrift90` 무영향 + 저관측 오리셋 방지), ③ `sdrift90` 보존 + `ba_drop` 해소를 위한 **선택적 `old_fac` 유지**(정상 짧은 링크의 재방문 IMU 인자는 유지하고 갭/오염 경계만 차단).
 - [ ] **`[후속 검증]` `bed1fde` · `88a2ce9` · `1983c51` · `7117c7d`/`9b95557` 미검증 범위:**
   - UAV 섭동 **seed 3·4**(추가 50회) — `bed1fde` · `88a2ce9` · `1983c51` 통합 회귀 확인.
   - `uav_imu_mono.cfg` 상속 프리셋(`uav_imu_stereo.cfg`·`uav_imu_mono_tof.cfg`) 및 `ugv_wheel_imu_mono.cfg` 상속 프리셋(`ugv_wheel_imu_stereo.cfg`·`ugv_wheel_imu_tof.cfg`·`ugv_wheel_imu_lidar.cfg`) 검증.
