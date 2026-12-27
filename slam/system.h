@@ -208,6 +208,7 @@ struct SystemParams {
     bool vi_gate = false;
     double vi_gate_jump = 0.3, vi_gate_grav = 10.0;
     double vi_gate_max_sig = 0.0;     // > 0: ignore vi.check results with rel scale_sig > this for vi.gate / health.scale_hard
+    double vi_gate_wheel_agree = 0.0; // > 0: ignore vi.check when wheel check is healthy (|log w| < health.scale_hard) and |log(vi/w)| > this
     int vi_gate_nonpos_consist = 1;   // consecutive status == -5 checks required before resetting (1 = legacy)
     // vi_init effective moving span + conditioning guard (default off)
     bool vi_init_guard = false;

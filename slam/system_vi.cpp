@@ -345,9 +345,17 @@ void System::vi_step()
                                 t_now, vi_nonpos_streak_, p_.vi_gate_nonpos_consist, kfs.size());
             } else {
                 vi_nonpos_streak_ = 0;
+                const bool wheel_chk_ok = p_.vi_gate_wheel_agree > 0.0 && vi_last_wcheck_ > 0.0 &&
+                                          (p_.health_scale_hard <= 0.0 || std::abs(std::log(vi_last_wcheck_)) < p_.health_scale_hard);
+                const bool wheel_ok = !wheel_chk_ok ||
+                                      (r.scale > 0.0 && std::abs(std::log(r.scale / vi_last_wcheck_)) <= p_.vi_gate_wheel_agree);
                 if (r.status == 0 && !sig_ok) {
                     out_->event("vi gate low-obs ignored at %.6f (scale %.4f, grav %.2f deg, rel_sig %.4f > %.4f)\n",
                                 t_now, r.scale, dg, rel_sig, p_.vi_gate_max_sig);
+                } else if (r.status == 0 && !wheel_ok) {
+                    const double dlog = r.scale > 0.0 ? std::abs(std::log(r.scale / vi_last_wcheck_)) : 1e9;
+                    out_->event("vi gate wheel-disagree ignored at %.6f (scale %.4f, w_scale %.4f, grav %.2f deg, dlog %.4f > %.4f)\n",
+                                t_now, r.scale, vi_last_wcheck_, dg, dlog, p_.vi_gate_wheel_agree);
                 } else if (r.status == 0 && dg < p_.vi_gate_grav) {
                     if (vi_prev_check_ > 0 && std::abs(std::log(r.scale / vi_prev_check_)) > p_.vi_gate_jump)
                         std::snprintf(why, sizeof why, "vi scale jump %.3f -> %.3f", vi_prev_check_, r.scale);

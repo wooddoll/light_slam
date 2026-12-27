@@ -190,6 +190,7 @@ void SystemParams::declare(Config *c)
     c->declare("vi.gate_jump", "0.3", "vi.gate: |log| of the scale ratio between consecutive checks");
     c->declare("vi.gate_grav", "10", "vi.gate: checks whose gravity is off by more than this (deg) are not trusted (low excitation, b_a trade)");
     c->declare("vi.gate_max_sig", "0", "vi.gate: ignore checks with relative scale sigma (scale_sig/scale) > this for vi.gate / health.scale_hard (0 = off)");
+    c->declare("vi.gate_wheel_agree", "0", "vi.gate: ignore checks whose |log(vi/w_scale)| exceeds this while the wheel check is healthy (|log w_scale| < health.scale_hard) (0 = off)");
     c->declare("vi.gate_nonpos_consist", "1", "vi.gate: consecutive status == -5 (non-positive scale) checks required to reset (1 = legacy)");
     c->declare("vi.init_guard", "0", "vi.init: require effective IMU-covered moving KF span >= vi.init_s and bounded cond before accepting initial alignment (1 = on)");
     c->declare("vi.init_max_cond", "80", "vi.init_guard: max condition number accepted before 2*vi.init_s timeout");
@@ -822,6 +823,7 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_gate_jump = c.num("vi.gate_jump");
     p.vi_gate_grav = c.num("vi.gate_grav");
     p.vi_gate_max_sig = c.num("vi.gate_max_sig");
+    p.vi_gate_wheel_agree = std::max(0.0, c.num("vi.gate_wheel_agree"));
     p.vi_gate_nonpos_consist = std::max(1, c.integer("vi.gate_nonpos_consist"));
     p.vi_init_guard = c.integer("vi.init_guard") != 0;
     p.vi_init_max_cond = c.num("vi.init_max_cond");
