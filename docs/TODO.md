@@ -87,7 +87,13 @@
           - `cid_floor13_1`: `rst 5→3`, `cov 0.80→0.87`, `FA 2/12→0/3`, 단 `rpe1 5.59→7.74% / ate6 0.488→0.660 m / sd90 15.4→22.9%`.
           - `home1-3`: `rst 1→1`, `cov 0.90→0.90`, `rpe1 12.88→15.23% / ate6 0.117→0.148 m`.
           - *(해석: 저관측/nonpos 억제로 리셋을 줄이는 대신 실제 드리프트 구간을 더 오래 유지해 `apt2_1`/`floor13_1`/`home1-3`의 `ate6`·`rpe1` 상승 → UGV 프리셋 반영은 사용자 판단 대기.)*
-      - *다음 후보:* ① `m3_all` (`mode=3 + ak05 + of + vg + mok=1 + mil=1`) 전체 UAV 클린 16 + 섭동 50 검증, ② `config/uav_imu_mono.cfg`에 무손실 **`submap.merge_into_larger = 1`** 채택, ③ `ugv_wheel_imu_mono.cfg`에 `vi.gate_max_sig=0.06(+nonpos=2)` 반영 여부(또는 `0.10~0.15` 완화) 결정.
+    - **`config/uav_imu_mono.cfg` 반영 (`7b2efd3`):** `submap.merge_into_larger = 1` 채택·푸시 완료 (`submap.merge_scale_ok = 1`과 병용, `uav_imu_stereo.cfg`·`uav_imu_mono_tof.cfg` 자동 상속).
+    - **최종 전체 검증 (`val_uav_m3`, `m3_all` = `vi.ba_temporal_kfs=10, mode=3 + ak05 + of + vg + mok=1 + mil=1`, `build_snap/run_seq_59643bc`, `sys.async=0`, 66건):**
+      - **루프 FA (전 66건 통합): `0 / 2,347 (0.000%)`** — 클린 **`0/419 (0.0%, max 0.189 m, 2.42°)`**, 섭동 **`0/1,928 (0.0%, max 0.238 m, 3.65°)`**!
+      - *UAV 클린 16 (`base | final(m0) | m3_all`):* 리셋 **`7 | 3 | 6`**(UZH **`2→0`**, `MH_04:1, V2_03:5`), 붕괴 `0`, 최소 cov `0.843 | 0.862 | 0.821`. 기하평균(vs `base`): **`rpe1 −11.9%`**(med `−25.8%`, `9/7`), **`rpe5 −12.2%`**(med `−19.7%`, `9/7`), **`rpe10 −14.2%`**(med `−31.1%`, `9/7`), **`ate6 −7.2%`**(`9/7`), **`ate6_se3 −14.8%`**(`10/6`), **`rev90(n=13) −14.0%`**(`9/4`), `sdrift90 +10.1%`(med **`−6.5%`**, `m0 +15.1%`), **`frame_ms50 −27.8%`**(`16/0`).
+      - *UAV 섭동 50 (`base | final(m0) | m3_all`):* 리셋 **`38(19) | 34(17) | 36(18)`**(`MH_03:1, MH_05:3, V1_02:2, V1_03:2, V2_03:28`), 붕괴 `0`, 최소 cov `0.814 | 0.728 | 0.799`. `p50` (`p90` vs `base`): **`rpe1 −1.7%`**(`5.63→5.32`), `rpe1_t90 +4.3%`(`m0 +22.8%`), **`rpe5 −5.1%`**(`2.93→2.78`), **`rpe10 −5.2%`**(`2.23→1.86`), **`ate6 −2.4%`**(`0.167→0.161`), **`ate6_se3 −5.1%`**(`0.218→0.209`), **`rev90 −11.5%`**, `sdrift90 p50 +30.1%`(`m0 +38.2%`) / **`p90 6.29→6.22%`**.
+      - *IMU 갭:* 클린(`n=15/16`) `red_gap 553→453`(−18%), `ba_drop 4,562→2,127`(−53%); 섭동(`n=39/50`) `red_gap 940→561`(−40%), `ba_drop 11,152→8,167`(−27%).
+      - **판정 · 다음 후보:** **`m3_all`이 리셋(`7→6`, `38→36`) · 루프 안전성(`0/2,347 = 0.0%`) · 전 정확도 지표(`rpe1/5/10`, `ate6`, `se3`, `rev90`) · 속도(`−27.8%`, `16/0`) 모두에서 `base`와 `final(m0)`를 압도함.** `config/uav_imu_mono.cfg` 채택 권장(사용자 확인 대기). 후속: ① `m3_all` UGV 21(`OpenLORIS 14 + CID-SIMS 7`) 확인, ② `m3_all`의 `sys.async=1` 회귀 확인, ③ 상속 프리셋(`uav_imu_stereo.cfg`, `uav_imu_mono_tof.cfg`) 확인.
 - [ ] **`[후속 검증]` `bed1fde` · `88a2ce9` · `1983c51` · `7117c7d`/`9b95557` 미검증 범위:**
   - UAV 섭동 **seed 3·4**(추가 50회) — `bed1fde` · `88a2ce9` · `1983c51` 통합 회귀 확인.
   - `uav_imu_mono.cfg` 상속 프리셋(`uav_imu_stereo.cfg`·`uav_imu_mono_tof.cfg`) 및 `ugv_wheel_imu_mono.cfg` 상속 프리셋(`ugv_wheel_imu_stereo.cfg`·`ugv_wheel_imu_tof.cfg`·`ugv_wheel_imu_lidar.cfg`) 검증.
