@@ -78,7 +78,16 @@
             - `MH_05/o0_s1`: `rpe1 4.26→3.24%`, `rpe5 3.80→2.62%`, `ate6 0.308→0.204 m`, `sd90 9.04→5.67%`
             - `V2_03`: `rpe1 4.08→3.80%`, `rpe5 2.44→2.08%`, `ate6 0.206→0.121 m`, `sd90 8.63→6.52%`, **단 리셋 `2→5`**(`base 4`).
           - *(참고: `m3_only` 단독은 `forward_7` `scale 0.890 / rpe1 14.62%`·`forward_5 rst=1` 악화 → 반드시 `ak05 + of + vg`와 결합 필요.)*
-      - *다음 후보:* ① `m3_all` 전체 UAV 클린 16 + 섭동 50 검증(`V2_03` 리셋 `5`가 단발인지 경향인지 확인), ② `config/uav_imu_mono.cfg`에 무손실 **`submap.merge_into_larger = 1`** 채택, ③ **`vi.gate_max_sig=0.06`(+ `vi.gate_nonpos_consist=2`) 단독 A/B**.
+      - *`vi.gate_max_sig=0.06` + `vi.gate_nonpos_consist=2` 단독 A/B (`val_vg_solo`, `build_snap/run_seq_59643bc`, 기준선 87건 스캔 → 개입 가능 5건만 재실행):*
+        - *UAV 클린 16 · 섭동 50:* `0/16`, `0/50` 발동 — **66/66 바이트 동일** (OpenLORIS `13/14`도 동일).
+        - *UGV 5건 (`home1-3` + `CID-SIMS 4`건):* **CID-SIMS 7 리셋 `33→27`(−18.2%)**, **루프 FA `14/188(7.4%)→5/298(1.7%, 유효 루프 +59%)`**, 붕괴 `0→0`:
+          - `cid_apartment1_1`: **전 항목 승리** (`rst 3→2`, `cov 0.94→0.95`, `FA 4/87→0/92`, `rpe1 2.50→2.40%`, `ate6 0.038→0.036`, `sd90 1.1→1.0%`).
+          - `cid_apartment1_3`: `rst 17→15`, `cov 0.74→0.76`, `FA 8/55→5/169`, `rpe5 2.86→2.42%`, `rpe10 2.14→1.48%`, `sd90 4.2→3.2%`, 단 `ate6 0.089→0.149 m`.
+          - `cid_apartment2_1`: `rst 8→7`, `cov 0.79→0.80`, `FA 0/34→0/34`, 단 `scale 1.015→0.904 / ate6 0.067→0.146 m`.
+          - `cid_floor13_1`: `rst 5→3`, `cov 0.80→0.87`, `FA 2/12→0/3`, 단 `rpe1 5.59→7.74% / ate6 0.488→0.660 m / sd90 15.4→22.9%`.
+          - `home1-3`: `rst 1→1`, `cov 0.90→0.90`, `rpe1 12.88→15.23% / ate6 0.117→0.148 m`.
+          - *(해석: 저관측/nonpos 억제로 리셋을 줄이는 대신 실제 드리프트 구간을 더 오래 유지해 `apt2_1`/`floor13_1`/`home1-3`의 `ate6`·`rpe1` 상승 → UGV 프리셋 반영은 사용자 판단 대기.)*
+      - *다음 후보:* ① `m3_all` (`mode=3 + ak05 + of + vg + mok=1 + mil=1`) 전체 UAV 클린 16 + 섭동 50 검증, ② `config/uav_imu_mono.cfg`에 무손실 **`submap.merge_into_larger = 1`** 채택, ③ `ugv_wheel_imu_mono.cfg`에 `vi.gate_max_sig=0.06(+nonpos=2)` 반영 여부(또는 `0.10~0.15` 완화) 결정.
 - [ ] **`[후속 검증]` `bed1fde` · `88a2ce9` · `1983c51` · `7117c7d`/`9b95557` 미검증 범위:**
   - UAV 섭동 **seed 3·4**(추가 50회) — `bed1fde` · `88a2ce9` · `1983c51` 통합 회귀 확인.
   - `uav_imu_mono.cfg` 상속 프리셋(`uav_imu_stereo.cfg`·`uav_imu_mono_tof.cfg`) 및 `ugv_wheel_imu_mono.cfg` 상속 프리셋(`ugv_wheel_imu_stereo.cfg`·`ugv_wheel_imu_tof.cfg`·`ugv_wheel_imu_lidar.cfg`) 검증.
