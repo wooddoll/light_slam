@@ -149,6 +149,15 @@
         - **CID-SIMS 7종:** `rst` **`31→25 (−6)`** (`apt1_1 3→1`, `apt2_1 8→7`, `floor13_1 5→2`, `apt1_3 15→15`, `apt3_1/office_1/office_3` 각 `0`), `cov` `0.886→0.902`, `rpe1` **`5.15→4.13% (−19.7%)`**, `rpe5` **`2.78→1.58% (−43.2%)`**, `ate6` **`0.100→0.095 m (−4.8%)`**.
         - **Loop FA (`c7cfc3b` `8/675 (1.2%)` → `wg_span4` `34/625 (5.4%)`):** **전체 625루프 `max err_deg = 4.37° < 5.0°`(오매칭 0건)**; 19/21 시퀀스 `0.0%`, 잔여 2종은 `apt1_3 14/180 (7.8%, max 0.505 m)` 및 `office_3 20/123 (16.3%, max 1.103 m)`(모두 저-yaw 동일 장소 스케일 드리프트).
         - **판정 대기:** `config/ugv_wheel_imu_mono.cfg`는 `c7cfc3b` 유지 중 — 리셋 `−24%`·RPE `−21~−43%`·VI 리셋 `0건` 이점 vs `office_3`/`apt1_3` 번역 FA 상승·`home1-3` `scale 0.813` 트레이드오프 확인 후 채택 결정.
+      - **이상치 진단 + `val_ugv_span_ab` (`span=0/2/4`) + `val_ugv_wg_span2` (21/21) → `ugv_wheel_imu_mono.cfg` 채택 완료:**
+        - *진단:* `cid_office_3` `span4` FA 20건은 40~80s 축소(`0.847`)를 만회하려는 `vi realign` 7회 연속(누적 `2.33×`) 탓의 동일 장소 드리프트(`inliers 98~156, err_deg 0.10~0.52°`); `home1-3` `scale 0.813`은 20~50s `+30%` 팽창을 정상 하향 보정한 결과.
+        - *`val_ugv_span_ab` 4종 합계 FA:* `c7cfc3b 8/320(2.5%)`, `wg 10/267(3.7%)`, `wg_span4 34/310(11.0%)`, **`wg_span2 4/258(1.6%, max 0.385 m)`** (`apt1_3 0/124`, `floor13_1 0/2`, `office_3 4/129`, `home1-3 0/3`, `scale 1.019~1.042`).
+        - *`val_ugv_wg_span2` 전체 UGV 21/21 (`c7cfc3b → wg_span2`):*
+          - **전체 21종:** `rst` **`33→28 (−5)`** *(단 `floor13_1` 실제 붕괴 1건 `w_scale 1.004→1.306 / vi 0.827→1.215` 정상 리셋)*, `cov` **`0.862→0.869`**, `rpe1` **`5.51→4.08% (−26.0%)`**, `rpe5` **`3.47→2.40% (−30.8%)`**, `ate6` **`0.093→0.084 m`**, `sdrift90` **`8.1→6.0%`**, Loop FA **`6/514 (1.2%, max 0.385 m, max 3.90°)`** (`c7cfc3b 8/675 1.2% max 1.469 m`, `wg_span4 34/625 5.4% max 1.103 m`).
+          - **OpenLORIS 14종:** `rst` **`2→0`**, `cov` `0.850→0.852`, `rpe1` `6.93→6.39%`, `rpe5` **`4.44→3.58%`**, `ate6` **`0.075→0.044 m (−41.3%)`**, FA **`0/10 (0.0%)`**.
+          - **CID-SIMS 7종:** `rst` **`31→28 (−3)`**, `cov` **`0.886→0.902`**, `rpe1` **`5.15→3.99% (−22.5%)`**, `rpe5` **`2.78→1.84%`**, `ate6` **`0.100→0.091 m`**, `|scale−1|` **`0.056→0.042`**, `sdrift90` **`8.1→5.2%`**.
+        - *`sys.async=1` 스모크 (`ugv_wheel_imu_mono.cfg` 기본값):* **FA `0/412 (0.0%, max 0.249 m)`** — `home1-3` (`rst 1, rpe1 10.00%, ate6 0.104, sc 1.021, sd90 2.1%`), `cid_apartment1_1` (`rst 1, cov 0.97, FA 0/150, rpe1 2.76%, rpe5 0.96%, ate6 0.046, sc 0.998, sd90 2.2%`), `cid_office_3` (`rst 0, cov 0.97, FA 0/243, rpe1 3.36%, sc 1.007, sd90 4.2%`).
+        - → **`config/ugv_wheel_imu_mono.cfg` 반영 완료** (자식 프리셋 `stereo`/`tof`/`lidar` 3종 충돌 없음 확인).
 - [ ] **`[잔여 과제]` Cold-start / 재정렬 한계 ([`docs/cold_start.md` §13](cold_start.md)):** 초기·구간 스케일 오차(3~8%), 저여기 중력 check 신뢰성, Local BA 고정 KF 스케일 구속 해제 부작용, 저가속 로봇 초기화 가드 일반화, M7 섭동 cold-start vs reset episode 분리 집계.
 - [ ] **`[개선 여지]` Sparse Stereo 잔여 과제 (`stereo.enable=1`):**
   - **`stereo_klt_gate()`와 `stereo_depth()` 중복 제거:** `st_pyr_r_` frame-id 캐시 재사용, `method=epi`일 때 gate `epi` 옵션, KF 미채택 프레임 `stereo_depth()` 호출 비율 점검.
