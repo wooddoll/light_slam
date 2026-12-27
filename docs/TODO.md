@@ -102,7 +102,12 @@
       - **최종 반영 (`config/uav_imu_mono.cfg`):** `m3_all` 채택(`vi.ba_temporal_kfs=10`, `vi.ba_temporal_mode=3`, `kfcull.active_keep_dt=0.5`, `kfcull.red_oldest_first=1`, `vi.gate_max_sig=0.06`, `vi.gate_nonpos_consist=2`; `submap.merge_scale_ok=1`·`submap.merge_into_larger=1` 기반영; `val_uav_m3`에서 `vi.gate_max_sig`/`nonpos`가 `MH_01_easy`·`MH_02_easy`·`indoor_forward_7` 등 19건 보호 확인). `sys.async=1` 스모크 통과(`V1_02`: `rst 0, rpe1 3.85%, ate6 0.077, sd90 2.4%`; `indoor_forward_7`: `rst 0, cov 1.00, rpe1 1.61%, rpe5 0.97%, ate6 0.052 m, sd90 1.4%`; 루프 FA `0/113 = 0.0%, max 0.118 m`). `ugv_wheel_imu_mono.cfg`는 미채택.
       - **남은 후속:**
         - *UGV `m3` 단독 (`val_ugv_m3_novg`, `vi.gate_max_sig`/`nonpos` 제외 8건):* `cafe1-2`/`home1-3`/`home1-4`/`office1-4`/`apt1_3`/`apt2_1` 6건이 `ugv_m3`와 **100% 동일**(`home1-3 sc 1.281`, `apt1_3 FA 17/172`, `apt2_1 FA 14/28`는 `m3` 자체의 UGV 부작용으로 확정). `apt1_1`(`rst 4→3`)·`floor13_1`(`rst 7→2, cov 0.78→0.89, ate6 0.266→0.213`)는 `vi.gate_max_sig=0.06` 적용 시 유리 → **`ugv_wheel_imu_mono.cfg`는 현행 유지 확정**.
-        - *상속 프리셋 `uav_imu_stereo.cfg` 스모크 (`sys.async=0`, `build_snap/run_seq_59643bc`):* `indoor_forward_7` **`rst 0, cov 1.00, rpe1 1.53%, ate6 0.042 m, rev90 0.057 m, sd90 1.4%, sc 1.009`**, `V1_02_medium` `rst 1, cov 0.90, rpe1 3.43%, ate6 0.024 m, sd90 0.4%, sc 1.005`, 루프 FA **`0/83 (0.0%, max 0.113 m)`**. *(주의: `V1_02_medium` stereo `rst 1`의 회귀 여부 및 `uav_imu_mono_tof.cfg`는 추가 확인 필요.)*
+        - *상속 프리셋 `uav_imu_stereo.cfg` A/B (`val_stereo_m3`, `st_off → st_on`, `sys.async=0`, `build_snap/run_seq_59643bc`):* **오버라이드 불필요(`m3_all` 상속 유리), 총 리셋 `2→1`, 루프 FA `0/302 (0.0%)`.**
+          - `V1_02_medium`: `rst 1→1`(동일 시점 `1403715528.86`, `health ba reject`), `ate6 0.028→0.024 m`, `sd90 0.5→0.4%`, `sc 1.007→1.005`, 유효 루프 `77→83`(`0.0%`).
+          - `V1_03_difficult`: `rst 0→0`, `cov 1.00`, `rpe1 3.06→3.02%`, `rpe5 1.17→1.14%`, `rpe10 0.74→0.69%`, `ate4 0.164→0.150 m`, **`sd90 2.2→1.2%`**, `sc 1.014→1.006`, `ms 51.2→46.4`, FA `0/103`.
+          - `V2_03_difficult`: **`rst 1→0`**, `cov 0.99`, **`rpe5 1.07→0.95%`**, **`rpe10 0.78→0.62%`**, `rev90 0.205→0.194 m`, `err_deg max 3.57°→1.69°`, FA `0/116` (`ate6 0.069→0.084 m`, `sd90 1.9→2.9%`).
+          - `indoor_forward_7` (스모크 `st_on`): `rst 0, cov 1.00, rpe1 1.53%, ate6 0.042 m, rev90 0.057 m, sd90 1.4%, sc 1.009`.
+          - *(단, `uav_imu_mono_tof.cfg`는 추후 ToF 실측/모의 검증 시 확인.)*
 - [ ] **`[후속 검증]` `bed1fde` · `88a2ce9` · `1983c51` · `7117c7d`/`9b95557` 미검증 범위:**
   - UAV 섭동 **seed 3·4**(추가 50회) — `bed1fde` · `88a2ce9` · `1983c51` 통합 회귀 확인.
   - `uav_imu_mono.cfg` 상속 프리셋(`uav_imu_stereo.cfg`·`uav_imu_mono_tof.cfg`) 및 `ugv_wheel_imu_mono.cfg` 상속 프리셋(`ugv_wheel_imu_stereo.cfg`·`ugv_wheel_imu_tof.cfg`·`ugv_wheel_imu_lidar.cfg`) 검증.
