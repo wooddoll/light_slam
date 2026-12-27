@@ -135,6 +135,14 @@
         - `cid_floor13_1`: `rst 5→3` (`ign=4`), `cov 0.80→0.87`, FA `0/8→3/3`, `rpe1 5.58→3.68%`, `ate6 0.487→0.147(−70%)`, `sd90 15.4→5.6%(−64%)`.
       - *잔여 주의점:* (1) `apt1_3`의 유일한 잔존 VI 리셋(`3753.95` `0.654→0.960`)은 직전 체크(`3748.38`)가 `scale_sig/scale=0.0411 <= 0.06`이었으나 `grav 3.90°`, `ba 0.54`, `w_scale 0.851`로 불일치; (2) `floor13_1` 3건(`0.31~0.54 m`, `1.1~4.3°`) 및 `apt1_3` 5건(`0.31~0.94 m`, `0.7~1.9°`) 모두 **저-yaw 동일 장소 스케일 드리프트**; (3) `apt1_1/apt1_3/apt2_1` `ate6`·`scale(1.03~1.09)` 상승.
       - *다음 단계:* `config/ugv_wheel_imu_mono.cfg` 반영 전, 잔여 UGV 17종(OpenLORIS 14 + `cid_apartment3_1`/`cid_office_1`/`cid_office_3`)으로 `wrel_vg` 검증 필요.
+    - **스케일 바이어스 분리 분석 + `vi.gate_wheel_agree` (`8f513ea`) + `val_cid_wg_ab` (7건, `build_snap/run_seq_wg`):**
+      - *스케일 바이어스 원인:* CID-SIMS 7종 직진 `v_wh/v_gt = 0.972~0.991`(레버암 보정 `0.984~1.004`)으로 원본 휠·`wrel` 수식은 정상. `wheel.rel`이 드리프트를 소폭 눌러 `w_scale`을 `vi.realign_min=0.08` 데드밴드 안(`1.024~1.052`)에 붙들어 두면서 `vi realign`을 억제했고, 인접 KF쌍 `wheel.rel`만으로는 `−4~−5%` 축소 맵을 `~1.00`까지 끌어올리지 못함. *(부수 관찰: `dp_wheel_base` vs `dp_gt_base`에 `+1.4~+2.2°` 각도 바이어스 존재.)*
+      - *`vi vs w_scale` 교차 검증 (333쌍):* `|log(vi/w)|` `p50=0.045, p90=0.142, p95=0.219`. CID-SIMS VI/스케일 리셋 6건이 100% 분리(오탐 4건 `|log(w)|<=0.163, |log(v/w)|>=0.263` vs 실제 붕괴 2건 `|log(w)|>=0.453`). opt-in **`vi.gate_wheel_agree`** 구현·푸시(`8f513ea`, `ctest 7/7`, `office1-4` 바이트 동일).
+      - *`val_cid_wg_ab` 결과 (`BASE = wheel.rel=1+adapt=1+vi.gate_max_sig=0.06+nonpos_consist=2+gate_wheel_agree=0.20`):*
+        - **`wg` (`apt1_3`):** `rst 16→15`(잔존 VI 리셋 `3753.95` 제거, **`vi gate wheel-disagree ignored` 2회**, **VI/스케일 리셋 0건**), `cov 0.80→0.81`, FA `5/132(3.8%)` 유지.
+        - `wg_rm05` (`vi.realign_min=0.05`, **기각**): `apt1_3` FA `3.8%→9.0%(20/223, max 1.565 m)`, `apt2_1` `ate6 0.069→0.114`, `floor13_1` `rst 3→4, scale 1.066→1.266`.
+        - **`wg_span4` (`wheel.rel_span=4`, 채택 후보):** `apt1_1` `rst 1, cov 0.96, FA 0/95(0.0%), scale 1.033→1.007, sdrift90 2.7→1.3%(−52%), rpe1 2.92→2.48%, ate6 0.074→0.060` / `apt2_1` `rst 7, FA 0/62(0.0%), scale 1.093→1.048, sdrift90 1.7→1.0%(−41%), rpe5 2.15→1.56%, rpe10 2.42→0.46%` (단 `rpe1 3.73→4.54%, ate6 0.069→0.095, cov 0.86→0.81`).
+      - *진행 중:* 잔여 UGV 19종(전체 21/21)으로 `val_ugv_wg_span4` 최종 검증 중.
 - [ ] **`[잔여 과제]` Cold-start / 재정렬 한계 ([`docs/cold_start.md` §13](cold_start.md)):** 초기·구간 스케일 오차(3~8%), 저여기 중력 check 신뢰성, Local BA 고정 KF 스케일 구속 해제 부작용, 저가속 로봇 초기화 가드 일반화, M7 섭동 cold-start vs reset episode 분리 집계.
 - [ ] **`[개선 여지]` Sparse Stereo 잔여 과제 (`stereo.enable=1`):**
   - **`stereo_klt_gate()`와 `stereo_depth()` 중복 제거:** `st_pyr_r_` frame-id 캐시 재사용, `method=epi`일 때 gate `epi` 옵션, KF 미채택 프레임 `stereo_depth()` 호출 비율 점검.
