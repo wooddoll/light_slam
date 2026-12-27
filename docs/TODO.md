@@ -118,9 +118,14 @@
         - `cid_apartment1_3`: **`rst 17→15`**, **`cov 0.74→0.78`**, FA **`8/55→6/140(4.3%)`**, `rpe5 2.86→2.78%` (`rpe1 4.55→5.15%`, `ate6 0.089→0.100`).
         - `cid_apartment2_1`: `rst 8→8`, **`cov 0.79→0.81`**, FA **`0/34→0/49(0.0%)`**, **`rpe1 3.60→3.37%`**, **`ate6 0.067→0.055 m`**, `sc 1.015→1.012`.
         - `cid_floor13_1`: `rst 5→5`, FA **`2/12→0/8(0.0%, max 0.198 m)`**, `rpe1 5.59→5.58%`, `ate6 0.488→0.487`.
-      - → wheel-metric `ugv_wheel_imu_mono.cfg`에 **`submap.merge_sim3 = 0` 채택 권장**.
-    - **2차 원인 확정 (`tracking lost` 직전 `timing.csv` 해부):** `apt1_3`(16건)·`apt2_1`(6건) 모두 `n_kp=800`, `new_mp=35~114`로 충분한데 **`flow90=15~39 px`에서 `n_klt_inl`이 `11~25`로 급감** (`ugv_wheel_imu_mono.cfg`는 `klt.own_win=15`, `klt.revive=0`, `track.svo_align=0`, `kfcull.cell_protect=0`, `track.dyn_mask=1`).
-    - **다음 후보:** ① `ugv_wheel_imu_mono.cfg`에 `submap.merge_sim3 = 0` 반영, ② `apt1_3`·`apt2_1` 대상 **`klt.own_win=21` / `klt.revive=1` / `track.svo_align=2` / `track.dyn_mask=0` / `wheel.rel=1`** 표적 A/B.
+      - → **`config/ugv_wheel_imu_mono.cfg` 반영·푸시 완료 (`c7cfc3b`).**
+    - **2차 원인 확정 (`tracking lost` 직전 `timing.csv` 해부):** `apt1_3`(16건)·`apt2_1`(6건) 모두 `n_kp=800`, `new_mp=35~114`로 충분한데 **`flow90=15~39 px`에서 `n_klt_inl`이 `11~25`로 급감**.
+    - **표적 KLT/트래킹 5종 A/B (`val_cid_klt`, 10건, `build_snap/run_seq_59643bc`, `submap.merge_sim3=0`, `sys.async=0`):**
+      - *기준선 (`base_nosim3`):* `apt1_3` `rst 15, cov 0.78, FA 6/140(4.3%), rpe1 5.15%, ate6 0.100, sd90 8.1%` / `apt2_1` `rst 8, cov 0.81, FA 0/49(0.0%), rpe1 3.37%, ate6 0.055, sc 1.012`.
+      - **`revive` (`klt.revive=1`):** `FA 0/188(0.0%)`, `apt1_3` `rpe1 4.88%/sd90 4.7%` 개선, 단 `apt2_1 ate6 0.055→0.255 m`(`rst 16/8`).
+      - **`wrel` (`wheel.rel=1+adapt=1`):** **`apt1_3 sd90 8.1→2.6%`·`rpe1 4.50%`·`ate6 0.090`**, `apt2_1 rst 7/cov 0.86/sd90 1.7%/FA 0/56`, 단 `apt1_3 rst 15→19`(`FA 9/194`).
+      - `svo2`: `apt2_1 rst 7`, 단 `scale 0.725/ate6 0.169`, `apt1_3 rst 17`. `win21`: `apt2_1 rst 6`, 단 `apt1_3 rst 21`, `ms +78%`. `nodyn`: `apt1_3 rst 13`, 단 `FA 15/228(6.6%)/ate6 0.175`.
+      - **판정:** 단일 5종 모두 양쪽 동시 승리 미달 → **`ugv_wheel_imu_mono.cfg`는 `c7cfc3b` 유지.** *(후속 여지: `wrel`의 `sd90 −68%` 효과와 `apt1_3` 리셋 증가 원인 점검.)*
 - [ ] **`[잔여 과제]` Cold-start / 재정렬 한계 ([`docs/cold_start.md` §13](cold_start.md)):** 초기·구간 스케일 오차(3~8%), 저여기 중력 check 신뢰성, Local BA 고정 KF 스케일 구속 해제 부작용, 저가속 로봇 초기화 가드 일반화, M7 섭동 cold-start vs reset episode 분리 집계.
 - [ ] **`[개선 여지]` Sparse Stereo 잔여 과제 (`stereo.enable=1`):**
   - **`stereo_klt_gate()`와 `stereo_depth()` 중복 제거:** `st_pyr_r_` frame-id 캐시 재사용, `method=epi`일 때 gate `epi` 옵션, KF 미채택 프레임 `stereo_depth()` 호출 비율 점검.
