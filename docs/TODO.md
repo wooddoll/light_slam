@@ -15,10 +15,11 @@
 - [ ] **`[후속 검증]` 최근 채택 프리셋 · 커밋 미검증 범위:**
   - UAV 섭동 **seed 3·4**(추가 50회) — `bed1fde` · `88a2ce9` · `1983c51` 및 `m3_all`(`f89f1e0`) 통합 회귀 확인.
   - 자식 프리셋 검증: `uav_imu_mono_tof.cfg`(ToF 실측/모의 검증 시), `ugv_wheel_imu_{stereo,tof,lidar}.cfg`(`f698114` 상속 확인).
-- [ ] **`[개선 여지]` UGV / CID-SIMS 잔여 `tracking lost` 및 `reloc` 안정화 (현재 27/28건 리셋 전원 `tracking lost`):**
-  - **대변위 광류 이탈:** `apt1_3`·`apt2_1`에서 `n_kp=800`, `new_mp=35~114`로 충분한데 `flow90=15~39 px`에서 `n_klt_inl`이 `11~25`로 급감 → IMU/휠 초기 예측 보강, 고-`flow90` 적응형 탐색 창/피라미드, `klt.revive` 튜닝 검토.
-  - **약한 `reloc submap` 재시도:** `38~40`-inlier 복원 직후 `0.03~2.1 s` 내 재리셋 방지(최소 inlier/쿨다운 히스테리시스).
-  - **휠-IMU 각도 바이어스 및 `vi realign` 반복:** `dp_wheel_base` vs `dp_gt_base` 간 `+1.4~+2.2°` 각도 바이어스(`T_base_imu` yaw / `imu_td`) 점검; `cid_office_3`·`office_1` 잔여 스케일 드리프트(0.33~0.39 m)에 대해 `vi.realign_lineage` 또는 `realign` 쿨다운/상한 검토.
+- [ ] **`[개선 여지]` UGV / CID-SIMS 잔여 `tracking lost` 및 드리프트 완화 (현재 27/28건 리셋 전원 `tracking lost`):**
+  - **대변위 광류 이탈:** `apt1_3`·`apt2_1`·`floor13_1`에서 `n_kp=800`, `new_mp=35~114`로 충분한데 `flow90=15~39 px`에서 `n_klt_inl`이 `11~25`로 급감 → `track.wheel_pred=1` + `klt.pred` 연계로 초기 광류 예측 보강, 고-`flow90` 프레임 한정 조대 피라미드 레벨/적응형 탐색 창(상시 `win=21` +78% 비용 회피), `klt.revive` 튜닝 검토.
+  - **약한 `reloc submap` 핑퐁 방지:** `apt1_3`에서 `38~40`-inlier 복원 직후 `0.03~2.1 s` 내 재리셋 반복 → 최소 inlier 상향(50+) 또는 복원 실패 직후 짧은 쿨다운/히스테리시스 적용.
+  - **CID-SIMS 휠–IMU 각도 바이어스(`+1.4°~+2.2°`) 점검:** `dp_wheel_base` vs `dp_gt_base` 간 공통 양의 각도 편차(`med|ang|=2.35~2.79°`) → `T_base_imu` yaw 또는 `imu_td` 오프셋 확인으로 `wheel.rel` 정합성 개선.
+  - **반복 `vi realign` 전체 맵 스케일링 완화:** `cid_office_3` 40~80s 축소(`−15%`) 구간처럼 `vi realign` 반복으로 `t_old`↔`t_new` 드리프트(`0.33~0.39 m`)가 남는 현상 → `vi.realign_lineage=1` 또는 `vi realign` 쿨다운/상한 A/B.
 - [ ] **`[잔여 과제]` Cold-start / 재정렬 한계 ([`docs/cold_start.md` §13](cold_start.md)):** 초기·구간 스케일 오차(3~8%), 저여기 중력 check 신뢰성, Local BA 고정 KF 스케일 구속 해제 부작용, 저가속 로봇 초기화 가드 일반화, M7 섭동 cold-start vs reset episode 분리 집계.
 - [ ] **`[개선 여지]` Sparse Stereo 잔여 과제 (`stereo.enable=1`):**
   - **`stereo_klt_gate()`와 `stereo_depth()` 중복 제거:** `st_pyr_r_` frame-id 캐시 재사용, `method=epi`일 때 gate `epi` 옵션, KF 미채택 프레임 `stereo_depth()` 호출 비율 점검.
