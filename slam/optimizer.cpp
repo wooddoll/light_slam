@@ -267,7 +267,7 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
                 poses[ki].reset(new PoseBlock), poses[ki]->set(ki->T_cw), is_free[ki] = false;
                 prob.AddParameterBlock(poses[ki]->x, 7, &pman);
             }
-            const bool fi = !is_free[ki];
+            const bool fi = !is_free[ki] || (imu_scope && !imu_scope->count(ki));
             double *vi = vb_of(ki, fi), *vj = vb_of(kj, false);
             ceres::LossFunction *iloss = imu->imu_huber > 0.0 ? new ceres::HuberLoss(imu->imu_huber) : nullptr;
             prob.AddResidualBlock(new ImuCost(pre, imu->T_bc, imu->G), iloss, poses[ki]->x, vi, poses[kj]->x, vj);
@@ -380,7 +380,7 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
     for (auto &kv : poses)
         if (is_free[kv.first]) kv.first->T_cw = kv.second->get();
     for (auto &kv : vbs)
-        if (is_free[kv.first]) {
+        if (is_free[kv.first] && (!imu_scope || imu_scope->count(kv.first))) {
             const auto &d = kv.second;
             if (!std::all_of(d.begin(), d.end(), [](double v) { return std::isfinite(v); })) continue;
             kv.first->v = Vec3(d[0], d[1], d[2]), kv.first->ba = Vec3(d[3], d[4], d[5]), kv.first->bg = Vec3(d[6], d[7], d[8]);
@@ -640,7 +640,8 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
                 if (idt > imu->max_dt && imu->cull_bridge_rot_only) rot_only_cams.insert(ki);
             }
             if (idt <= imu->max_dt) rot_only_cams.erase(ki);
-            const bool fi = !is_free[ki];
+            // Predecessor outside imu_scope has no incoming IMU factor; keep its v/ba/bg fixed as a boundary.
+            const bool fi = !is_free[ki] || (imu_scope && !imu_scope->count(ki));
             if (is_old_j) st.n_imu_old_fac++;
             if (fi) {
                 st.n_imu_bnd++;
@@ -1210,7 +1211,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
     for (auto &kv : ci)
         if (is_free[kv.first]) kv.first->T_cw = pose_of(kv.first);
     for (auto &kv : vbi)
-        if (is_free[kv.first]) {
+        if (is_free[kv.first] && P.vbs[kv.second].free) {
             const auto &vb = P.vbs[kv.second];
             const double *d = vb.x;
             if (!std::all_of(d, d + 9, [](double v) { return std::isfinite(v); })) continue;
