@@ -631,7 +631,45 @@ void System::try_merge_submaps(KeyFrame *kf)
 
             const int old_id = sm->id;
             const size_t old_kfs = sm->map.n_keyframes();
-            map_.merge_from(sm->map, T_no, s_no);
+            const size_t active_kfs = map_.n_keyframes();
+            const bool into_old = p_.submap_merge_into_larger && old_kfs > active_kfs;
+            double logged_scale = s_no;
+            if (into_old) {
+                const double s_on = 1.0 / s_no;
+                const Mat3 R_on = T_no.R.transpose();
+                const Vec3 t_on = -s_on * (R_on * T_no.t);
+                const SE3 T_on(R_on, t_on);
+                logged_scale = s_on;
+                map_.transform_sim3(T_on, s_on);
+                for (auto &c : cands_) {
+                    c.X = s_on * (R_on * c.X) + t_on;
+                    c.normal = R_on * c.normal;
+                    c.min_dist *= s_on;
+                    c.max_dist *= s_on;
+                }
+                if (bg_ctx_) {
+                    bg_frame_s_ *= s_on;
+                    bg_frame_R_ = R_on * bg_frame_R_;
+                    bg_frame_change_ = true;
+                    bg_frame_what_ = "submap merge";
+                } else {
+                    auto fix_pose = [&](SE3 &T) {
+                        const Mat3 Rd = T.R * R_on.transpose();
+                        T = SE3(Rd, s_on * T.t - Rd * t_on);
+                    };
+                    fix_pose(cur_.T_cw);
+                    fix_pose(last_.T_cw);
+                    vel_.t *= s_on;
+                    gb_R_wb_ = R_on * gb_R_wb_;
+                    fr_ok_ = false;
+                }
+                map_.merge_from(sm->map, SE3(), 1.0);
+                if (!bg_ctx_)
+                    out_->event("frame change at %.6f: submap merge (active->%d), scale %.4f, %zu kfs -> %zu kfs\n",
+                                kf->t, old_id, s_on, active_kfs, old_kfs);
+            } else {
+                map_.merge_from(sm->map, T_no, s_no);
+            }
             submaps_.erase(submaps_.begin() + si);
             merge_cand_streak_ = 0;
             merge_cand_submap_id_ = -1;
@@ -657,11 +695,13 @@ void System::try_merge_submaps(KeyFrame *kf)
             }
             n_submap_merges_++;
             if (p_.submap_merge_sim3)
-                out_->event("submap merge at %.6f: merged submap %d (%zu kfs) into %d (%zu total kfs, inl=%zu, scale=%.3f)\n",
-                            kf->t, old_id, old_kfs, active_submap_id_, map_.n_keyframes(), pr.inliers.size(), s_no);
+                out_->event("submap merge at %.6f: merged submap %d (%zu kfs) into %d (%zu total kfs, inl=%zu, scale=%.3f%s)\n",
+                            kf->t, old_id, old_kfs, active_submap_id_, map_.n_keyframes(), pr.inliers.size(), logged_scale,
+                            into_old ? ", dir=active->old" : "");
             else
-                out_->event("submap merge at %.6f: merged submap %d (%zu kfs) into %d (%zu total kfs, inl=%zu)\n",
-                            kf->t, old_id, old_kfs, active_submap_id_, map_.n_keyframes(), pr.inliers.size());
+                out_->event("submap merge at %.6f: merged submap %d (%zu kfs) into %d (%zu total kfs, inl=%zu%s)\n",
+                            kf->t, old_id, old_kfs, active_submap_id_, map_.n_keyframes(), pr.inliers.size(),
+                            into_old ? ", dir=active->old" : "");
             return;
         }
     }

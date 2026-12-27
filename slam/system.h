@@ -348,6 +348,7 @@ struct SystemParams {
     bool submap_merge = true;
     int submap_merge_scale_ok = 0;  // merge only after a VI check confirmed the active map's scale (2: the latest check)
     bool submap_merge_sim3 = false;  // 5-DoF Sim3-gravity submap merge (aligns old submap scale to active map at junction)
+    bool submap_merge_into_larger = false;  // when old submap has more KFs, transform active map into old submap frame instead of shrinking old
     // Hardware configuration capability keys (used by Config::validate() for sensor gating)
     std::string hw_camera = "auto";  // auto | mono | stereo
     std::string hw_imu = "auto";     // auto | 0 | 1
