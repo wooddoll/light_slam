@@ -702,6 +702,8 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     vi_last_wcheck_ = 0;
     vi_last_realign_t_ = -1e18;
     vi_realign_count_ = 0;
+    last_flow_p90_ = 0.0;
+    klt_pre_sync_n_ = -1;
                 vi_check_after_t_ = cur_.t;
                 vi_next_check_ = cur_.t + std::max(p_.vi_check_s, p_.vi_init_s);
                 trigger_vi_gap_rec(kf->t, "reloc_lost");
@@ -758,13 +760,19 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                 did_async_kf = true;
                 out_->value("lm_ms", ms_since(t2));
             } else {
+                if (p_.kf_sync_mps == 2) {
+                    int pre_n = 0;
+                    for (size_t i = 0; i < cur_.mps.size(); i++)
+                        if (cur_.mps[i] && !cur_.mps[i]->bad && !cur_.outlier[i]) pre_n++;
+                    klt_pre_sync_n_ = pre_n;
+                }
                 run_kf_backend(kf);
                 out_->value("lm_ms", ms_since(t2));
                 // Default (off) is deliberate: points triangulated in this keyframe enter the KLT seeds
                 // only after the next keyframe's local-map search finds them again, which screens
                 // short-baseline points before pose-only tracking relies on them. Syncing here
                 // collapsed V2_03 in 7/10 perturbed runs (reports/M2.md 6.3).
-                if (p_.kf_sync_mps)  // same Features: indices agree
+                if (p_.kf_sync_mps > 0)  // same Features: indices agree
                     for (size_t i = 0; i < cur_.mps.size(); i++) {
                         MapPoint *p = kf->mps[i];
                         cur_.mps[i] = p && !p->bad ? p : nullptr;
@@ -1244,6 +1252,8 @@ void System::reset(const std::string &reason)
     vi_last_wcheck_ = 0;
     vi_last_realign_t_ = -1e18;
     vi_realign_count_ = 0;
+    last_flow_p90_ = 0.0;
+    klt_pre_sync_n_ = -1;
     // init.reuse_s: the recent keyframe frames (and this one, which was extracted) restart the
     // initialization at once; a reference too far away fails its match count and restarts as usual
     init_buf_.clear();

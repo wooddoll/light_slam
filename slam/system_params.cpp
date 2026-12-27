@@ -61,6 +61,8 @@ void SystemParams::declare(Config *c)
     c->declare("klt.kernel", "opencv", "M7-6 KLT tracker: opencv | own (float32 IC-LK + Arena)");
     c->declare("klt.photo", "none", "M7-6 own KLT photometric invariance: none | mean_norm | affine");
     c->declare("klt.own_win", "11", "M7-6 own KLT odd patch width (5..21, default 11)");
+    c->declare("klt.own_win_hi", "0", "adaptive own KLT odd patch width (5..21) when prev flow_p90 >= klt.hi_flow_px (0 = off)");
+    c->declare("klt.hi_flow_px", "12.0", "klt.own_win_hi: prev frame flow_p90 threshold (px)");
     c->declare("front.feat_kernel", "opencv", "M7-7 GFTT+BRIEF extractor: opencv | own (float32/Arena active-octave)");
     c->declare("front.grav_brief", "0", "gravity-aligned BRIEF patch rotation in own feat_kernel (0 = upright)");
     c->declare("track.dyn_mask", "0", "8x6 grid clustered-outlier dynamic object masking (1 = on)");
@@ -225,7 +227,7 @@ void SystemParams::declare(Config *c)
     c->declare("klt.gain_max", "0", "klt.gain: skip the correction when |gain - 1| exceeds this, so a large exposure jump fails KLT and goes to the map search (0 = no limit)");
     c->declare("img.eq", "0", "brightness normalization before detection and KLT: 0 none, 1 per-frame equalizeHist, 2 one-pass lagged LUT (vio_test HISTLAG_S4E: 4x4-subsampled histogram, EMA)");
     c->declare("img.eq_ema", "0.5", "img.eq 2: histogram EMA weight of the previous frames");
-    c->declare("kf.sync_mps", "0", "after local mapping, the new keyframe's map points (new, fused, BA outliers removed) become the frame's matches, so KLT tracks them (1 = on)");
+    c->declare("kf.sync_mps", "0", "after local mapping, the new keyframe's map points (new, fused, BA outliers removed) become the frame's matches, so KLT tracks them (0 = off, 1 = on, 2 = on without inflating klt_seed_n_)");
     c->declare("klt.fallback", "0", "keyframe frame tracking fails although the KLT pose held (>= klt.min inliers): keep the KLT pose, no keyframe (1 = on)");
     c->declare("klt.carry", "1", "keep KLT tracks the ORB keyframe frame did not re-match, if they fit its pose (1 = on)");
     c->declare("klt.predict", "1", "KLT initial flow from the motion-model pose (1 = on)");
@@ -479,6 +481,8 @@ SystemParams SystemParams::from(const Config &c)
     p.klt_kernel = c.str("klt.kernel");
     p.klt_photo = c.str("klt.photo");
     p.klt_own_win = c.integer("klt.own_win");
+    p.klt_own_win_hi = c.integer("klt.own_win_hi");
+    p.klt_hi_flow_px = std::max(0.0, c.num("klt.hi_flow_px"));
     if (p.klt_kernel != "opencv" && p.klt_kernel != "own") throw std::runtime_error("klt.kernel: opencv | own");
     if (p.klt_photo != "none" && p.klt_photo != "mean_norm" && p.klt_photo != "affine") throw std::runtime_error("klt.photo: none | mean_norm | affine");
     p.gftt_p.kernel = c.str("front.feat_kernel");
@@ -718,7 +722,7 @@ SystemParams SystemParams::from(const Config &c)
     p.klt_carry = c.integer("klt.carry") != 0;
     p.klt_fallback = c.integer("klt.fallback") != 0;
     p.klt_seed_radius = c.num("klt.seed_radius");
-    p.kf_sync_mps = c.integer("kf.sync_mps") != 0;
+    p.kf_sync_mps = std::max(0, std::min(2, c.integer("kf.sync_mps")));
     p.img_eq = c.integer("img.eq");
     p.klt_gain = c.integer("klt.gain") != 0;
     p.klt_gain_max = c.num("klt.gain_max");

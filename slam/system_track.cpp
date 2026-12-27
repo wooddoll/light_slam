@@ -86,7 +86,7 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
     const int fbl = p_.klt_fb_levels >= 0 ? std::min(p_.klt_fb_levels, p_.klt_levels) : p_.klt_levels;
     if (p_.klt_kernel == "own") {
         kern::KltOptions ko;
-        ko.win = p_.klt_own_win;
+        ko.win = (p_.klt_own_win_hi > p_.klt_own_win && last_flow_p90_ >= p_.klt_hi_flow_px) ? p_.klt_own_win_hi : p_.klt_own_win;
         ko.max_level = p_.klt_levels;
         ko.max_iters = p_.klt_iters;
         ko.count_ops = (p_.ba.kernel == "f32c" || p_.pose_kernel == "f32c");
@@ -232,18 +232,24 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
             }
         }
     }
-    if (p_.vi_zupt) {
+    if (p_.vi_zupt || p_.klt_own_win_hi > 0) {
         bool small = false;
         if (flow.size() >= 10) {
             // quantile of the track flow: the median stays small while driving towards a far scene
             // (OpenLORIS cafe1-2), the peripheral tracks do not
             std::sort(flow.begin(), flow.end());
-            const size_t iq = std::min(flow.size() - 1, (size_t)(p_.vi_zupt_q * flow.size()));
-            small = flow[iq] < p_.vi_zupt_px;
-            out_->value("flow_med", flow[flow.size() / 2]);
-            out_->value("flow_p90", flow[std::min(flow.size() - 1, flow.size() * 9 / 10)]);
+            const double fp90 = flow[std::min(flow.size() - 1, flow.size() * 9 / 10)];
+            last_flow_p90_ = fp90;
+            if (p_.vi_zupt) {
+                const size_t iq = std::min(flow.size() - 1, (size_t)(p_.vi_zupt_q * flow.size()));
+                small = flow[iq] < p_.vi_zupt_px;
+                out_->value("flow_med", flow[flow.size() / 2]);
+                out_->value("flow_p90", fp90);
+            }
+        } else if (p_.klt_own_win_hi > 0) {
+            last_flow_p90_ = 0.0;
         }
-        if (small && (p_.vi_zupt_acc_std > 0 || p_.vi_zupt_gyr_max > 0)) {
+        if (p_.vi_zupt && small && (p_.vi_zupt_acc_std > 0 || p_.vi_zupt_gyr_max > 0)) {
             const double t_win = cur_.t - std::max(0.2, p_.vi_zupt_s);
             Vec3 am = Vec3::Zero(), a2 = Vec3::Zero(), gm = Vec3::Zero();
             int n_imu = 0;
@@ -268,10 +274,12 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
                 if (p_.vi_zupt_gyr_max > 0 && gyr_norm >= p_.vi_zupt_gyr_max) small = false;
             }
         }
-        if (!small) zupt_since_ = -1;
-        else if (zupt_since_ < 0) zupt_since_ = cur_.t;
-        zupt_still_ = small && cur_.t - zupt_since_ >= p_.vi_zupt_s;
-        out_->value("still", zupt_still_ ? 1 : 0);
+        if (p_.vi_zupt) {
+            if (!small) zupt_since_ = -1;
+            else if (zupt_since_ < 0) zupt_since_ = cur_.t;
+            zupt_still_ = small && cur_.t - zupt_since_ >= p_.vi_zupt_s;
+            out_->value("still", zupt_still_ ? 1 : 0);
+        }
     }
     f->kpu = cam_.undistort(f->kps);
     f->grid.assign(Features::GW * Features::GH, {});
@@ -427,7 +435,8 @@ void System::klt_seed(bool fresh)
     }
     klt_carry_mps_.clear();
     if (fresh) {
-        klt_seed_n_ = n_mp;
+        klt_seed_n_ = (p_.kf_sync_mps == 2 && klt_pre_sync_n_ >= 0) ? klt_pre_sync_n_ : n_mp;
+        klt_pre_sync_n_ = -1;
         if (p_.klt_revive > 0) {
             if (p_.klt_kernel == "own") klt_kf_own_pyr_ = klt_own_pyr_;
             else klt_kf_pyr_ = klt_pyr_;

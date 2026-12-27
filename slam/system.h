@@ -98,7 +98,7 @@ struct SystemParams {
     double klt_gain_max = 0;      // skip the gain when |g - 1| is above this (0 = no limit)
     int img_eq = 0;               // brightness normalization: 0 none, 1 equalizeHist, 2 lagged LUT
     double img_eq_ema = 0.5;
-    bool kf_sync_mps = false;     // new keyframe's map points become the frame's matches
+    int kf_sync_mps = 0;          // 0 = off, 1 = sync new KF points into cur_.mps, 2 = sync without inflating klt_seed_n_
     bool klt_seed_local = false;  // seeded re-find fails: search the local map at the KLT pose
     bool klt_carry = true;        // keep KLT tracks the ORB frame did not re-match (if they fit its pose)
     bool klt_predict = true;      // initial flow from the motion-model pose
@@ -306,6 +306,8 @@ struct SystemParams {
     std::string klt_kernel = "opencv";  // opencv | own
     std::string klt_photo = "none";     // none | mean_norm | affine
     int klt_own_win = 11;
+    int klt_own_win_hi = 0;       // adaptive own KLT patch width when prev flow_p90 >= klt_hi_flow_px (0 = off)
+    double klt_hi_flow_px = 0.0;  // flow_p90 threshold (px) for klt_own_win_hi
     // M7-8: own camera undistortion (RADTAN/KB4) & Lambda Twist P3P (default opencv)
     std::string cam_kernel = "opencv";  // opencv | own
     bool cam_kb4_lut = false;           // 1D 1024-entry float32 KB4 undistort LUT (4 KB, default off)
@@ -650,6 +652,8 @@ private:
     std::vector<Vec2> klt_kpu_;        // undistorted klt_pts_
     std::vector<Vec3> klt_snap_X_;     // sys.async: thread-local snapshot of klt_mps_[i]->X (race-free KLT frames)
     int klt_seed_n_ = 0;               // tracks with map points at the last keyframe frame
+    int klt_pre_sync_n_ = -1;          // kf.sync_mps=2: pre-sync inlier count preserved as klt_seed_n_
+    double last_flow_p90_ = 0.0;       // previous frame's 90th-percentile KLT flow (px) for klt.own_win_hi
     // KLT tracks of the frame before ORB was extracted (carried over if ORB does not re-find them)
     std::vector<cv::Point2f> klt_carry_pts_;
     std::vector<Vec2> klt_carry_kpu_;
