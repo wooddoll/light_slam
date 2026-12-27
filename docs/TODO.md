@@ -43,7 +43,11 @@
         - `hyb10_of_mok` (`V2_03` 클린): 리셋 **`4→3`**, merge scale `0.486→1.015`, 루프 FA **`6/43(14.0%)→0/24(0.0%, max 0.101 m)`**.
         - `hyb16_vg_mok` (`V2_03` 클린): 리셋 `4→4`, merge `0`, 루프 FA **`14/38(36.8%)→0/26(0.0%, max 0.062 m)`**.
         - `of_p_o4s2_mok` (`V2_03` 섭동 최악 seed): 리셋 **`2→1`**, merge scale `0.545→0.870`, 루프 FA **`31(max 1.493 m)→0/34(0.0%, max 0.270 m)`**, `ate6 0.161→0.130 m`.
-    - **최종 판정 · 다음 후보:** 두 회귀 원인(`dangling vb` 버그 → `6362e88`, 조기 불량 `submap merge` → `submap.merge_scale_ok=1`)이 **모두 규명·해소**됨(프리셋은 전체 검증 전까지 미변경·opt-in 유지). 후속: ① `6362e88` + **`hyb10_ak05_of + vi.gate_max_sig=0.06 + vi.gate_nonpos_consist=2 + submap.merge_scale_ok=1`** 전체 UAV 클린 16 + 섭동 50(+ UGV 21) 채택 검증, ② `submap.merge_scale_ok=1` 단독(기준선 대비) A/B.
+    - **`submap.merge_scale_ok=1` 단독 A/B (`val_mok_solo`, `build_snap/run_seq_6362e88`, 기준선 87건 전수 스캔 → merge 발생 9건만 재실행, 나머지 78건 바이트 동일):**
+      - *UAV 클린 16:* merge `0/16` (16/16 바이트 동일).
+      - *UAV 섭동 50 (`5`건 영향: `V2_03` `o0_s2/o1_s2/o3_s1/o4_s1/o4_s2`):* 리셋 **`38→37`**(`o1_s2: 2→1`), **루프 FA `47/1,967(2.4%, max 0.783 m)→0/1,812(0.0%)`**, merge scale `0.52~0.81→0.93~1.03`. 지표 전면 개선: `o1_s2 rpe1 4.54→3.38% / rpe5 2.63→1.98% / ate6 0.133→0.125`, `o3_s1 rpe1 4.76→3.80% / rpe5 2.70→1.90%`, `o4_s1 ate6 0.152→0.122 / rpe10 1.81→1.44%`, `o4_s2 rpe1 3.87→3.60% / rpe5 2.66→2.24%`, `o0_s2 rpe1 2.98→2.76%`. → **`uav_imu_mono.cfg` 채택 권장(무손실)**.
+      - *UGV 클린 21 (`OpenLORIS 14` merge `0/14` 동일, `CID-SIMS 4`건 영향):* 리셋 **`33→31`**(`apt1_3 17→16`, `apt2_1 8→7`), 루프 FA **`14/188(7.4%)→5/248(2.0%)`**(`apt1_3 8/55→1/98`, `floor13_1 2/12→0/2`, `apt2_1 0/34→0/61`, `apt1_1 4/87→4/87`). 단 `apt1_3`는 여전히 `scale=[0.802, 0.585, 1.613]`으로 `rpe1 5.79→7.89% / ate6 0.123→0.186` 상승(`scale 1.054→1.026`), `apt2_1` `rpe1 4.41→5.02% / ate6 0.070→0.075` → UGV 프리셋 반영은 보류.
+    - **최종 판정 · 다음 후보:** 두 회귀 원인(`dangling vb` 버그 → `6362e88`, 조기 불량 `submap merge` → `submap.merge_scale_ok=1`)이 **모두 규명·해소**됨(프리셋 반영 대기). 후속: ① `uav_imu_mono.cfg`에 `submap.merge_scale_ok=1` 반영 여부 결정, ② `6362e88` + `hyb10_ak05_of + vi.gate_max_sig=0.06 + vi.gate_nonpos_consist=2 + submap.merge_scale_ok=1` 전체 UAV 클린 16 + 섭동 50 채택 검증.
 - [ ] **`[후속 검증]` `bed1fde` · `88a2ce9` · `1983c51` · `7117c7d`/`9b95557` 미검증 범위:**
   - UAV 섭동 **seed 3·4**(추가 50회) — `bed1fde` · `88a2ce9` · `1983c51` 통합 회귀 확인.
   - `uav_imu_mono.cfg` 상속 프리셋(`uav_imu_stereo.cfg`·`uav_imu_mono_tof.cfg`) 및 `ugv_wheel_imu_mono.cfg` 상속 프리셋(`ugv_wheel_imu_stereo.cfg`·`ugv_wheel_imu_tof.cfg`·`ugv_wheel_imu_lidar.cfg`) 검증.
