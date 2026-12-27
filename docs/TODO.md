@@ -12,11 +12,25 @@
 
 이미 구현·완료(`DONE.md`)됐으나 알려진 결함이 남아 있거나, 기대와 다르게 결과가 나와 구현 버그 점검 또는 개선이 필요한 항목이다.
 
-- [ ] **`[개선 여지]` UGV / CID-SIMS 잔여 `tracking lost` 및 드리프트 완화 (현재 27/28건 리셋 전원 `tracking lost`):**
-  - **대변위 광류 이탈:** `apt1_3`·`apt2_1`·`floor13_1`에서 `n_kp=800`, `new_mp=35~114`로 충분한데 `flow90=15~39 px`에서 `n_klt_inl`이 `11~25`로 급감 → `track.wheel_pred=1` + `klt.pred` 연계로 초기 광류 예측 보강, 고-`flow90` 프레임 한정 조대 피라미드 레벨/적응형 탐색 창(상시 `win=21` +78% 비용 회피), `klt.revive` 튜닝 검토.
-  - **약한 `reloc submap` 핑퐁 방지:** `apt1_3`에서 `38~40`-inlier 복원 직후 `0.03~2.1 s` 내 재리셋 반복 → 최소 inlier 상향(50+) 또는 복원 실패 직후 짧은 쿨다운/히스테리시스 적용.
-  - **CID-SIMS 휠–IMU 각도 바이어스(`+1.4°~+2.2°`) 점검:** `dp_wheel_base` vs `dp_gt_base` 간 공통 양의 각도 편차(`med|ang|=2.35~2.79°`) → `T_base_imu` yaw 또는 `imu_td` 오프셋 확인으로 `wheel.rel` 정합성 개선.
-  - **반복 `vi realign` 전체 맵 스케일링 완화:** `cid_office_3` 40~80s 축소(`−15%`) 구간처럼 `vi realign` 반복으로 `t_old`↔`t_new` 드리프트(`0.33~0.39 m`)가 남는 현상 → `vi.realign_lineage=1` 또는 `vi realign` 쿨다운/상한 A/B.
+- [ ] **`[개선 여지]` UGV / CID-SIMS 잔여 `tracking lost` 및 드리프트 완화 (현재 27/28건 리셋 전원 `tracking lost`; `wg_span2` `f698114` 유지):**
+  - **2026-12-27 1차 진단 및 기존 옵션 8종 전수 A/B 완료 (`build_snap/run_seq_wg`, `sys.async=0`, 기준 `val_ugv_wg_span2/wg_span2` `apt1_3 16 / apt2_1 8 / floor13_1 3`, FA `0/153`):**
+    - **대변위 광류 이탈 원인 확정:** 27건 중 `peak_f50 >= 10 px` 23건(med `19.1 px`), `>= 20 px` 12건. 원본 영상 + OpenCV KLT 실측 결과(`apt2_1 1677489130.57`, `apt1_3`), 회전 성분(`35–65 °/s` → `8–15 px`)이 아니라 `0.26 m` 레버암으로 근거리 벽(`~0.10–0.20 m`)을 스칠 때 발생하는 균일 수평 이동 **`20–37 px/frame` + 심한 블러(`lapVar = 14–36`, 최대 19프레임 연속)**가 원인.
+    - **`reloc submap` 핑퐁:** `wg_span2` 기준 `apt1_3` 7건 전원 `45–223` inliers(이전 `38–40` 대비 개선)이며 `3.9 s`~종료까지 유지.
+    - **CID-SIMS 휠–IMU 각도 바이어스:** `tools/cidsims_to_asl.py` 변환 정상(`SVD(T_CHtoW @ T_ItoC)`). 7종 전부 `dyaw ≈ 0.00°`(`−0.02°~+0.08°`), 직진 상수 편차 `a0 = +0.53°~+1.07°`(원본 `T_CHtoW`/`T_CLtoW` 잔류 외인성 오프셋), `wz` 기울기 `+6~+11 ms`(직접 비교 시 미반영 `imu_td = −9.76 ms`와 부호·크기 일치).
+    - **반복 `vi realign`:** `cid_office_3`(리셋 0 → 단일 lineage)에서 5회(`1.085–1.161`, 누적 `1.71×`) 발동하나 각 직후 `w_scale ≈ 0.98–1.00`으로 복귀하는 실제 국소 축소 보정임(`vi.realign_lineage=1` 미적용 대상).
+    - **기각된 기존 옵션 8종 (모두 `wg_span2` 유지):**
+      - `track.wheel_pred=1` (`val_cid_wpred_full` + `val_cid_track_ab`, 6종): `rst 28→26(−2)`·`sdrift90` 개선(`apt1_1/1_3/2_1`), **단 `office_3 ate6 0.106→0.298 m (+181%)`**, `rpe1 4.17→5.49%`, `sdrift90 4.5→7.9%`, Loop FA **`4/434 (0.9%, max 0.385 m) → 8/447 (1.8%, max 1.541 m / 5.06°)`**.
+      - `klt.fb_px=1.0` (`val_cid_fb10_lin`): `rst 27→33(+6)`, `floor13_1 ate6 0.489→0.942 m`, `sdrift90 6.5→23.2%`, FA `0/153→7/261(max 5.49°)`.
+      - `klt.levels=4` (`val_cid_track_ab` 96% + 오프라인): `40×30` 과조대(`130→128`, `161→155`), `apt1_3` 조기 리셋 `1677483409` 추가(`15 vs 15`).
+      - `klt.revive=1` (`val_cid_klt2` 부분): `apt2_1` `vi scale jump` 리셋 추가(기존 `ate6 0.055→0.255`와 동일).
+      - `kf.sync_mps=1` (`val_cid_klt2` 부분): `nklt50 130→255`, **단 `klt.kf_ratio=0.8` 연쇄 발동으로 `ms50 26.6→335.2 ms (12.6×)`**.
+      - `klt.fallback=1 + klt.fallback_min=30` (`val_cid_rec`): `wg_span2`와 100% 동일(no-op).
+      - `track.lost_frames=60` (`val_cid_rec`): `reloc lost: 0 recovered`(리셋 `1.3 s` 지연만 유발, `health scale drift 1.58–1.60`, FA `0/27→10/32 (31.2%)`).
+      - `vi.realign_lineage=1` (`val_cid_fb10_lin`, `apt1_3`): `rst 16→15`, `sim3 sdrift90 5.8→4.3%`, **단 metric `ate6 0.175→0.287 m (+64%)`**, `rpe1 6.40→7.01%`, FA `0/124→3/136(max 0.331 m)`.
+  - **남은 신규 알고리즘 후보 (기존 플래그 외 구현 필요):**
+    - 고-`flow_p90` 프레임 한정 적응형 `klt.own_win=21` (상시 `win=21` +78% 비용 회피).
+    - `kf.sync_mps=1`과 `klt.kf_ratio` 분리(`klt_seed_n_`에 신규 삼각측량 점 미포함 또는 KF 하한 유지) — `12.6×` 비용 폭발 없이 `nklt50 2×` 활용.
+    - `cid_office_3`처럼 단일 lineage에서 지속 발생하는 국소 축소(`1.08–1.16×` 반복) 자체를 억제하는 `vi realign` 쿨다운/상한 또는 저여기 `local BA` 스케일 구속 검토.
 - [ ] **`[잔여 과제]` Cold-start / 재정렬 한계 ([`docs/cold_start.md` §13](cold_start.md)):** 초기·구간 스케일 오차(3~8%), 저여기 중력 check 신뢰성, Local BA 고정 KF 스케일 구속 해제 부작용, 저가속 로봇 초기화 가드 일반화, M7 섭동 cold-start vs reset episode 분리 집계.
 - [ ] **`[개선 여지]` Sparse Stereo 잔여 과제 (`stereo.enable=1`):**
   - **`stereo_klt_gate()`와 `stereo_depth()` 중복 제거:** `st_pyr_r_` frame-id 캐시 재사용, `method=epi`일 때 gate `epi` 옵션, KF 미채택 프레임 `stereo_depth()` 호출 비율 점검.
