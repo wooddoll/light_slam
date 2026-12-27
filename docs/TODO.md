@@ -126,6 +126,15 @@
       - **`wrel` (`wheel.rel=1+adapt=1`):** **`apt1_3 sd90 8.1→2.6%`·`rpe1 4.50%`·`ate6 0.090`**, `apt2_1 rst 7/cov 0.86/sd90 1.7%/FA 0/56`, 단 `apt1_3 rst 15→19`(`FA 9/194`).
       - `svo2`: `apt2_1 rst 7`, 단 `scale 0.725/ate6 0.169`, `apt1_3 rst 17`. `win21`: `apt2_1 rst 6`, 단 `apt1_3 rst 21`, `ms +78%`. `nodyn`: `apt1_3 rst 13`, 단 `FA 15/228(6.6%)/ate6 0.175`.
       - **판정:** 단일 5종 모두 양쪽 동시 승리 미달 → **`ugv_wheel_imu_mono.cfg`는 `c7cfc3b` 유지.** *(후속 여지: `wrel`의 `sd90 −68%` 효과와 `apt1_3` 리셋 증가 원인 점검.)*
+    - **`wrel` `apt1_3` 리셋 해부 (`15→19`, wrel 전용 5건) 및 `val_cid_wrel_vg` (`wheel.rel=1+adapt=1+vi.gate_max_sig=0.06+nonpos_consist=2`, CID-SIMS 4종):**
+      - *원인:* wrel 전용 5건 중 2건(`3475.54` `rel_sig=0.074`, `3484.64` `rel_sig=2.570`)은 저관측 VI 체크 오탐, 2건(`3527.53`, `3743.15`)은 직전 `38~40`-inlier 약한 `reloc submap` 재시도.
+      - *결과 (`base_nosim3 → wrel_vg`):* 총 리셋 **`31→27`**(26건 `tracking lost`, VI/스케일 리셋 1건만 잔존), **4종 모두 `cov` 상승**.
+        - `cid_apartment1_1`: `rst 3→1`, `cov 0.94→0.96`, FA `0/87→0/101(0.0%)`, `rpe1 2.49→2.92%`, `ate6 0.038→0.074`, `sc 0.990→1.033`, `sd90 1.1→2.7%`.
+        - `cid_apartment1_3`: `rst 15→16` (`wrel 19→16`, `ign=2`), `cov 0.78→0.80`, FA `6/140(4.3%)→5/132(3.8%)`, `rpe1 5.15→4.83%`, `ate6 0.100→0.151`, `sd90 8.1→5.1%`.
+        - `cid_apartment2_1`: `rst 8→7`, `cov 0.81→0.86`, FA `0/49→0/56(0.0%)`, `rpe1 3.37→3.73%`, `ate6 0.055→0.069`, `sc 1.012→1.093`, `sd90 nan→1.7%`.
+        - `cid_floor13_1`: `rst 5→3` (`ign=4`), `cov 0.80→0.87`, FA `0/8→3/3`, `rpe1 5.58→3.68%`, `ate6 0.487→0.147(−70%)`, `sd90 15.4→5.6%(−64%)`.
+      - *잔여 주의점:* (1) `apt1_3`의 유일한 잔존 VI 리셋(`3753.95` `0.654→0.960`)은 직전 체크(`3748.38`)가 `scale_sig/scale=0.0411 <= 0.06`이었으나 `grav 3.90°`, `ba 0.54`, `w_scale 0.851`로 불일치; (2) `floor13_1` 3건(`0.31~0.54 m`, `1.1~4.3°`) 및 `apt1_3` 5건(`0.31~0.94 m`, `0.7~1.9°`) 모두 **저-yaw 동일 장소 스케일 드리프트**; (3) `apt1_1/apt1_3/apt2_1` `ate6`·`scale(1.03~1.09)` 상승.
+      - *다음 단계:* `config/ugv_wheel_imu_mono.cfg` 반영 전, 잔여 UGV 17종(OpenLORIS 14 + `cid_apartment3_1`/`cid_office_1`/`cid_office_3`)으로 `wrel_vg` 검증 필요.
 - [ ] **`[잔여 과제]` Cold-start / 재정렬 한계 ([`docs/cold_start.md` §13](cold_start.md)):** 초기·구간 스케일 오차(3~8%), 저여기 중력 check 신뢰성, Local BA 고정 KF 스케일 구속 해제 부작용, 저가속 로봇 초기화 가드 일반화, M7 섭동 cold-start vs reset episode 분리 집계.
 - [ ] **`[개선 여지]` Sparse Stereo 잔여 과제 (`stereo.enable=1`):**
   - **`stereo_klt_gate()`와 `stereo_depth()` 중복 제거:** `st_pyr_r_` frame-id 캐시 재사용, `method=epi`일 때 gate `epi` 옵션, KF 미채택 프레임 `stereo_depth()` 호출 비율 점검.
