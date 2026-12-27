@@ -34,11 +34,13 @@
       - *근본 원인 검증:* `cid_office_3` 100+ 기존 실행 전수 확인 결과 `ba_scale=l1/l0`가 ~75% 양수(`sum_log=+2.0~+3.7`, `mean=1.0010~1.0017`)이며 21/24건 `vi realign`이 `>1.08×` 상향 보정. `wheel.rel_sigma0/k=0.015/0.02`(`val_wrel_s15_20`)는 역효과(`office_3 realigns 5→7, prod 2.022×, FA 4/129→24/226`, `apt1_3 FA 0/124→5/85`). `vi.realign=0`(`val_norealign`)은 `w_scale`이 `0.942~1.165`로 유계이나 정확도 대폭 악화(`office_1 rpe1 5.07→9.98%, scale 1.078→1.153, ate6 0.102→0.282 m`; `office_3 ate6 0.106→0.265 m, rev t50 0.102→0.313 m`; `apt2_1 ate6 0.170→0.356 m` + `vi scale jump`).
       - *신규 opt-in 옵션 3종:* `vi.realign_cool_s`(기본 `0`), `vi.realign_max`(기본 `0`), `vi.realign_damp`(기본 `1.0`, `s_eff = exp(damp*log(s))`, `wheel.realign_mode=2`는 `s_eff`로 속도 재해결).
       - *`val_realign_ab` (`cid_office_3`):* `cool60` `FA 0/114, ate6 0.191`, `max2` `FA 0/43, ate6 0.201`, `cool60_damp05` `FA 0/87, ate6 0.129, sd90 2.7%`, **`damp05` (`vi.realign_damp=0.5`) `realigns 5 (prod 1.712→1.304×), FA 4/129→0/66 (0.0%), ate6 0.106→0.082 (−23%), ate6_se3 0.132→0.110 (−17%), rpe5 2.93→2.43% (−17%), scale 1.040→1.037`.**
-      - *`damp05` 전체 UGV 21/21 (`wg_span2 → damp05`, 무리얼라인 8종 동일):*
-        - **`rst` `28→27 (−1)`** (`apt1_3 16→14, floor13_1 3→4`), **Loop FA `6/514 (1.2%, max 0.385 m) → 4/635 (0.6%, max 0.331 m, max 5.35°)`** (`office_3 4→0`, `office_1 2→0`, 19/21종 `0.0%`).
-        - **`sim3` 대폭 개선:** `sdrift90` **`6.01→3.33% (−44.7%)`** (CID `5.15→2.40%`, OL `6.67→3.94%`), `rpe1` **`4.08→3.70% (−9.4%)`**, `rpe5` **`2.40→1.84% (−23.1%)`**, `ate6` **`0.084→0.076 (−9.2%)`**.
-        - **metric 트레이드오프 (`ugv_wheel_imu_mono.cfg`는 `wg_span2` 유지):** `ate6` **`0.102→0.082 (−19.7%)`**, `ate6_se3` **`0.125→0.110 (−12.2%)`**, **단 `|scale−1|` `0.040→0.049 (+20.8%)`** (`home1-3 1.019→1.223`, `apt1_3 1.042→1.137`)로 metric `rpe1` `6.07→6.20% (+2.1%)`(CID `5.07→6.18%`), `rpe5` `3.99→4.06% (+1.6%)`, `rpe10` `2.73→3.08% (+12.6%)` 소폭 상승.
-      - *후속 여지:* 단일 큰 보정(`home1-3 1.314`)의 언더댐핑을 줄이기 위한 `vi.realign_damp=0.75` A/B 또는 저여기 `local BA` 스케일 구속.
+      - *`damp05` / `damp075` 전체 UGV 21/21 (`wg_span2 → damp075 → damp05`, 무리얼라인 8종 동일):*
+        - **`rst`:** `28 → 27 → 27` (`damp075`: `apt1_3 16→15, floor13_1 3→3`; `damp05`: `apt1_3 16→14, floor13_1 3→4`).
+        - **Loop FA:** `6/514 (1.2%, max 0.385 m, 3.90°) → 6/592 (1.0%, max 0.452 m, 5.97°) → 4/635 (0.6%, max 0.331 m, 5.35°)` (`office_3` `4→2→0`, `office_1` `2→0→0`).
+        - **`sim3`:** `sdrift90` **`6.01 → 4.57 → 3.33%`**, `rpe1` **`4.08 → 3.79 → 3.70%`**, `rpe5` **`2.40 → 2.21 → 1.84%`**, `ate6` `0.084 → 0.085 → 0.076`.
+        - **metric:** `rpe1` `6.07 → 5.93 (−2.3%) → 6.20% (+2.1%)`, `rpe5` `3.99 → 4.06 → 4.06%`, `rpe10` `2.73 → 2.42 (−11.3%) → 3.08%`, `ate6` `0.102 → 0.103 → 0.082 (−19.7%)`, `ate6_se3` `0.125 → 0.132 → 0.110`, `|scale−1|` `0.040 → 0.046 → 0.049` (둘 다 `home1-3 1.019→1.223`).
+        - **판정:** **`ugv_wheel_imu_mono.cfg`는 `wg_span2` 유지** (`damp075`/`damp05` 모두 `home1-3` 스케일 상승 및 `max err_deg` `3.90°→5.97°/5.35°` 동반; `sdrift90`/`FA` 최우선 시 `vi.realign_damp=0.5` opt-in 권장).
+      - *후속 여지:* 저여기 `local BA` 스케일 구속 또는 후보 1(고-`flow_p90` 적응형 `klt.own_win=21`) · 후보 2(`kf.sync_mps=1`과 `klt.kf_ratio` 분리).
 - [ ] **`[잔여 과제]` Cold-start / 재정렬 한계 ([`docs/cold_start.md` §13](cold_start.md)):** 초기·구간 스케일 오차(3~8%), 저여기 중력 check 신뢰성, Local BA 고정 KF 스케일 구속 해제 부작용, 저가속 로봇 초기화 가드 일반화, M7 섭동 cold-start vs reset episode 분리 집계.
 - [ ] **`[개선 여지]` Sparse Stereo 잔여 과제 (`stereo.enable=1`):**
   - **`stereo_klt_gate()`와 `stereo_depth()` 중복 제거:** `st_pyr_r_` frame-id 캐시 재사용, `method=epi`일 때 gate `epi` 옵션, KF 미채택 프레임 `stereo_depth()` 호출 비율 점검.
