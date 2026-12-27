@@ -111,7 +111,16 @@
 - [ ] **`[후속 검증]` `bed1fde` · `88a2ce9` · `1983c51` · `7117c7d`/`9b95557` 미검증 범위:**
   - UAV 섭동 **seed 3·4**(추가 50회) — `bed1fde` · `88a2ce9` · `1983c51` 통합 회귀 확인.
   - `uav_imu_mono.cfg` 상속 프리셋(`uav_imu_stereo.cfg`·`uav_imu_mono_tof.cfg`) 및 `ugv_wheel_imu_mono.cfg` 상속 프리셋(`ugv_wheel_imu_stereo.cfg`·`ugv_wheel_imu_tof.cfg`·`ugv_wheel_imu_lidar.cfg`) 검증.
-  - *(선택)* `CID-SIMS 7` 기준선 `rst=33` 중 `25`건이 저높이 `apt1_3`(17)·`apt2_1`(8)에 집중 — 필요 시 저높이 아파트 리셋 원인 별도 분석.
+  - *(진행 중)* `CID-SIMS 7` 저높이 카메라(`apt1_3`, `apt2_1`) 집중 분석 (`val_ugv_nosim3`, `build_snap/run_seq_59643bc`, `sys.async=0`):
+    - **1차 원인 해소 (`submap.merge_sim3 = 0`, 4-DoF rigid merge — OpenLORIS 14 · 기타 CID 3종 merge `0`건으로 17/21 바이트 동일):**
+      - `CID-SIMS 7` 리셋 **`33→31`** (`apt1_3 17→15`), `CID-SIMS 4` 루프 FA **`14/188(7.4%)→6/284(2.1%, 유효 루프 +51%)`**:
+        - `cid_apartment1_1`: `rst 3→3`, FA **`4/87→0/87(0.0%, max 0.068 m)`**, `rpe1 2.50→2.49%`, `ate6 0.038→0.038`.
+        - `cid_apartment1_3`: **`rst 17→15`**, **`cov 0.74→0.78`**, FA **`8/55→6/140(4.3%)`**, `rpe5 2.86→2.78%` (`rpe1 4.55→5.15%`, `ate6 0.089→0.100`).
+        - `cid_apartment2_1`: `rst 8→8`, **`cov 0.79→0.81`**, FA **`0/34→0/49(0.0%)`**, **`rpe1 3.60→3.37%`**, **`ate6 0.067→0.055 m`**, `sc 1.015→1.012`.
+        - `cid_floor13_1`: `rst 5→5`, FA **`2/12→0/8(0.0%, max 0.198 m)`**, `rpe1 5.59→5.58%`, `ate6 0.488→0.487`.
+      - → wheel-metric `ugv_wheel_imu_mono.cfg`에 **`submap.merge_sim3 = 0` 채택 권장**.
+    - **2차 원인 확정 (`tracking lost` 직전 `timing.csv` 해부):** `apt1_3`(16건)·`apt2_1`(6건) 모두 `n_kp=800`, `new_mp=35~114`로 충분한데 **`flow90=15~39 px`에서 `n_klt_inl`이 `11~25`로 급감** (`ugv_wheel_imu_mono.cfg`는 `klt.own_win=15`, `klt.revive=0`, `track.svo_align=0`, `kfcull.cell_protect=0`, `track.dyn_mask=1`).
+    - **다음 후보:** ① `ugv_wheel_imu_mono.cfg`에 `submap.merge_sim3 = 0` 반영, ② `apt1_3`·`apt2_1` 대상 **`klt.own_win=21` / `klt.revive=1` / `track.svo_align=2` / `track.dyn_mask=0` / `wheel.rel=1`** 표적 A/B.
 - [ ] **`[잔여 과제]` Cold-start / 재정렬 한계 ([`docs/cold_start.md` §13](cold_start.md)):** 초기·구간 스케일 오차(3~8%), 저여기 중력 check 신뢰성, Local BA 고정 KF 스케일 구속 해제 부작용, 저가속 로봇 초기화 가드 일반화, M7 섭동 cold-start vs reset episode 분리 집계.
 - [ ] **`[개선 여지]` Sparse Stereo 잔여 과제 (`stereo.enable=1`):**
   - **`stereo_klt_gate()`와 `stereo_depth()` 중복 제거:** `st_pyr_r_` frame-id 캐시 재사용, `method=epi`일 때 gate `epi` 옵션, KF 미채택 프레임 `stereo_depth()` 호출 비율 점검.
