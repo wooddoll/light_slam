@@ -369,7 +369,13 @@ void System::vi_step()
             }
             if (why[0]) vi_reset_ = why;
         }
-        if (p_.vi_realign && vi_reset_.empty() && p_.wheel_realign_mode == 2 && p_.wheel_enable && has_wheel_) {
+        const bool realign_allowed =
+            (p_.vi_realign_cool_s <= 0.0 || t_now - vi_last_realign_t_ >= p_.vi_realign_cool_s) &&
+            (p_.vi_realign_max <= 0 || vi_realign_count_ < p_.vi_realign_max);
+        auto damp_scale = [&](double s) -> double {
+            return (p_.vi_realign_damp < 1.0 && s > 0.0) ? std::exp(p_.vi_realign_damp * std::log(s)) : s;
+        };
+        if (p_.vi_realign && realign_allowed && vi_reset_.empty() && p_.wheel_realign_mode == 2 && p_.wheel_enable && has_wheel_) {
             if (vi_last_wcheck_ > 0.0 && prev_w > 0.0 &&
                 std::abs(std::log(vi_last_wcheck_ / prev_w)) < p_.vi_realign_agree &&
                 std::abs(std::log(vi_last_wcheck_)) > p_.vi_realign_min) {
@@ -385,16 +391,17 @@ void System::vi_step()
                                 t_now, vi_last_wcheck_, vi_last_check_);
                 } else {
                     ViInitOptions ow = o;
-                    ow.scale_known = true, ow.scale0 = vi_last_wcheck_;
+                    ow.scale_known = true, ow.scale0 = damp_scale(vi_last_wcheck_);
                     ow.g_known = true, ow.G_known = Vec3::UnitZ();
                     const ViInitResult rw = vi_init_align(in, cam_.T_bc, imu, ow);
                     if (rw.status == 0) {
                         vi_apply(rw, kfs, "vi realign");
+                        vi_last_realign_t_ = t_now, vi_realign_count_++;
                         vi_last_check_ = 0, vi_prev_check_ = 0, vi_last_wcheck_ = 0, vi_nonpos_streak_ = 0;
                     }
                 }
             }
-        } else if (p_.vi_realign && vi_reset_.empty() && vi_last_check_ > 0 && prev_raw > 0 &&
+        } else if (p_.vi_realign && realign_allowed && vi_reset_.empty() && vi_last_check_ > 0 && prev_raw > 0 &&
             std::abs(std::log(vi_last_check_ / prev_raw)) < p_.vi_realign_agree && std::abs(std::log(r.scale)) > p_.vi_realign_min) {
             bool wheel_ok = true;
             if (p_.wheel_realign_mode == 1 && p_.wheel_enable && has_wheel_) {
@@ -407,6 +414,17 @@ void System::vi_step()
                 }
             }
             bool applied = false;
+            auto apply_damped = [&](ViInitResult res) {
+                if (p_.vi_realign_damp < 1.0 && res.scale > 0.0) {
+                    const double s_eff = damp_scale(res.scale);
+                    const double k = s_eff / res.scale;
+                    res.scale = s_eff;
+                    for (Vec3 &v : res.v) v *= k;
+                }
+                vi_apply(res, kfs, "vi realign");
+                vi_last_realign_t_ = t_now, vi_realign_count_++;
+                applied = true;
+            };
             if (!wheel_ok) {
                 // skip spurious low-excitation IMU realign when wheel disagrees
             } else if (p_.vi_realign_keep_g) {
@@ -418,13 +436,9 @@ void System::vi_step()
                 out_->event("vi realign keep gravity: status %d, scale %.4f (check %.4f)\n", rg.status, rg.scale, r.scale);
                 // 2: the gravity-fixed scale must agree with the check scale (vi.realign_agree)
                 const bool agree = p_.vi_realign_keep_g < 2 || (rg.scale > 0 && std::abs(std::log(rg.scale / r.scale)) < p_.vi_realign_agree);
-                if (rg.status == 0 && agree) {
-                    vi_apply(rg, kfs, "vi realign");
-                    applied = true;
-                }
+                if (rg.status == 0 && agree) apply_damped(rg);
             } else {
-                vi_apply(r, kfs, "vi realign");
-                applied = true;
+                apply_damped(r);
             }
             if (applied) vi_last_check_ = 0, vi_prev_check_ = 0, vi_last_wcheck_ = 0, vi_nonpos_streak_ = 0;  // later checks are in the new frame
         } else if (vi_reset_.empty() && p_.lidar2d_enable && p_.lidar2d_init_scale && has_lidar2d_ && !lidar_realigned_) {

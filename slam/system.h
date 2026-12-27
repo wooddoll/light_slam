@@ -169,6 +169,9 @@ struct SystemParams {
     double vi_realign_min = 0.08, vi_realign_agree = 0.05, vi_realign_grav = 5.0;
     int vi_realign_keep_g = 0;  // re-alignment keeps the current gravity (M3 5c; 2: scale must agree with the check)
     bool vi_realign_lineage = false;  // M7 §8.25: scope vi_apply scale to active lineage only; keep merged submaps rigid
+    double vi_realign_cool_s = 0.0;   // min seconds between consecutive vi realigns (0 = off)
+    int vi_realign_max = 0;           // max vi realigns per map/submap (0 = unlimited)
+    double vi_realign_damp = 1.0;     // damping exponent on log(scale) per vi realign in (0, 1] (1 = full step)
     // static start (M3 step 4c): while the init reference stays still in the image (median
     // track displacement < vi_static_px), the IMU mean gives gravity and gyro bias at the
     // reference keyframe; the alignment then solves only velocities and scale
@@ -587,6 +590,8 @@ private:
     double vi_static_ref_ = -1, vi_static_end_ = -1, last_init_t_ = -1;  // still interval of the init reference (s)
     double vi_last_check_ = 0;     // last check scale with gravity < vi_realign_grav (0: none)
     double vi_last_wcheck_ = 0;    // last wheel-window check scale (wheel.realign_mode=2)
+    double vi_last_realign_t_ = -1e18;  // timestamp of last vi realign (vi.realign_cool_s)
+    int vi_realign_count_ = 0;          // number of vi realigns applied in current map (vi.realign_max)
     std::string vi_reset_;          // gate fired: reset at the end of this frame
 
     // KLT bridge state, all belonging to last_ (the image the tracks are in)

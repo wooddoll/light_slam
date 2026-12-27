@@ -150,6 +150,9 @@ void SystemParams::declare(Config *c)
     c->declare("vi.realign_keep_g", "0", "vi.realign: keep the current gravity, re-solve velocities and scale with it (1 = on; 2 = only when that scale agrees with the check within vi.realign_agree)");
     c->declare("vi.realign_grav", "5", "vi.realign: check gravity error below this (deg)");
     c->declare("vi.realign_lineage", "0", "M7 §8.25: scope vi_apply scale to the active submap lineage only, keeping merged old submaps rigid (1 = on)");
+    c->declare("vi.realign_cool_s", "0", "vi.realign: minimum seconds after the previous vi realign before another may fire (0 = off)");
+    c->declare("vi.realign_max", "0", "vi.realign: maximum number of vi realigns per map (0 = unlimited)");
+    c->declare("vi.realign_damp", "1.0", "vi.realign: log-scale damping exponent in (0, 1]: s_eff = exp(damp * log(s)) (1.0 = full step)");
     c->declare("vi.static", "0", "vi.init: gravity and gyro bias from the IMU mean while the init reference stays still (1 = on)");
     c->declare("vi.static_px", "2.0", "vi.static: median track displacement from the init reference below this (px) = still (EuRoC at rest with motors on: ~1.4 px jitter)");
     c->declare("vi.static_min_s", "0.5", "vi.static: shortest still interval used");
@@ -819,6 +822,11 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_realign_grav = c.num("vi.realign_grav");
     p.vi_realign_keep_g = c.integer("vi.realign_keep_g");
     p.vi_realign_lineage = c.integer("vi.realign_lineage") != 0;
+    p.vi_realign_cool_s = std::max(0.0, c.num("vi.realign_cool_s"));
+    p.vi_realign_max = std::max(0, c.integer("vi.realign_max"));
+    p.vi_realign_damp = c.num("vi.realign_damp");
+    if (!(p.vi_realign_damp > 0.0 && p.vi_realign_damp <= 1.0))
+        throw std::runtime_error("vi.realign_damp must be in (0, 1]");
     if (p.vi_realign && p.vi_check_s <= 0) throw std::runtime_error("vi.realign needs vi.check_s > 0");
     p.vi_gate_jump = c.num("vi.gate_jump");
     p.vi_gate_grav = c.num("vi.gate_grav");

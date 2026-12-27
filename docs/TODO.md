@@ -30,7 +30,15 @@
   - **남은 신규 알고리즘 후보 (기존 플래그 외 구현 필요):**
     - 고-`flow_p90` 프레임 한정 적응형 `klt.own_win=21` (상시 `win=21` +78% 비용 회피).
     - `kf.sync_mps=1`과 `klt.kf_ratio` 분리(`klt_seed_n_`에 신규 삼각측량 점 미포함 또는 KF 하한 유지) — `12.6×` 비용 폭발 없이 `nklt50 2×` 활용.
-    - `cid_office_3`처럼 단일 lineage에서 지속 발생하는 국소 축소(`1.08–1.16×` 반복) 자체를 억제하는 `vi realign` 쿨다운/상한 또는 저여기 `local BA` 스케일 구속 검토.
+    - **[부분 완료 · 2026-12-28] `vi realign` 쿨다운/상한/감쇠 (opt-in, 기본 off 바이트 동일 `office1-4` 확인, `ctest 7/7`, `build_snap/run_seq_realign`):**
+      - *근본 원인 검증:* `cid_office_3` 100+ 기존 실행 전수 확인 결과 `ba_scale=l1/l0`가 ~75% 양수(`sum_log=+2.0~+3.7`, `mean=1.0010~1.0017`)이며 21/24건 `vi realign`이 `>1.08×` 상향 보정. `wheel.rel_sigma0/k=0.015/0.02`(`val_wrel_s15_20`)는 역효과(`office_3 realigns 5→7, prod 2.022×, FA 4/129→24/226`, `apt1_3 FA 0/124→5/85`). `vi.realign=0`(`val_norealign`)은 `w_scale`이 `0.942~1.165`로 유계이나 정확도 대폭 악화(`office_1 rpe1 5.07→9.98%, scale 1.078→1.153, ate6 0.102→0.282 m`; `office_3 ate6 0.106→0.265 m, rev t50 0.102→0.313 m`; `apt2_1 ate6 0.170→0.356 m` + `vi scale jump`).
+      - *신규 opt-in 옵션 3종:* `vi.realign_cool_s`(기본 `0`), `vi.realign_max`(기본 `0`), `vi.realign_damp`(기본 `1.0`, `s_eff = exp(damp*log(s))`, `wheel.realign_mode=2`는 `s_eff`로 속도 재해결).
+      - *`val_realign_ab` (`cid_office_3`):* `cool60` `FA 0/114, ate6 0.191`, `max2` `FA 0/43, ate6 0.201`, `cool60_damp05` `FA 0/87, ate6 0.129, sd90 2.7%`, **`damp05` (`vi.realign_damp=0.5`) `realigns 5 (prod 1.712→1.304×), FA 4/129→0/66 (0.0%), ate6 0.106→0.082 (−23%), ate6_se3 0.132→0.110 (−17%), rpe5 2.93→2.43% (−17%), scale 1.040→1.037`.**
+      - *`damp05` 전체 UGV 21/21 (`wg_span2 → damp05`, 무리얼라인 8종 동일):*
+        - **`rst` `28→27 (−1)`** (`apt1_3 16→14, floor13_1 3→4`), **Loop FA `6/514 (1.2%, max 0.385 m) → 4/635 (0.6%, max 0.331 m, max 5.35°)`** (`office_3 4→0`, `office_1 2→0`, 19/21종 `0.0%`).
+        - **`sim3` 대폭 개선:** `sdrift90` **`6.01→3.33% (−44.7%)`** (CID `5.15→2.40%`, OL `6.67→3.94%`), `rpe1` **`4.08→3.70% (−9.4%)`**, `rpe5` **`2.40→1.84% (−23.1%)`**, `ate6` **`0.084→0.076 (−9.2%)`**.
+        - **metric 트레이드오프 (`ugv_wheel_imu_mono.cfg`는 `wg_span2` 유지):** `ate6` **`0.102→0.082 (−19.7%)`**, `ate6_se3` **`0.125→0.110 (−12.2%)`**, **단 `|scale−1|` `0.040→0.049 (+20.8%)`** (`home1-3 1.019→1.223`, `apt1_3 1.042→1.137`)로 metric `rpe1` `6.07→6.20% (+2.1%)`(CID `5.07→6.18%`), `rpe5` `3.99→4.06% (+1.6%)`, `rpe10` `2.73→3.08% (+12.6%)` 소폭 상승.
+      - *후속 여지:* 단일 큰 보정(`home1-3 1.314`)의 언더댐핑을 줄이기 위한 `vi.realign_damp=0.75` A/B 또는 저여기 `local BA` 스케일 구속.
 - [ ] **`[잔여 과제]` Cold-start / 재정렬 한계 ([`docs/cold_start.md` §13](cold_start.md)):** 초기·구간 스케일 오차(3~8%), 저여기 중력 check 신뢰성, Local BA 고정 KF 스케일 구속 해제 부작용, 저가속 로봇 초기화 가드 일반화, M7 섭동 cold-start vs reset episode 분리 집계.
 - [ ] **`[개선 여지]` Sparse Stereo 잔여 과제 (`stereo.enable=1`):**
   - **`stereo_klt_gate()`와 `stereo_depth()` 중복 제거:** `st_pyr_r_` frame-id 캐시 재사용, `method=epi`일 때 gate `epi` 옵션, KF 미채택 프레임 `stereo_depth()` 호출 비율 점검.

@@ -700,6 +700,8 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                 vi_nonpos_streak_ = 0;
                 vi_last_check_ = 0;
     vi_last_wcheck_ = 0;
+    vi_last_realign_t_ = -1e18;
+    vi_realign_count_ = 0;
                 vi_check_after_t_ = cur_.t;
                 vi_next_check_ = cur_.t + std::max(p_.vi_check_s, p_.vi_init_s);
                 trigger_vi_gap_rec(kf->t, "reloc_lost");
@@ -1240,6 +1242,8 @@ void System::reset(const std::string &reason)
     vi_nonpos_streak_ = 0;
     vi_last_check_ = 0;
     vi_last_wcheck_ = 0;
+    vi_last_realign_t_ = -1e18;
+    vi_realign_count_ = 0;
     // init.reuse_s: the recent keyframe frames (and this one, which was extracted) restart the
     // initialization at once; a reference too far away fails its match count and restarts as usual
     init_buf_.clear();
