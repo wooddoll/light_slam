@@ -5,7 +5,50 @@
 
 ---
 
-## M7 후속 완료 과제 (2026-12-13 ~ 2026-12-25)
+## M7 후속 완료 과제 (2026-12-13 ~ 2026-12-27)
+
+### 중복도 퇴출 IMU 인자 단절 결함 해소 · Dangling `vb` 수정 · UAV/Stereo `m3_all` 채택 (2026-12-27)
+- [x] **원인 규명 및 1차 opt-in 구현 (`cba947e`, `c08a064`, 기본 `0`, `ctest` 7/7·바이트 동일):**
+  - 중복도 퇴출 갭의 **74.5~100%**가 최근 15 KF 내부에서 발생; Local BA 탈락 IMU 인자의 **32~67%**가 `age > 5 s` 과거 재방문 KF(`old_fac`), 고정 경계(`bnd`)의 **24~75%**가 과거 경계.
+  - 추가 옵션: `vi.ba_temporal_kfs`, `vi.ba_temporal_mode`(0=hybrid, 1=pure, 2=scope-only), `kfcull.active_keep_dt`, `kfcull.active_kfs`, `kfcull.red_oldest_first`, `vi.gate_max_sig`, `vi.gate_nonpos_consist`.
+  - 초기 검증(`hyb10_ak05_of + vi.gate_max_sig=0.06 + vi.gate_nonpos_consist=2`, `build_snap/run_seq_c08a064`): UAV 클린 `ba_drop 4,562→75`(−98%), 섭동 50 `11,152→1,783`(−84%), `old_fac 32,402→337`(−99%); 단 `V1_03` 섭동 급선회 리셋 `2→8` 및 `V2_03` 루프 FA 발생.
+  - 분리 실험(`val_hyb_tune`, `val_hyb_iso`, `val_min3`, `val_only_of`): `temporal_kfs` 축소(`hyb4`/`hyb6`) 반증; `only_of`(`red_oldest_first=1`)는 `clean 7→6, FA 0/421`·`pert 38→35`이나 `red_gap`/`ba_drop` 미해소 및 `pert V2_03 FA 47→88`.
+- [x] **Dangling 9-DoF `vb` 버그 수정 (`6362e88`, `ctest` 7/7·`indoor_forward_5` 바이트 동일):**
+  - *근본 원인:* `run_ba`/`run_ba_kern`에서 `imu_scope`를 `kj`만 검사하고 선행자 `ki`를 검사하지 않아, 범위 밖 `ki`가 `best_covis`로 `free_kfs`에 포함(`hyb10_m0_of o1_s2`의 `60/76=79%`, `hyb10_m2_of`의 `64/80=80%`)되면 선행 IMU 인자 없는 자유 `(v, ba, bg)` 블록이 생성·writeback됨.
+  - *수정:* `fi = !is_free[ki] || (imu_scope && !imu_scope->count(ki))` + writeback `P.vbs[kv.second].free`(Ceres 경로 `!imu_scope || imu_scope->count(kv.first)`) 가드.
+  - *검증 (`val_vbfix`, `V1_03` 섭동 4개 seed):* `hyb10_vg_p` 리셋 **`6→1`**(`27.5s`/`32.9s` 회귀 리셋 5건 전량 해소), `hyb16_vg_p` 리셋 `1`·FA `0/261`.
+- [x] **서브맵 조기·역방향 Sim3 병합 결함 해소 (`3cb6038`, `e4d1c60`, `7b2efd3`):**
+  - *근본 원인:* `clean_hyb_vg`·`val_vbfix`·`pert_base`(47건)·`pert_of`(88건)의 `V2_03` 루프 FA 100%가 `t≈80s` 미수렴 신규 맵(~30 KF, `scale_sig 0.10~0.22`)이 잘 수렴된 구 `submap 0`(267~315 KF)을 `0.41~0.81×` 축소 병합한 결과.
+  - **`submap.merge_scale_ok=1` (`3cb6038`, `val_mok_solo`):** UAV 클린 16/16 바이트 동일, 섭동 50 리셋 `38→37`·루프 FA **`47/1,967(2.4%)→0/1,812(0.0%)`**.
+  - **`submap.merge_into_larger=1` (`e4d1c60`·`7b2efd3`, `val_mil`):** 대형 구 서브맵 보존 방향 반전(`map_.transform_sim3` + `cands_`/상태 동기화 후 `merge_from(sm->map, SE3(), 1.0)`). `V2_03` `uav_p_o0s1_mil` FA **`7/26(26.9%)→0/34(0.0%)`**, `ate6 0.156→0.112 m`; 무가드 스트레스 `uav_h16_nomok_mil` FA **`21/39(53.8%)→0/62(0.0%)`**.
+- [x] **`sdrift90` 원인 분리 · `vi.ba_temporal_mode=3` 구현 (`59643bc`) · UAV/Stereo `m3_all` 채택 (`f89f1e0`):**
+  - *`val_sdrift_iso` (16건):* `val_uav_final`(`mode=0`)에서 `ba_drop −83~98%`·리셋 최저(`7→3`, `38→34`)였으나 `sdrift90`이 클린 `+15.1%` / 섭동 `+38.2%` 상승한 주범은 **`old_fac` 제거에 따른 재방문 KF 미터 스케일 앵커 소실**(부요인 `active_keep_dt=0.5`, `vi.gate_max_sig`는 클린 0회 발동으로 무관).
+  - *`vi.ba_temporal_mode=3` (`59643bc`, `val_mode3`):* 시간축 10 KF 슬롯을 보장하되 `imu_scope` 마스크를 걸지 않아 건강한 `old_fac`를 스케일 앵커로 유지 → `m3_all` 6/6종 정확도·`sdrift90` 전면 회복(FA `0/159`).
+  - *`val_uav_m3` (66건, `build_snap/run_seq_59643bc`, `sys.async=0`, `base → m3_all`):*
+    - **루프 FA:** **`0 / 2,347 (0.000%)`** (클린 `0/419 max 0.189 m, 2.42°`, 섭동 `0/1,928 max 0.238 m, 3.65°`).
+    - **클린 16:** `rst 7→6`(UZH `2→0`), `rpe1 −11.9%`(med `−25.8%`), `rpe5 −12.2%`, `rpe10 −14.2%`, `ate6 −7.2%`, `ate6_se3 −14.8%`, `rev90 −14.0%`, `sdrift90 +10.1%`(med `−6.5%`), **`ms −27.8%(16/0)`**, `red_gap 553→453`(−18%), `ba_drop 4,562→2,127`(−53%).
+    - **섭동 50:** `rst 38(19)→36(18)`, `min cov 0.814→0.799`, `rpe1 −1.7%`(p90 `5.63→5.32`), `rpe1_t90 +4.3%`, `rpe5 −5.1%`, `rpe10 −5.2%`, `ate6 −2.4%`, `ate6_se3 −5.1%`, `rev90 −11.5%`, `sdrift90 p90 6.29→6.22%`, `red_gap 940→561`(−40%), `ba_drop 11,152→8,167`(−27%).
+    - `vi.gate_max_sig=0.06` / `vi.gate_nonpos_consist=2`가 `val_uav_m3`에서 19건 보호 확인(`MH_01_easy`, `MH_02_easy`, `indoor_forward_7` 등).
+  - *`config/uav_imu_mono.cfg` 채택 (`f89f1e0`):* `kfcull.active_keep_dt=0.5`, `kfcull.red_oldest_first=1`, `vi.ba_temporal_kfs=10`, `vi.ba_temporal_mode=3`, `vi.gate_max_sig=0.06`, `vi.gate_nonpos_consist=2` (+ `submap.merge_scale_ok=1`, `submap.merge_into_larger=1`). `sys.async=1` 스모크 통과(`V1_02`, `indoor_forward_7`, FA `0/113`).
+  - *상속 프리셋 `uav_imu_stereo.cfg` 검증 (`val_stereo_m3`, `8563b72`):* 오버라이드 불필요 — 총 리셋 `2→1`(`V2_03 1→0`), `V1_03 sd90 2.2→1.2%`, FA `0/302 (0.0%)`.
+  - *UGV 판정 (`val_ugv_m3`, `val_ugv_m3_novg`):* OpenLORIS `rst 2→0`이었으나 `m3` 자체 부작용(`home1-3 sc 1.281`, `apt1_3 FA 17/172`, `apt2_1 FA 14/28`)으로 **`ugv_wheel_imu_mono.cfg`에는 미채택 확정**.
+
+### UGV / CID-SIMS 저높이 카메라 개선 · `vi.gate_wheel_agree` · `wg_span2` 채택 (2026-12-27)
+- [x] **휠 미터 UGV rigid 4-DoF 병합 (`submap.merge_sim3 = 0`, `c7cfc3b`):**
+  - `val_ugv_nosim3`: OpenLORIS 14 + 기타 CID 3종 merge 0건(17/21 바이트 동일). CID-SIMS 7 리셋 **`33→31`**(`apt1_3 17→15`), 루프 FA **`14/188(7.4%)→6/284(2.1%, 유효 루프 +51%)`**.
+- [x] **CID-SIMS 표적 A/B · 스케일 바이어스 분리 분석 (`val_cid_klt`, `val_cid_wrel_vg`, `val_cid_wg_ab`):**
+  - `val_cid_klt` 5종(단일): `revive`는 `apt2_1 ate6 0.255`, `svo2`/`win21`/`nodyn` 기각; `wrel`(`wheel.rel=1+adapt=1`)이 `apt1_3 sd90 8.1→2.6%`, `apt2_1 rst 7/sd90 1.7%`이나 `apt1_3 rst 15→19`(저관측 VI 체크 오탐 2건 + 약한 `reloc submap` 2건).
+  - `val_cid_wrel_vg`: `vi.gate_max_sig=0.06 + nonpos_consist=2` 결합 시 CID-SIMS 4종 `rst 31→27`, 4종 모두 `cov` 상승, `floor13_1 ate6 0.487→0.147 / sd90 15.4→5.6%`, `apt1_3 wrel 19→16`.
+  - *스케일 바이어스 원인:* CID-SIMS 7종 직진 `v_wh/v_gt = 0.972~0.991`(레버암 보정 `0.984~1.004`)으로 휠/`wrel` 수식은 정상; 인접 KF쌍 `wheel.rel`만으로는 `w_scale`이 `vi.realign_min=0.08` 데드밴드 안(`1.024~1.052`)에 머물러 `−4~−5%` 축소 맵을 복구하지 못함. (`vi.realign_min=0.05`는 `apt1_3 FA 9.0%`로 기각.)
+- [x] **opt-in `vi.gate_wheel_agree` 구현 (`8f513ea`, 기본 `0`, `ctest` 7/7·`office1-4` 바이트 동일):**
+  - 333쌍 `(vi, w_scale)` 분석(`p50=0.045, p90=0.142, p95=0.219`)에서 CID-SIMS VI/스케일 리셋 6건 100% 분리. `|log(w_scale)| < health.scale_hard`일 때 `|log(vi/w_scale)| > agree`인 오탐 체크 무시(`apt1_3` 잔존 VI 리셋 `3753.95` 제거, `floor13_1` 실제 붕괴 `w_scale 1.004→1.306 / vi 0.827→1.215` 정상 통과).
+- [x] **`wheel.rel_span` A/B (`val_ugv_wg_span4`, `val_ugv_span_ab`) 및 `wg_span2` 21/21 검증 → `ugv_wheel_imu_mono.cfg` 채택 (`f698114`):**
+  - `wg_span4`: `rst 33→25`(VI 리셋 0건)이나 `cid_office_3` 40~80s 축소(`0.847`)→`vi realign` 7회 연속(누적 `2.33×`) 탓으로 `FA 34/625(5.4%, max 1.103 m)` 상승.
+  - **`wg_span2` (`wheel.rel=1, adapt=1, span=2, vi.gate_max_sig=0.06, nonpos_consist=2, gate_wheel_agree=0.20`) 21/21:**
+    - **전체 21종 (`c7cfc3b → wg_span2`):** `rst` **`33→28(−5)`**, `cov` **`0.862→0.869`**, `rpe1` **`5.51→4.08%(−26.0%)`**, `rpe5` **`3.47→2.40%(−30.8%)`**, `ate6` **`0.093→0.084 m`**, `sdrift90` **`8.1→6.0%`**, Loop FA **`6/514(1.2%, max 0.385 m, max 3.90°)`**(19/21종 `0.0%`).
+    - **OpenLORIS 14종:** `rst` **`2→0`**, `rpe1 6.93→6.39%`, `rpe5 4.44→3.58%`, `ate6` **`0.075→0.044 m(−41.3%)`**, FA **`0/10(0.0%)`**.
+    - **CID-SIMS 7종:** `rst` **`31→28(−3)`**, `cov` **`0.886→0.902`**, `rpe1` **`5.15→3.99%(−22.5%)`**, `rpe5 2.78→1.84%`, `ate6 0.100→0.091 m`, `|scale−1|` **`0.056→0.042`**, `sdrift90` **`8.1→5.2%`**.
+  - *`sys.async=1` 스모크 (`ugv_wheel_imu_mono.cfg` 기본값):* **FA `0/412(0.0%, max 0.249 m)`** — `home1-3`(`rst 1, rpe1 10.00%, ate6 0.104, sc 1.021, sd90 2.1%`), `cid_apartment1_1`(`rst 1, cov 0.97, FA 0/150, rpe1 2.76%, ate6 0.046, sc 0.998, sd90 2.2%`), `cid_office_3`(`rst 0, cov 0.97, FA 0/243, rpe1 3.36%, sc 1.007, sd90 4.2%`). 자식 프리셋(`stereo`/`tof`/`lidar`) 3종 충돌 없음 확인.
 
 ### Sparse Stereo 진단 · `stereo_ms` 최적화 · `uav_imu_stereo.cfg` 채택 (2026-12-25)
 - [x] **원인 규명 (`st_cur_euroc`, `uav_imu_stereo.cfg`, `sys.async=0`, EuRoC 11종):**
