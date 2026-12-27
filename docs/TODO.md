@@ -67,7 +67,18 @@
         - **주범 = `vi.ba_temporal_kfs=10` (`old_fac` `738~2,131 → 0~26` 제거로 재방문 KF 미터 스케일 앵커 소실):** `V1_02` `only_hyb10 sd90 1.87→4.02%`(`old=0`), `forward_10` `only_hyb10 0.52→3.28%`(`scale 1.142`, `old=0`), `MH_05/o0_s1` `only_hyb10 3.69→4.85% / ate6 0.099→0.291 m`(`old=22`; `final 9.04%`).
         - **부요인 = `kfcull.active_keep_dt=0.5` (활성 KF 밀집으로 `best_covis(15)` 베이스라인 단축):** `V1_02` `only_ak05 sd90 1.87→4.27%`, `MH_05/o0_s1` `only_ak05 3.69→4.34% / ate6 0.099→0.171 m`. *(단 `forward_5`는 `only_hyb10 1.41%`로 개선되고 `only_of 4.22%`가 악화.)*
         - 즉, 기존 `old_fac`(`age > 5 s` 재방문 KF의 IMU 인자)은 **과거 오염인 동시에 장기 미터 스케일 앵커**였으며, `hyb10`은 리셋·FA·`ba_drop`을 낮추는 대신 `sdrift90`을 높이는 물리적 트레이드오프를 가짐.
-      - *다음 후보:* ① `config/uav_imu_mono.cfg`에 무손실 **`submap.merge_into_larger = 1`** 채택(섭동 50 잔여 `7/26` FA 해소 → `1/1,842 = 0.05%`), ② **`vi.gate_max_sig=0.06`(+ `vi.gate_nonpos_consist=2`) 단독 A/B** (`sdrift90` 무영향 + 저관측 오리셋 방지), ③ `sdrift90` 보존 + `ba_drop` 해소를 위한 **선택적 `old_fac` 유지**(정상 짧은 링크의 재방문 IMU 인자는 유지하고 갭/오염 경계만 차단).
+      - *`vi.ba_temporal_mode=3` 구현·검증 (`val_mode3`, 12건, `ctest` 7/7, 기본 `0` 변경 없음):*
+        - `mode=3`: `t_chain(10)` 슬롯을 보장하되 `imu_scope` 마스크를 걸지 않아 **재방문 `old_kf`의 정상 짧은 IMU 인자(`old_fac`)를 미터 스케일 앵커로 유지**.
+        - **`m3_all` (`mode=3 + ak05 + of + vg + mok=1 + mil=1`) vs `final(m0)`:**
+          - **6/6종 정확도·`sdrift90` 전면 회복(루프 FA `0/159 = 0.0%, max 0.154 m`):**
+            - `V1_02`: `rpe1 4.15→3.65%`, `rpe5 2.54→2.14%`, `sd50 1.98→0.59%`, `sd90 3.68→3.56%`, `scale 1.034→1.015` (`base` 초과)
+            - `forward_10`: `rpe1 1.98→1.77%`, `rpe5 1.39→1.13%`, `ate6 0.063→0.047 m`, `sd90 1.14→0.68%`, `scale 1.031→1.016` (`base` 초과)
+            - `forward_5`: `rpe1 2.54→2.50%`, `rpe5 2.37→2.10%`, `ate6 0.151→0.129 m`, `sd90 2.89→2.70%`
+            - `forward_7`: `rst 0→0`, `rpe1 2.02→1.60%`, `rpe5 1.24→1.08%`, `sd90 3.20→1.64%`, `scale 1.028→1.013` (역대 최고)
+            - `MH_05/o0_s1`: `rpe1 4.26→3.24%`, `rpe5 3.80→2.62%`, `ate6 0.308→0.204 m`, `sd90 9.04→5.67%`
+            - `V2_03`: `rpe1 4.08→3.80%`, `rpe5 2.44→2.08%`, `ate6 0.206→0.121 m`, `sd90 8.63→6.52%`, **단 리셋 `2→5`**(`base 4`).
+          - *(참고: `m3_only` 단독은 `forward_7` `scale 0.890 / rpe1 14.62%`·`forward_5 rst=1` 악화 → 반드시 `ak05 + of + vg`와 결합 필요.)*
+      - *다음 후보:* ① `m3_all` 전체 UAV 클린 16 + 섭동 50 검증(`V2_03` 리셋 `5`가 단발인지 경향인지 확인), ② `config/uav_imu_mono.cfg`에 무손실 **`submap.merge_into_larger = 1`** 채택, ③ **`vi.gate_max_sig=0.06`(+ `vi.gate_nonpos_consist=2`) 단독 A/B**.
 - [ ] **`[후속 검증]` `bed1fde` · `88a2ce9` · `1983c51` · `7117c7d`/`9b95557` 미검증 범위:**
   - UAV 섭동 **seed 3·4**(추가 50회) — `bed1fde` · `88a2ce9` · `1983c51` 통합 회귀 확인.
   - `uav_imu_mono.cfg` 상속 프리셋(`uav_imu_stereo.cfg`·`uav_imu_mono_tof.cfg`) 및 `ugv_wheel_imu_mono.cfg` 상속 프리셋(`ugv_wheel_imu_stereo.cfg`·`ugv_wheel_imu_tof.cfg`·`ugv_wheel_imu_lidar.cfg`) 검증.

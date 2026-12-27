@@ -1490,7 +1490,8 @@ BaStats local_ba(Map &map, KeyFrame *kf, const PinholeCamera &cam, const Pyramid
             for (auto *k : kf->best_covis(p.max_free))
                 if (!k->bad) free_kfs.push_back(k);
         } else {
-            // Hybrid free window (mode 0): guarantee t_chain slots, fill remaining budget with visual-only best_covis
+            // Hybrid free window (mode 0 / mode 3): guarantee t_chain slots, fill remaining budget with best_covis
+            // (mode 0 scopes IMU factors strictly to t_chain; mode 3 keeps all valid short IMU factors for scale anchoring)
             free_kfs = t_chain;
             IdMap<KeyFrame, char> in_free;
             for (KeyFrame *k : free_kfs) in_free[k] = 1;
@@ -1663,7 +1664,8 @@ BaStats local_ba(Map &map, KeyFrame *kf, const PinholeCamera &cam, const Pyramid
         }
     }
     std::sort(free_kfs.begin(), free_kfs.end(), [](KeyFrame *a, KeyFrame *b) { return a->id < b->id; });
-    return run_ba(map, free_kfs, fixed_kfs, pts, cam, pyr, p, p.iters1, p.iters2, imu, use_tscope ? &imu_scope : nullptr);
+    const bool use_imu_mask = use_tscope && imu->temporal_mode != 3;
+    return run_ba(map, free_kfs, fixed_kfs, pts, cam, pyr, p, p.iters1, p.iters2, imu, use_imu_mask ? &imu_scope : nullptr);
 }
 
 BaStats global_ba(Map &map, const std::vector<KeyFrame *> &kfs, const PinholeCamera &cam, const Pyramid &pyr, const BaParams &p,

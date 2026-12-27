@@ -137,7 +137,7 @@ void SystemParams::declare(Config *c)
     c->declare("vi.ba", "0", "IMU factors (velocity, shared-rate biases) in the local BA after vi.init (1 = on)");
     c->declare("vi.ba_max_dt", "1.0", "vi.ba: longest keyframe gap with an IMU factor (s)");
     c->declare("vi.ba_temporal_kfs", "0", "vi.ba: >0 scopes IMU factors to contiguous temporal chain from current KF (max KFs incl. current; 0 = off)");
-    c->declare("vi.ba_temporal_mode", "0", "vi.ba_temporal_kfs: 0 = hybrid free (T_chain + covis), 1 = pure temporal free (covis fixed), 2 = legacy free + IMU scope only");
+    c->declare("vi.ba_temporal_mode", "0", "vi.ba_temporal_kfs: 0 = hybrid free (T_chain + covis) + IMU scope, 1 = pure temporal free (covis fixed), 2 = legacy free + IMU scope only, 3 = hybrid free + keep all valid short IMU factors");
     c->declare("vi.ba_cull_bridge_s", "0", "vi.ba: max span (s) for an IMU factor composed across culled KFs (0 = off)");
     c->declare("vi.ba_cull_bridge_imu_dt", "0", "vi.ba: required maximum consecutive raw IMU sample interval in a cull bridge (s)");
     c->declare("vi.ba_cull_bridge_rot_only", "0", "vi.ba: experimental rotation-only cull bridge (own BA kernel)");
@@ -750,8 +750,8 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_ba_max_dt = c.num("vi.ba_max_dt");
     p.vi_ba_temporal_kfs = std::max(0, c.integer("vi.ba_temporal_kfs"));
     p.vi_ba_temporal_mode = c.integer("vi.ba_temporal_mode");
-    if (p.vi_ba_temporal_mode < 0 || p.vi_ba_temporal_mode > 2)
-        throw std::invalid_argument("vi.ba_temporal_mode must be 0, 1, or 2");
+    if (p.vi_ba_temporal_mode < 0 || p.vi_ba_temporal_mode > 3)
+        throw std::invalid_argument("vi.ba_temporal_mode must be 0, 1, 2, or 3");
     if (p.vi_ba_temporal_kfs > 0 && !p.vi_ba)
         throw std::invalid_argument("vi.ba_temporal_kfs needs vi.ba");
     p.vi_ba_cull_bridge_s = c.num("vi.ba_cull_bridge_s");
