@@ -609,8 +609,15 @@ void System::vi_frame_predict()
     const Vec3 G(0, 0, -9.81);
     const SE3 T_wb(fr_Rwb_ * pred_pre_.dR, fr_p_ + fr_v_ * dt + 0.5 * G * dt * dt + fr_Rwb_ * pred_pre_.dp);
     pred_prior_.T_cw = (T_wb * cam_.T_bc).inv();
-    pred_prior_.sigma_r = p_.track_vi_prior_r * M_PI / 180.0;
-    pred_prior_.sigma_p = p_.track_vi_prior_p;
+    double prior_r = p_.track_vi_prior_r;
+    double prior_p = p_.track_vi_prior_p;
+    if (p_.sys_async && dt > 0.06) {
+        const double k = dt / 0.05;
+        prior_r *= k;
+        prior_p *= k * k;
+    }
+    pred_prior_.sigma_r = prior_r * M_PI / 180.0;
+    pred_prior_.sigma_p = prior_p;
     pred_ok_ = true;
 }
 

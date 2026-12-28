@@ -9,6 +9,7 @@
 //         input, timing and output formats against tools/eval.py: errors must be zero, and with
 //         gt.scale != 1 the translation RPE must equal |scale - 1|.
 //   slam  the SLAM system (slam/system.h): monocular ORB SLAM without IMU (M1)
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -16,6 +17,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <opencv2/core.hpp>
@@ -36,6 +38,7 @@ void declare_options(Config *c)
     c->declare("run.max_frames", "0", "stop after this many frames (0: all)");
     c->declare("run.load_images", "1", "decode every image (gt mode: measures I/O cost)");
     c->declare("run.cv_threads", "1", "OpenCV threads (1 keeps runs deterministic)");
+    c->declare("run.pace_hz", "0", "optional wall-clock frame pacing rate in Hz for real-thread sys.async testing (0 = as fast as possible)");
     c->declare("gt.scale", "1.0", "gt mode: scale positions about the first pose (eval self-check)");
     c->declare("gt.kf_every", "10", "gt mode: write every n-th frame to kf_traj.txt");
     SystemParams::declare(c);
@@ -155,8 +158,20 @@ int main(int argc, char **argv)
     size_t lidar_idx = 0;
     double last_lidar_t = -1e18;
     const double lidar_min_dt = 1.0 / std::max(0.5, cfg.num("lidar2d.rate_hz")) - 1e-4;
+    const double pace_hz = cfg.num("run.pace_hz");
+    const auto pace_period = pace_hz > 0.0 ? std::chrono::duration<double>(1.0 / pace_hz) : std::chrono::duration<double>(0.0);
+    auto next_tick = std::chrono::steady_clock::now();
     while (seq.next(&f)) {
         if (max_frames > 0 && n >= max_frames) break;
+        if (pace_hz > 0.0) {
+            if (n == 0) next_tick = std::chrono::steady_clock::now();
+            else {
+                next_tick += std::chrono::duration_cast<std::chrono::steady_clock::duration>(pace_period);
+                const auto now = std::chrono::steady_clock::now();
+                if (now < next_tick) std::this_thread::sleep_until(next_tick);
+                else next_tick = now;
+            }
+        }
         const bool is_kf = (n % kf_every) == 0;
         out.begin_frame(f.t, is_kf);
         cv::Mat img, img1;

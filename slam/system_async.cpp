@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <pthread.h>
 #include <sched.h>
@@ -154,6 +155,8 @@ void System::launch_bg(KeyFrame *kf)
     bg_frame_change_ = false;
     bg_lidar_reset_ = false;
     bg_frame_what_.clear();
+    bg_seed_mps_ = klt_mps_;
+    std::memcpy(bg_dyn_grid_, dyn_grid_, sizeof dyn_grid_);
     n_bg_launch_++;
     if (p_.sys_async_sim_ms > 0) {
         // deterministic simulation: the backend runs now; the foreground sees it after the latency
@@ -240,12 +243,70 @@ void System::bg_handover(double t)
     if (kf_ok) {
         if (p_.track_vi_bg && vi_done_ && kf->has_imu && kf->bg.allFinite() && kf->bg.norm() < 0.5) gyro_bias_ = kf->bg;
         vi_frame_update(true, kf);
+        // Forward-propagate velocity to handover-corrected last_ so the next vi_frame_predict()
+        // integrates only one frame instead of the full backend latency (e.g. 150+ ms).
+        if (vi_done_ && fr_ok_ && have_last_ && last_.t > kf->t + 1e-6 && last_.t - kf->t <= p_.vi_ba_max_dt) {
+            const std::vector<ImuSample> imu = vi_imu_to(last_.t);
+            ImuPreint pre;
+            if (preintegrate(imu, kf->t, last_.t, kf->ba, kf->bg, imu_noise_default(), &pre)) {
+                const SE3 T_wb_last = last_.T_cw.inv() * cam_.T_bc.inv();
+                const Vec3 G(0, 0, -9.81);
+                const Vec3 v_last = kf->v + G * pre.dt + fr_Rwb_ * pre.dv;
+                if (v_last.allFinite()) {
+                    fr_Rwb_ = T_wb_last.R;
+                    fr_p_ = T_wb_last.t;
+                    fr_v_ = v_last;
+                    fr_t_ = last_.t;
+                }
+            }
+        }
     }
-    // tracks of points the backend culled: sync seeding never counts them (the keyframe ratio test)
-    int n_cull = 0;
-    for (MapPoint *p : klt_mps_)
-        if (p && p->bad) n_cull++;
-    klt_seed_n_ = std::max(0, klt_seed_n_ - n_cull);
+    // Follow Map::replace pointers from fuse_neighbors so valid tracks survive handover.
+    auto resolve_mp = [](MapPoint *p) -> MapPoint * {
+        if (!p || !p->bad) return p;
+        MapPoint *r = p->replaced;
+        for (int h = 0; h < 8 && r && r->bad && r->replaced; h++) r = r->replaced;
+        return (r && !r->bad) ? r : nullptr;
+    };
+    // Adjust klt_seed_n_ against the full initial seed snapshot (not just surviving klt_mps_),
+    // including culled points already dropped by KLT during bg_pending_ and deduplicated merges.
+    if (!bg_seed_mps_.empty()) {
+        int n_seed_init = 0;
+        std::unordered_set<MapPoint *> live_seeds;
+        live_seeds.reserve(bg_seed_mps_.size() * 2 + 16);
+        for (MapPoint *p : bg_seed_mps_) {
+            if (!p) continue;
+            n_seed_init++;
+            if (MapPoint *r = resolve_mp(p)) live_seeds.insert(r);
+        }
+        const int n_cull = std::max(0, n_seed_init - (int)live_seeds.size());
+        klt_seed_n_ = std::max(0, klt_seed_n_ - n_cull);
+        n_bg_seed_cull_ += n_cull;
+        bg_seed_mps_.clear();
+    } else {
+        int n_cull = 0;
+        for (MapPoint *p : klt_mps_)
+            if (p && !resolve_mp(p)) n_cull++;
+        klt_seed_n_ = std::max(0, klt_seed_n_ - n_cull);
+        n_bg_seed_cull_ += n_cull;
+    }
+    std::unordered_set<MapPoint *> seen_klt;
+    seen_klt.reserve(klt_mps_.size() * 2 + 16);
+    for (MapPoint *&p : klt_mps_) {
+        if (!p) continue;
+        if (p->bad) {
+            MapPoint *r = resolve_mp(p);
+            if (r) n_bg_mp_rep_++;
+            p = r;
+        }
+        if (p && !seen_klt.insert(p).second) p = nullptr;
+    }
+    if (p_.klt_revive > 0) {
+        for (MapPoint *&p : klt_kf_mps_)
+            if (p && p->bad) p = resolve_mp(p);
+    }
+    for (MapPoint *&p : last_.mps)
+        if (p && p->bad) p = resolve_mp(p);
     if (bg_frame_change_) viz_force_full_map_ = true;
     if (viz_) viz_emit_map();
 }

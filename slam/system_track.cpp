@@ -243,7 +243,7 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
             }
         }
     }
-    if (p_.vi_zupt || p_.klt_own_win_hi > 0) {
+    if (p_.vi_zupt || p_.klt_own_win_hi > 0 || p_.sys_async_defer_adapt) {
         bool small = false;
         if (flow.size() >= 10) {
             // quantile of the track flow: the median stays small while driving towards a far scene

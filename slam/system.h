@@ -321,6 +321,9 @@ struct SystemParams {
     bool sys_async = false;             // async KF backend thread (KLT+pose-only stays wait-free, default 0 = sync)
     double sys_async_sim_ms = 0.0;      // sys.async: >0 = deterministic single-thread simulation of a backend latency (ms)
     int sys_async_defer = 0;            // sys.async: KLT frames a due keyframe may wait for a busy backend (0 = block)
+    bool sys_async_defer_adapt = false; // sys.async_defer: require quality/motion/drop safety gates before deferring
+    double sys_async_defer_ratio = 0.65; // sys.async_defer_adapt: min n_inliers / klt_seed_n_ to defer
+    double sys_async_defer_dps = 60.0;   // sys.async_defer_adapt: max gyro rate (deg/s) to defer (0 = off)
     // M5: ground-robot wheel odometry weak coupling (default off)
     bool wheel_enable = false;
     double wheel_sigma_v = 0.05;
@@ -858,7 +861,10 @@ private:
     int bg_defer_n_ = 0;
     std::string fg_reset_;         // foreground health reset raised while a result is pending
     std::vector<uint8_t> klt_snap_bo_;  // bearing_only flags of klt_snap_X_
+    std::vector<MapPoint *> bg_seed_mps_;  // initial klt_mps_ snapshot at KF launch for exact post-BA klt_seed_n_
+    uint8_t bg_dyn_grid_[48] = {};         // thread-safe dyn_grid_ snapshot for backend triangulation
     int n_bg_launch_ = 0, n_bg_handover_ = 0, n_bg_wait_ = 0, n_bg_defer_ = 0;
+    int n_bg_seed_cull_ = 0, n_bg_mp_rep_ = 0;
     double bg_wait_ms_ = 0.0;
     bool bg_running(double t) const;
     bool vi_done_fg() const { return bg_pending_ ? bg_vi_done0_ : vi_done_; }

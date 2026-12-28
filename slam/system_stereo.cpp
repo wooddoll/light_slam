@@ -528,7 +528,7 @@ int System::create_stereo_points(KeyFrame *kf)
     std::vector<std::pair<float, int>> cand;
     for (int i = 0; i < (int)kf->f->size(); i++) {
         if (!kf->f->has_depth(i) || (kf->mps[i] && !kf->mps[i]->bad)) continue;
-        if (p_.track_dyn_mask && dyn_grid_[dyn_cell(kf->f->kps[i].pt)] > 0) continue;
+        if (p_.track_dyn_mask && (bg_ctx_ ? bg_dyn_grid_ : dyn_grid_)[dyn_cell(kf->f->kps[i].pt)] > 0) continue;
         cand.push_back({kf->f->depth[i], i});
     }
     std::sort(cand.begin(), cand.end());

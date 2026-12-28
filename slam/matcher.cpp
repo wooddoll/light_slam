@@ -190,42 +190,149 @@ int Matcher::search_triangulation(const KeyFrame &k1, const KeyFrame &k2, std::v
     const Vec2 ep = has_ep ? cam_.project(C1) : Vec2(0, 0);
 
     const Features &f1 = *k1.f, &f2 = *k2.f;
-    std::vector<int> m21(f2.size(), -1), d21(f2.size(), 256), m12(f1.size(), -1);
-    std::vector<int> free2;
-    for (int j = 0; j < (int)f2.size(); j++)
-        if (!k2.mps[j]) free2.push_back(j);
+    const int n1 = (int)f1.size(), n2 = (int)f2.size();
+    std::vector<int> m21(n2, -1), d21(n2, 256), m12(n1, -1);
+
+    // Precompute epipole-filtered free keypoints of k2 in flat SoA arrays.
+    std::vector<int> free_j;
+    std::vector<double> free_x, free_y, free_thr;
+    std::vector<const uint8_t *> free_d;
+    free_j.reserve(n2);
+    free_x.reserve(n2);
+    free_y.reserve(n2);
+    free_thr.reserve(n2);
+    free_d.reserve(n2);
+    double xmin = 1e18, xmax = -1e18, ymin = 1e18, ymax = -1e18, max_thr = 0.0;
+    for (int j = 0; j < n2; j++) {
+        if (k2.mps[j]) continue;
+        const Vec2 &u2 = f2.kpu[j];
+        const int oct = f2.kps[j].octave;
+        if (has_ep) {  // too close to the epipole: depth ill-conditioned
+            const double dx = ep.x() - u2.x(), dy = ep.y() - u2.y();
+            if (dx * dx + dy * dy < 100 * pyr_.s[oct]) continue;
+        }
+        const double thr = 3.84 * pyr_.s2[oct];
+        free_j.push_back(j);
+        free_x.push_back(u2.x());
+        free_y.push_back(u2.y());
+        free_thr.push_back(thr);
+        free_d.push_back(f2.d(j));
+        if (u2.x() < xmin) xmin = u2.x();
+        if (u2.x() > xmax) xmax = u2.x();
+        if (u2.y() < ymin) ymin = u2.y();
+        if (u2.y() > ymax) ymax = u2.y();
+        if (thr > max_thr) max_thr = thr;
+    }
+
+    const int nf = (int)free_j.size();
+    // Build a uniform G x G bucket grid over the actual free2 kpu bounding box (handles fisheye/KB4
+    // coordinates outside [0, width] x [0, height]). Exact candidate filtering: only cells
+    // intersecting the epipolar band |l·u| <= sqrt(max_thr * (lx^2 + ly^2)) are visited.
+    constexpr int G = 32;
+    constexpr int NC = G * G;
+    const bool use_grid = (nf >= 32) && std::isfinite(xmin) && std::isfinite(xmax) &&
+                          std::isfinite(ymin) && std::isfinite(ymax);
+    const double span_x = std::max(1.0, xmax - xmin);
+    const double span_y = std::max(1.0, ymax - ymin);
+    const double cw = span_x / G;
+    const double ch = span_y / G;
+    const double inv_cw = 1.0 / cw;
+    const double inv_ch = 1.0 / ch;
+    const double r_max = std::sqrt(max_thr);
+    const double pad = 1e-6 * (span_x + span_y + 1.0);
+
+    int cell_off[NC + 1];
+    std::vector<int> grid_idx;
+    if (use_grid) {
+        int cell_cnt[NC] = {};
+        std::vector<int> cell_of(nf);
+        for (int k = 0; k < nf; k++) {
+            const int cx = std::max(0, std::min(G - 1, (int)((free_x[k] - xmin) * inv_cw)));
+            const int cy = std::max(0, std::min(G - 1, (int)((free_y[k] - ymin) * inv_ch)));
+            const int c = cy * G + cx;
+            cell_of[k] = c;
+            cell_cnt[c]++;
+        }
+        cell_off[0] = 0;
+        for (int c = 0; c < NC; c++) cell_off[c + 1] = cell_off[c] + cell_cnt[c];
+        grid_idx.resize(nf);
+        int cur_off[NC];
+        for (int c = 0; c < NC; c++) cur_off[c] = cell_off[c];
+        for (int k = 0; k < nf; k++) grid_idx[cur_off[cell_of[k]]++] = k;
+    }
+
     RotHist hist;
-    for (int i = 0; i < (int)f1.size(); i++) {
+    for (int i = 0; i < n1; i++) {
         if (k1.mps[i]) continue;
         const Vec3 x1(f1.kpu[i].x(), f1.kpu[i].y(), 1.0);
         const Vec3 l = F * x1;  // line in k2
-        const double ln = l.head<2>().squaredNorm();
+        const double lx = l.x(), ly = l.y(), lz = l.z();
+        const double ln = lx * lx + ly * ly;
         if (ln <= 0) continue;
+        const uint8_t *d1 = f1.d(i);
         int best = 256, second = 256, bi = -1;
-        for (int j : free2) {
-            const int d = hamming(f1.d(i), f2.d(j));
-            if (d > p_.th_low || d >= second) continue;
-            const Vec2 &u2 = f2.kpu[j];
-            const double num = l.x() * u2.x() + l.y() * u2.y() + l.z();
-            if (num * num / ln > 3.84 * pyr_.s2[f2.kps[j].octave]) continue;
-            if (has_ep) {  // too close to the epipole: depth ill-conditioned
-                const double dx = ep.x() - u2.x(), dy = ep.y() - u2.y();
-                if (dx * dx + dy * dy < 100 * pyr_.s[f2.kps[j].octave]) continue;
-            }
-            if (d < best) second = best, best = d, bi = j;
+        auto test_k = [&](int k) {
+            const double num = lx * free_x[k] + ly * free_y[k] + lz;
+            if (num * num / ln > free_thr[k]) return;
+            const int d = hamming(d1, free_d[k]);
+            if (d > p_.th_low || d > second) return;
+            const int j = free_j[k];
+            if (d < best || (d == best && j < bi)) second = best, best = d, bi = j;
             else if (d < second) second = d;
+        };
+        if (use_grid) {
+            const double band = r_max * std::sqrt(ln);
+            if (std::abs(ly) >= std::abs(lx)) {
+                const double inv_ly = -1.0 / ly;
+                const double dy = band * std::abs(inv_ly) + pad;
+                for (int cx = 0; cx < G; cx++) {
+                    const double x0 = xmin + cx * cw;
+                    const double x1b = (cx == G - 1) ? xmax : (x0 + cw);
+                    const double y0 = (lx * x0 + lz) * inv_ly;
+                    const double y1 = (lx * x1b + lz) * inv_ly;
+                    const double ylo = std::min(y0, y1) - dy;
+                    const double yhi = std::max(y0, y1) + dy;
+                    if (yhi < ymin || ylo > ymax) continue;
+                    const int cy0 = std::max(0, std::min(G - 1, (int)((ylo - ymin) * inv_ch)));
+                    const int cy1 = std::max(0, std::min(G - 1, (int)((yhi - ymin) * inv_ch)));
+                    for (int cy = cy0; cy <= cy1; cy++) {
+                        const int c = cy * G + cx;
+                        for (int p = cell_off[c]; p < cell_off[c + 1]; p++) test_k(grid_idx[p]);
+                    }
+                }
+            } else {
+                const double inv_lx = -1.0 / lx;
+                const double dx = band * std::abs(inv_lx) + pad;
+                for (int cy = 0; cy < G; cy++) {
+                    const double y0 = ymin + cy * ch;
+                    const double y1b = (cy == G - 1) ? ymax : (y0 + ch);
+                    const double x0 = (ly * y0 + lz) * inv_lx;
+                    const double x1 = (ly * y1b + lz) * inv_lx;
+                    const double xlo = std::min(x0, x1) - dx;
+                    const double xhi = std::max(x0, x1) + dx;
+                    if (xhi < xmin || xlo > xmax) continue;
+                    const int cx0 = std::max(0, std::min(G - 1, (int)((xlo - xmin) * inv_cw)));
+                    const int cx1 = std::max(0, std::min(G - 1, (int)((xhi - xmin) * inv_cw)));
+                    for (int cx = cx0; cx <= cx1; cx++) {
+                        const int c = cy * G + cx;
+                        for (int p = cell_off[c]; p < cell_off[c + 1]; p++) test_k(grid_idx[p]);
+                    }
+                }
+            }
+        } else {
+            for (int k = 0; k < nf; k++) test_k(k);
         }
         if (bi < 0 || (second < 256 && best > p_.ratio_tri * second)) continue;
         if (best >= d21[bi]) continue;
         if (m21[bi] >= 0) m12[m21[bi]] = -1;
         m21[bi] = i, d21[bi] = best, m12[i] = bi;
     }
-    for (int i = 0; i < (int)f1.size(); i++)
+    for (int i = 0; i < n1; i++)
         if (m12[i] >= 0 && p_.check_orientation) hist.add(f1.kps[i].angle, f2.kps[m12[i]].angle, i);
     if (p_.check_orientation)
         for (int i : hist.rejects()) m12[i] = -1;
     m->clear();
-    for (int i = 0; i < (int)f1.size(); i++)
+    for (int i = 0; i < n1; i++)
         if (m12[i] >= 0) m->push_back({i, m12[i]});
     return (int)m->size();
 }

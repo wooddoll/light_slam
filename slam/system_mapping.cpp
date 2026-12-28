@@ -486,7 +486,7 @@ int System::create_points(KeyFrame *kf)
         for (auto &pr : m) {
             const int i = pr.first, j = pr.second;
             if (kf->mps[i] || nb->mps[j]) continue;
-            if (p_.track_dyn_mask && dyn_grid_[dyn_cell(kf->f->kps[i].pt)] > 0) continue;
+            if (p_.track_dyn_mask && (bg_ctx_ ? bg_dyn_grid_ : dyn_grid_)[dyn_cell(kf->f->kps[i].pt)] > 0) continue;
             const Vec2 x1 = cam_.normalize(kf->f->kpu[i]), x2 = cam_.normalize(nb->f->kpu[j]);
             if (p_.tri_rot_comp_px > 0.0) {
                 const Vec3 r_rot = kf->T_cw.R * (nb->T_cw.R.transpose() * Vec3(x2.x(), x2.y(), 1.0));

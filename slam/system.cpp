@@ -412,9 +412,24 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         }
         // sys.async_defer: a busy backend delays the keyframe while the KLT pose still holds
         if (klt == 1 && p_.sys_async_defer > 0 && bg_running(cur_.t) && bg_defer_n_ < p_.sys_async_defer && n_inliers_ >= p_.klt_min) {
-            klt = 2;
-            bg_defer_n_++;
-            n_bg_defer_++;
+            bool defer_ok = true;
+            if (p_.sys_async_defer_adapt) {
+                const int min_inl = std::max(p_.klt_min, (int)std::ceil(p_.sys_async_defer_ratio * klt_seed_n_));
+                const double flow_lim = p_.klt_hi_flow_px > 0.0 ? p_.klt_hi_flow_px : 12.0;
+                defer_ok = n_inliers_ >= min_inl && have_last_ && (cur_.t - last_.t) < 0.08 && last_flow_p90_ < flow_lim;
+                if (defer_ok && p_.sys_async_defer_dps > 0.0) {
+                    Mat3 dRb_d;
+                    if (gyro_delta(last_.t, cur_.t, &dRb_d)) {
+                        const double dps = Eigen::AngleAxisd(dRb_d).angle() * 180.0 / M_PI / std::max(1e-3, cur_.t - last_.t);
+                        if (dps >= p_.sys_async_defer_dps) defer_ok = false;
+                    }
+                }
+            }
+            if (defer_ok) {
+                klt = 2;
+                bg_defer_n_++;
+                n_bg_defer_++;
+            }
         }
         out_->value("klt", klt);
     }
@@ -1117,6 +1132,7 @@ void System::reset(const std::string &reason)
     wait_bg();
     bg_pending_ = false;  // the result belongs to the map being dropped
     bg_ho_kf_ = nullptr;
+    bg_seed_mps_.clear();
     bg_defer_n_ = 0;
     fg_reset_.clear();
     lost_mih_.clear();
@@ -1361,8 +1377,9 @@ void System::finish()
     if (p_.track_vi_coast_s > 0) out_->event("vi coast recovered %d lost frames\n", n_coast_rec_);
     if (p_.kf_decouple) out_->event("kf decouple: %d re-find frames without keyframe\n", n_dc_skip_);
     if (p_.sys_async)
-        out_->event("async: %d launched, %d handed over, %d waits (%.1f ms), %d deferred frames (sim %.1f ms)\n", n_bg_launch_,
-                    n_bg_handover_, n_bg_wait_, bg_wait_ms_, n_bg_defer_, p_.sys_async_sim_ms);
+        out_->event("async: %d launched, %d handed over, %d waits (%.1f ms), %d deferred frames, %d seed_cull, %d mp_rep (sim %.1f ms)\n",
+                    n_bg_launch_, n_bg_handover_, n_bg_wait_, bg_wait_ms_, n_bg_defer_, n_bg_seed_cull_, n_bg_mp_rep_,
+                    p_.sys_async_sim_ms);
     if (p_.track_vi_prior_weak > 0) out_->event("vi prior used on %d weak pose solves\n", n_prior_used_);
     if (p_.wheel_enable && has_wheel_)
         out_->event("wheel: %d used, %d slip-rejected, final scale %.4f\n", n_wheel_used_, n_wheel_slip_, wheel_scale_);

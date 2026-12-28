@@ -78,6 +78,9 @@ void SystemParams::declare(Config *c)
     c->declare("sys.async", "0", "async KF backend thread (KLT+pose-only runs wait-free on foreground; 0 = sync deterministic)");
     c->declare("sys.async_sim_ms", "0", "sys.async: simulate the backend deterministically on one thread with this latency (ms; 0 = real thread)");
     c->declare("sys.async_defer", "0", "sys.async: a due keyframe stays a KLT frame for up to this many frames while the backend is busy (0 = block)");
+    c->declare("sys.async_defer_adapt", "0", "sys.async_defer: gate deferral on tracking ratio, frame drop, flow, and gyro rate (1 = adaptive)");
+    c->declare("sys.async_defer_ratio", "0.65", "sys.async_defer_adapt: minimum n_inliers / klt_seed_n_ ratio required to defer");
+    c->declare("sys.async_defer_dps", "60", "sys.async_defer_adapt: maximum gyro rate (deg/s) allowed to defer (0 = off)");
     c->declare("init.min_matches", "100", "initialization: minimum matches");
     c->declare("init.min_tri", "50", "initialization: minimum triangulated points");
     c->declare("init.gyro_gate_deg", "0", "initialization: reject the two-view solution if its rotation differs from the gyro by more than this (deg, 0 = off)");
@@ -507,6 +510,9 @@ SystemParams SystemParams::from(const Config &c)
     p.sys_async = c.integer("sys.async") != 0;
     p.sys_async_sim_ms = c.num("sys.async_sim_ms");
     p.sys_async_defer = c.integer("sys.async_defer");
+    p.sys_async_defer_adapt = c.integer("sys.async_defer_adapt") != 0;
+    p.sys_async_defer_ratio = c.num("sys.async_defer_ratio");
+    p.sys_async_defer_dps = c.num("sys.async_defer_dps");
     if (p.cam_kernel != "opencv" && p.cam_kernel != "own") throw std::runtime_error("cam.kernel: opencv | own");
     if (p.pnp_kernel != "opencv" && p.pnp_kernel != "own") throw std::runtime_error("reloc.pnp_kernel: opencv | own");
     p.init_min_matches = c.integer("init.min_matches");
