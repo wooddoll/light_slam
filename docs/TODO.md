@@ -56,7 +56,18 @@
         - **`sys.async=1` 스모크 검증 (`val_winhi21_async`, `wg_span2_async` 대비):**
           - `cid_apartment1_1`: `rst 1→1, cov 0.97→0.97, FA 0/150→0/162 (0.0%), rpe1 2.89→4.69%, ate6 0.046→0.092 m, sc 0.998→1.029, s_rpe1 2.76→2.81%, sd90 2.23→2.76%`.
           - `home1-3`: `rst 1→1, cov 0.90→0.90, FA 0/19→0/14 (0.0%)`, 단 `ate6 0.324→1.029 m, sc 1.021→1.810` — `flow_p90` **최대 `7.63 px` (`0/2641 >= 12 px`)로 `klt.own_win_hi` 미발동**이며, `vi init` 핸드오버 1프레임 차이(`48.27→48.24 s`)와 `63 s` `vi realign` 가드 여부가 갈린 순수 `sys.async=1` 스케줄링 비결정성임.
-          - `cid_office_3`: `rst 0→0, cov 0.97→0.97`, 단 `vi realign`이 `3회(1.319×) → 6회(1.908×)` 누적되며 `gba commit dt` 최대 `1.258 m`, `rival=11→133`, `FA 0/243 (0.0%) → 43/457 (9.4%, max 1.076 m)`, `rpe1 3.88→5.20%, sc 1.007→1.070`. 후속으로 `winhi21 + vi.realign_damp=0.5` 조합의 `sys.async=1` 안정성 검증 필요.
+          - `cid_office_3`: `rst 0→0, cov 0.97→0.97`, 단 `vi realign`이 `3회(1.319×) → 6회(1.908×)` 누적되며 `gba commit dt` 최대 `1.258 m`, `rival=11→133`, `FA 0/243 (0.0%) → 43/457 (9.4%, max 1.076 m)`, `rpe1 3.88→5.20%, sc 1.007→1.070`.
+    - **[완료 · 2026-12-28] `winhi21 + vi.realign_damp=0.5` 조합 검증 (`val_winhi21_d05` / `val_winhi21_d05_async`, `build_snap/run_seq_klt2`):**
+      - *UGV 21/21 (`sys.async=0`, `OpenLORIS 14`는 전 구간 `flow_p90 < 12 px`로 `damp05`/`winhi21` 재사용, `wg_span2 | damp05 | winhi21 | winhi21_d05`):*
+        - **`rst`:** `28 | 27 | 26 |` **`23`** (`wg_span2` 대비 `-5, −17.9%`; CID 7 전 시퀀스 개선/동률: `apt1_3 15→14, apt2_1 7→6, floor13_1 4→3`).
+        - **Loop FA:** `6/514 (1.2%, max 0.385 m, 3.90°) | 4/635 (0.6%, max 0.331 m, 5.35°) | 3/556 (0.5%, max 0.461 m, 4.37°) | 5/811 (0.6%, max 0.355 m, 5.15°)` (CID `apt1_3 156→265, apt3_1 50→109, floor13_1 0→14, office_1 55→100, office_3 126→144`).
+        - **metric:** `rpe1 6.07|6.20|` **`5.65`** `|6.31%`, `rpe5 3.99|4.06|` **`3.72`** `|4.11%`, `rpe10 2.73|3.08|2.75|3.00%`, `ate6 0.102|0.082|0.101|0.116`, `ate6_se3 0.125|0.110|0.115|0.149`, `|scale−1| 0.040|0.049|` **`0.037`** `|0.046` (`floor13_1 rpe1 8.04→13.66%, ate6 0.273→0.494 m, sd90 3.44→11.07%` 및 `home1-3 1.019→1.223` 영향).
+        - **`sim3`:** `rpe1 4.08|3.70|3.70|3.89%`, `rpe5 2.40|1.84|2.10|2.39%`, `rpe10 1.97|1.93|2.06|2.03%`, `ate6 0.084|0.076|0.084|` **`0.074`**, `sdrift90 6.01|3.33|4.56|` **`3.88%`**.
+      - *`sys.async=1` 스모크 (`winhi21_async → winhi21_d05_async`):*
+        - `cid_office_3`: `vi realign 6회(1.908×) → 5회(1.330×)`, `gba dt max 1.258→0.577 m`, `rival 133→25`, **`FA 43/457 (9.4%, max 1.076 m) → 21/589 (3.6%, max 0.733 m)`**, `rpe1 5.20→4.95%, rpe5 3.98→3.03%, ate6 0.127→0.124 m, sc 1.070→1.051, s_rpe1 4.10→3.38%, sd90 3.94→3.81%`.
+        - `cid_apartment1_1`: `rst 1→2, cov 0.97→0.95, FA 0/162→0/181 (0.0%), rpe1 4.69→3.16%, rpe5 2.32→1.58%, ate6 0.092→0.053 m, sc 1.029→1.013, sd90 2.76→1.36%`.
+        - `home1-3`: `rst 1→1, cov 0.90→0.90, FA 0/14→0/15 (0.0%), rpe1 20.35→11.81%, rpe5 33.86→3.95%, ate6 1.029→0.717 m, sc 1.810→1.028, sd90 15.25→3.61%`.
+      - **판정:** **`config/ugv_wheel_imu_mono.cfg`는 `winhi21` (`vi.realign_damp=1.0`) 유지.** `winhi21_d05`는 `sys.async=1` `cid_office_3` 연쇄 realign을 크게 완화하고 `rst 26→23`·`sdrift90 4.56→3.88%`·루프 `556→811`을 달성했으나, `sys.async=0` 전 지표 RPE(`m.rpe1 +11.8%, m.rpe5 +10.5%, m.ate6_se3 +28.9%, m.|sc-1| +24.3%`, `floor13_1 rpe1 8.04→13.66%`) 및 `sys.async=1` `apt1_1 rst 1→2` 트레이드오프가 뚜렷함. 최소 리셋·`sdrift90`·`async` `cid_office_3` 안정성 우선 시 `vi.realign_damp=0.5` opt-in 권장.
 - [ ] **`[잔여 과제]` Cold-start / 재정렬 한계 ([`docs/cold_start.md` §13](cold_start.md)):** 초기·구간 스케일 오차(3~8%), 저여기 중력 check 신뢰성, Local BA 고정 KF 스케일 구속 해제 부작용, 저가속 로봇 초기화 가드 일반화, M7 섭동 cold-start vs reset episode 분리 집계.
 - [ ] **`[개선 여지]` Sparse Stereo 잔여 과제 (`stereo.enable=1`):**
   - **`stereo_klt_gate()`와 `stereo_depth()` 중복 제거:** `st_pyr_r_` frame-id 캐시 재사용, `method=epi`일 때 gate `epi` 옵션, KF 미채택 프레임 `stereo_depth()` 호출 비율 점검.
