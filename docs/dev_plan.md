@@ -225,6 +225,16 @@ DSP 위 FreeRTOS 환경에서 전경(High, 30 Hz, IDM)과 Local BA/Pose Graph(Mi
   2. **취소형 1-프레임 지연 + Look-behind (`t-1` 승격):** `klt==1` 발동 시 추적 붕괴 임박(`n_inliers < klt.min`, 프레임 드롭, 급회전)이면 즉시 T2를 생성하고, 여유가 있으면 `t-1`의 `(pose, Features)`를 1슬롯 보관한 채 `t+1`까지 확인한다. `t+1` 회복 시 KF 생성을 취소하고, 악화 시 `n_inliers`/`lapVar`가 더 좋은 `t-1` 또는 `t`를 승격한다.
   3. **T2 최소 간격(Cooldown) + 급락 예외:** T2 직후 `N`프레임(예: 3~4프레임 ≈ 0.1 s, 10 Hz 상한) 동안은 `n_inliers < klt.min` 등 위기 조건이 아닐 때 KF 생성을 억제해 T1/T2/T3의 1-core CPU 타임슬라이스를 예측 가능하게 유지한다.
 
+### 2.13 GBA·LBA 협조 스케줄링 및 연속 루프 Coalescing (2026-12-29)
+1-core DSP에서 T2(Local BA)와 T3(Global BA) 경합 및 연속 루프 발생 시 중복 GBA 비용(`0.4~1.1 s/회`)을 줄이기 위한 설계 원칙이다(`slam/system_loop.cpp`, `slam/kernel/gba_kernel.h`).
+
+- **GBA 발동 시 LBA 완전 생략 지양 → "GBA 실행 중 LBA 슬림화":**
+  - 현재 `GbaSnapshot`은 순수 시각 잔차 전용(IMU·휠·ZUPT 인자 없음, 성숙 점 `obs ≥ loop_gba_min_obs`만 포함)이며, LBA 이전에는 루프/GBA 필요 여부를 알 수 없다. 또한 GBA가 `rejected`/`epoch` 불일치로 폐기될 수 있어 LBA 생략 시 최신 KF 상태(`v`, `ba`, `bg`)와 2-view 신규 점 보정이 비게 된다.
+  - 대신 **`gba_running_` 동안만**: ① `ba.max_free`(`15 → 5~8`)·`ba.max_pts_grid`(`800 → 400`)로 일시 축소해 T3에 CPU 양보, ② 비필수 `vi_check`·신규 루프 탐색 일시 중지(현재 `loop_launch_gba()`도 실행 중 중복 발동을 무시), ③ `loop_try_commit_gba()` 반영 직후 정상 창 LBA 1회 실행으로 경계 오차를 흡수한다.
+- **실행 중 스냅샷 수정 지양 → "연속 루프 Coalescing + `gba_dirty_` 누적":**
+  - `gba_kernel`은 불변 `KGbaProblem`과 `pt` 정렬 flat `obs`를 가정하므로 LM 반복 중간에 새 KF/관측을 끼워 넣으면 `cost`/trust region/`D_schur` 전처리기가 깨지고 동기화 비용이 커진다.
+  - 대신: ① 루프 수락 시 **`pg_.add_loop_edge()` + `pg_.optimize()` + `map → odom`은 즉시 실행**해 실시간 일관성 지연 `0` 유지, ② GBA 발동만 짧은 대기 창(`debounce_s` `1~2 s`, 무한 연기 방지 상한 `max_wait_s` `3 s` 또는 루프 수 상한)만큼 지연하며 연속 루프의 `(kf, inliers)`를 `pending_gba_loops_`에 누적 후 **1회 GBA에 전량 투입**(현재 코드가 마지막 KF 1개 `inliers`만 넣는 한계도 동시 해소), ③ `gba_running_` 중 도착한 루프도 버리지 않고 `pending_gba_loops_`에 모아 `gba_dirty_ = true`로 세워 둔 뒤 Commit 직후 1회 추가 실행한다.
+
 ---
 
 ## 3. 단계별 개발 마일스톤 (M0 ~ M7)
