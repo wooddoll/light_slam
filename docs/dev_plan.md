@@ -196,6 +196,35 @@ DSP 위 FreeRTOS 환경에서 전경(High, 30 Hz, IDM)과 Local BA/Pose Graph(Mi
   - 러그·문턱·전선·욕실 타일 등 국소 휠 슬립 구간을 `|gyro_dyaw - wheel_dyaw|` 및 시각 단기 변위 대 휠 변위 불일치로 매 KF 감지한다.
   - 슬립 의심 구간에서만 휠 제약 공분산을 동적으로 완화(또는 게이트)하고, 슬립이 없는 평탄·저텍스처 복도에서는 휠 가중치를 강하게 유지해 `wheel.rel` 결합 강도 튜닝의 트레이드오프를 해소한다.
 
+### 2.11 비동기 실시간화 · 추가 최적화 · CID-SIMS 안정성 확장 아이디어 (2026-12-29)
+`sys.async` 핸드오버·적응형 지연(`0a9d99c`), `tri_ms` `32×32` 에피폴라 격자 가속, `ba_kernel` L1d `6×6` 블록 Schur 누적기(`b306466`) 검증 및 CID-SIMS 잔여 `tracking lost` 원인 계측(`1ae421e`) 이후 도출한 후속 설계 고려사항과 아이디어다.
+
+- **비동기(`sys.async`) · IDM 운용 시 고려사항:**
+  - **적응형 지연 `dt` 게이트 일반화:** 현재 `sys.async_defer_adapt`의 프레임 드롭 판정(`dt < 0.08 s`)은 30 Hz OpenLORIS(`0.033 s`)에서는 잘 동작했으나, 20 Hz EuRoC(`0.05 s`)에서는 1프레임 드롭(`0.10 s`)마다 지연을 해제해 `waits`가 64%까지 증가했다. 고정 상수 대신 추정 프레임 주기(`median_dt × 1.5`) 기준으로 일반화하고, `sys.async_defer_ratio`/`dps`를 UAV·UGV 프리셋별로 분리해 기본화 여부를 재판정한다.
+  - **256 KB IDM 및 `n_pf` 상한 감시:** `Bblk`(19.6 KB) 추가로 `ba_idm_kb` max가 `151.4 → 173.3 KB`가 됐다(여유 ~83 KB). 추후 `ba.max_free` 확대나 ToF/LiDAR 인자·`backsub` 캐시 추가 시 256 KB 초과 여부를 함께 감시한다. 또한 `Bblk`는 `n_pf ≤ 32`에서만 활성되므로 창 크기 확대 시 기존 packed 경로 폴백을 인지한다.
+  - **`Map` 무잠금 구조 제약:** `Map`이 mutex 없이 백엔드에서 직접 수정(`add_obs`/`set_bad`/`update_covis`)되므로 단순 2-slot KF 큐는 데이터 레이스를 유발한다. 동시성 확대가 필요할 때는 락 대신 **불변 스냅샷 / 이중 버퍼**로 접근한다.
+  - **실스레드 비결정성 평가:** `office1-4` `pace30_d5a65`의 `scale 0.898` vs `sync 0.951` 차이는 `vi init`이 아니라 **`vi realign` 발동 타이밍** 차이에서 비롯됐다. 실스레드 검증은 단일 실행 대신 **N회 반복 분산 + Loop FA**로 판정한다.
+- **실시간 · 연산량 추가 최적화 (`lm_ms` `80~94 ms` p50 이후 잔여 병목):**
+  - **`backsub_apply()` 재선형화 제거 (`ops_ba_backsub` 12.5% + `lin` 중복):** Pass 1에서 계산한 `Hpp_p⁻¹`, `gp_p` 등을 캐시해 관측당 `vis()` 이중 호출을 제거한다(800점 기준 `Hpp_inv` ~19 KB + `gp` ~9 KB, IDM ~201 KB로 256 KB 내). 바이트 동일성 대조 후 `ba_ms` ~15~25% 추가 단축 목표.
+  - **`vi_ms` / `loop_ms` 유휴 양보(Yielding):** `vi_step()`(70~140 ms/5 s)과 `loop_step()`(11~23 ms, 스파이크 214 ms)이 tail latency를 키우므로, `sys.async=1`에서 직전 프레임 대기 발생 또는 `n_inliers / klt_seed_n_` 저하 시에만 `loop_step`과 비필수 `vi_check`를 1 KF 미뤄 `p99` 지연을 억제한다.
+  - **`KeyFrame` 단위 `free2` 에피폴라 격자 캐시:** `Matcher::search_triangulation`의 `32×32` 격자를 매 호출마다 재구성하지 않고 `KeyFrame`에 1회 캐시(관측 추가 시 `k2.mps[j]`만 스킵)해 20~30개 이웃 매칭 시 격자 빌드 오버헤드를 제거한다.
+  - **`b306466` 기준 `pace20`/`pace30` 재측정:** `ba_kernel` 1.5~2.1× 가속(`home1-3` `lm_ms 141 → 94 ms`) 이후 실스레드 페이싱 재측정으로 `waits` 및 `p90` 실시간 마진을 재확인한다.
+- **정확도 · 안정성 추가 아이디어 (CID-SIMS 잔여 `tracking lost` 32건 · `vi realign` 타깃):**
+  - 진단 결과 병목은 예측 포즈가 아니라 **블러·지속 회전 구간의 점진적 트랙 붕괴(`n_klt 129→21`, 약 12프레임)와 이후 디스크립터 매칭 실패**다.
+  - **선제 키프레임 · 재시드:** 단순 `klt.kf_ratio=0.9`는 평상시 KF만 늘리므로, **최근 2~3프레임 `n_klt` 감소율(기울기) + `flow_p90` 동시 급증 시에만 선제 재시드**해 붕괴 초입을 차단한다.
+  - **Sharp-Anchor Multi-frame KLT:** 블러 프레임 간 직접법(`svo_align`) 정합은 드리프트가 크므로, `lapVar` 급락 직전 마지막 선명 프레임을 앵커로 두고 휠+자이로 예측으로 블러 구간(10~15프레임) KLT 초기값을 잡아주는 방식을 검토한다.
+  - **조건부 코스트 / 재로컬 복구 게이트:** 블러 코스트 구간에서 `min_inliers=30` 문턱에 1~5개 모자라 실패하는 경우가 다수 확인됐다. 전역 하향(`20`)은 오수락을 늘리므로, **휠/자이로 상대포즈 일관성 게이트를 통과한 경우에만** `min_inliers`를 `20~24`로 조건부 완화한다.
+  - **저여기 `local BA` 스케일 수축 억제:** `cid_office_3` 등 `ba_scale > 1.0`(~75%) 반복 상향 `vi realign`을 줄이기 위해 저여기(`acc_std` 작음) 구간에서만 `wheel.rel` 가중치 또는 고정-자유 경계 앵커를 강화한다.
+
+### 2.12 1-core DSP KF 절감 전략: 지연 판정 · 재시드 분리 · 최소 간격 (2026-12-29)
+1-core DSP에서 T1(Frontend)·T2(Local BA)·T3(Global BA/Loop)를 함께 운용할 때, KF 생성 빈도가 전체 연산량을 좌우한다. `async_b_sync` 기준 실측에서 **`gap ≤ 3`프레임(0.1 s 이내 연발 KF) 비중이 `office1-4` 0% / `cafe1-2` 4.7% / `home1-1` 11.4% / `home1-3` 55.5% / `cid_office_3` 70.3% / `cid_apartment1_3` 75.5%**에 달했고, `cid` 트리거의 **40~44%**는 직전 1프레임에서 `n_klt_inl`이 `>8%` 급락해 발동했다(`gap ≥ 20` 비율은 1~18%).
+
+- **단순 1프레임 지연의 한계:** 단발 글리치·노출 튐에는 유리하나, 실제 리셋 직전 패턴(`cid_apartment1_3`: 약 12프레임간 `n_klt 129→21`, `flow_med 10.8→18 px` 단조 감소)에서는 무조건 1프레임 늦출 경우 더 흐릿하고 인라이어가 적은 프레임을 KF로 선택하게 된다.
+- **권장 3가지 설계 (우선순위 순):**
+  1. **T1 재시드와 T2 KF 승격 분리 (`kf.decouple` + UGV 검증):** 추적 유지를 위한 `GFTT+BRIEF` 재매칭(T1, ~12 ms)과 지도 갱신·Local BA·Loop(T2/T3, ~80~94 ms)를 분리해 `gap ≤ 3` 구간의 불필요한 T2/T3 호출을 차단한다. EuRoC에서 이미 KF −31.5%·`ate6` −16.6%·UZH 2.0× 고속화가 확인됐다. 자유 KF 창 과축소 방지를 위해 `kf.dc_max_s` + `kf.dc_min_cells` + 최소 기선 조건을 유지하며 UGV(`cid_office_3`, `cid_apartment1_3`, `home1-3`)에서 먼저 검증한다.
+  2. **취소형 1-프레임 지연 + Look-behind (`t-1` 승격):** `klt==1` 발동 시 추적 붕괴 임박(`n_inliers < klt.min`, 프레임 드롭, 급회전)이면 즉시 T2를 생성하고, 여유가 있으면 `t-1`의 `(pose, Features)`를 1슬롯 보관한 채 `t+1`까지 확인한다. `t+1` 회복 시 KF 생성을 취소하고, 악화 시 `n_inliers`/`lapVar`가 더 좋은 `t-1` 또는 `t`를 승격한다.
+  3. **T2 최소 간격(Cooldown) + 급락 예외:** T2 직후 `N`프레임(예: 3~4프레임 ≈ 0.1 s, 10 Hz 상한) 동안은 `n_inliers < klt.min` 등 위기 조건이 아닐 때 KF 생성을 억제해 T1/T2/T3의 1-core CPU 타임슬라이스를 예측 가능하게 유지한다.
+
 ---
 
 ## 3. 단계별 개발 마일스톤 (M0 ~ M7)
@@ -273,6 +302,6 @@ DSP 위 FreeRTOS 환경에서 전경(High, 30 Hz, IDM)과 Local BA/Pose Graph(Mi
 알고리즘 검증 단계가 아닌 실제 DSP 이식·구현 시점에 수행할 항목이다.
 
 - **`stereo.method=epi` DSP 커널 가속:** `5×5` 고정 언롤, SIMD/NEON 벡터화.
-- **`ba_kernel` (`ba_ms`) SIMD 가속:** `solve_streaming()` 등 핫루프 벡터화.
+- **`ba_kernel` (`ba_ms`) SIMD 가속:** `solve_streaming()` 등 핫루프 벡터화 (`sub6x6_full`/`diag` `float` 8-lane 패딩 및 `SIMD/NEON`/DSP VPU 인트린식 확장으로 40 ms → 15~25 ms대 목표).
 - **`feat_kernel` (`feat_det`) DSP SIMD 가속:** 특징점 검출기 핫루프 벡터화.
 - **Full Global BA (`gba_kernel`) FreeRTOS 실기 연동 (2.8절 참조):** 실기 DDR Low-priority 태스크 배치 및 선점/스냅샷 연동.
