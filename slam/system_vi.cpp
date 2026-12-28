@@ -151,7 +151,7 @@ void System::vi_step()
         }
     }
     auto wheel_window_scale = [&](const std::vector<KeyFrame *> &wkfs, const Vec3 &bg_ref,
-                                  int *n_pairs, double *sum_w) -> double {
+                                  int *n_pairs, double *sum_w, bool use_check_min = false) -> double {
         *n_pairs = 0;
         *sum_w = 0.0;
         if (!(p_.wheel_enable && has_wheel_) || wkfs.size() < 2) return 0.0;
@@ -165,8 +165,12 @@ void System::vi_step()
         if (ibuf.size() < 2 || obuf.size() < 2) return 0.0;
         std::vector<double> ratios;
         double sw = 0.0;
-        for (int step = 1; step <= 2; step++) {
+        const bool long_chord = use_check_min && p_.wheel_check_min_m > 0.0;
+        const int max_step = long_chord ? 4 : 2;
+        const double min_dw = long_chord ? p_.wheel_check_min_m : 0.03;
+        for (int step = 1; step <= max_step; step++) {
             for (size_t i = 0; i + step < wkfs.size(); i++) {
+                if (long_chord && wkfs[i + step]->t - wkfs[i]->t > 3.0) continue;
                 Mat3 dRw;
                 Vec3 dpw;
                 double dist = 0.0, max_dw = 0.0, mean_dw = 0.0;
@@ -179,9 +183,10 @@ void System::vi_step()
                 const Vec3 pi = (wkfs[i]->T_cw.inv() * cam_.T_bc.inv()).t;
                 const Vec3 pj = (wkfs[i + step]->T_cw.inv() * cam_.T_bc.inv()).t;
                 const double dv_norm = (pj - pi).norm();
-                if (dw_norm < 0.03 || dv_norm < 1e-4) continue;
+                if (dv_norm < 1e-4) continue;
+                if (step == 1 && dw_norm >= 0.03) sw += dw_norm;
+                if (dw_norm < min_dw) continue;
                 ratios.push_back(dw_norm / dv_norm);
-                if (step == 1) sw += dw_norm;
             }
         }
         *n_pairs = (int)ratios.size();
@@ -322,7 +327,7 @@ void System::vi_step()
         int w_pairs_chk = 0;
         double w_sum_chk = 0.0;
         if (p_.wheel_realign_mode > 0 && p_.wheel_enable && has_wheel_) {
-            w_scale_chk = wheel_window_scale(kfs, gyro_bias_, &w_pairs_chk, &w_sum_chk);
+            w_scale_chk = wheel_window_scale(kfs, gyro_bias_, &w_pairs_chk, &w_sum_chk, true);
             if (w_pairs_chk >= 4 && w_sum_chk >= 0.5 && w_scale_chk > 0.4 && w_scale_chk < 2.5) {
                 vi_last_wcheck_ = w_scale_chk;
                 out_->event("vi wheel check at %.6f: %d pairs, sum %.2f m, w_scale %.4f (vi %.4f)\n",
@@ -375,6 +380,7 @@ void System::vi_step()
         const bool damp_on = p_.vi_realign_damp < 1.0 || p_.vi_realign_damp_rep < 1.0;
         auto damp_scale = [&](double s) -> double {
             if (!damp_on || s <= 0.0) return s;
+            if (p_.vi_realign_damp_after > 0 && vi_realign_count_ < p_.vi_realign_damp_after) return s;
             double d = p_.vi_realign_damp;
             if (p_.vi_realign_damp_rep < d && vi_realign_count_ > 0 && vi_last_realign_ls_ * std::log(s) > 0.0)
                 d = p_.vi_realign_damp_rep;

@@ -274,6 +274,10 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     cur_ = Frame();
     cur_.id = frame_id_++;
     cur_.t = t;
+    if (have_last_) {
+        const double dt_f = cur_.t - last_.t;
+        if (dt_f > 0.005 && dt_f < 0.2) fg_dt_ema_ = fg_dt_ema_ <= 0.0 ? dt_f : (0.9 * fg_dt_ema_ + 0.1 * dt_f);
+    }
     vi_frame_predict();
     // 2D LiDAR 10 Hz scan-to-localmap ICP (non-blocking: only runs on frames that carry a scan)
     lidar_prior_ok_ = false;
@@ -378,7 +382,8 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         const auto tp = std::chrono::steady_clock::now();
         if (p_.klt_kernel == "own") {
             const bool count_ops = (p_.ba.kernel == "f32c" || p_.pose_kernel == "f32c");
-            kern::klt_build_pyr(img.data, img.cols, img.rows, (int)img.step, p_.klt_levels, &klt_cur_own_pyr_, count_ops);
+            const int pyr_lvls = std::max(p_.klt_levels, p_.klt_hi_levels);
+            kern::klt_build_pyr(img.data, img.cols, img.rows, (int)img.step, pyr_lvls, &klt_cur_own_pyr_, count_ops);
         } else {
             cv::buildOpticalFlowPyramid(img, pyr, cv::Size(p_.klt_win, p_.klt_win), p_.klt_levels);
         }
@@ -416,7 +421,10 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
             if (p_.sys_async_defer_adapt) {
                 const int min_inl = std::max(p_.klt_min, (int)std::ceil(p_.sys_async_defer_ratio * klt_seed_n_));
                 const double flow_lim = p_.klt_hi_flow_px > 0.0 ? p_.klt_hi_flow_px : 12.0;
-                defer_ok = n_inliers_ >= min_inl && have_last_ && (cur_.t - last_.t) < 0.08 && last_flow_p90_ < flow_lim;
+                const double dt_lim = (p_.sys_async_defer_dt_k > 0.0 && fg_dt_ema_ > 0.0)
+                                          ? std::max(0.06, p_.sys_async_defer_dt_k * fg_dt_ema_)
+                                          : 0.08;
+                defer_ok = n_inliers_ >= min_inl && have_last_ && (cur_.t - last_.t) < dt_lim && last_flow_p90_ < flow_lim;
                 if (defer_ok && p_.sys_async_defer_dps > 0.0) {
                     Mat3 dRb_d;
                     if (gyro_delta(last_.t, cur_.t, &dRb_d)) {
@@ -512,6 +520,24 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         if (viz_) viz_emit_frame(ok, false, ok ? *T_wb : SE3());
         return ok;
     }
+    if (p_.submap_reloc_unaligned && p_.submap_max_count > 0 && state_ == State::Ok && !vi_done_ && klt != 2 &&
+        !submaps_.empty() && try_reloc_submap(&img, true)) {
+        out_->value("track_ms", ms_since(t1));
+        finish_reloc_prev(pyr, img, T_wb);
+        if (p_.out_state) {
+            Mat6 cov;
+            Vec3 sp(-1, -1, -1), sr(-1, -1, -1);
+            if (compute_pose_cov(cur_, cam_, pyr_, nullptr, &cov)) {
+                last_cov_wb_ = cov;
+                have_cov_ = true;
+                sp = cov.diagonal().head<3>().cwiseSqrt();
+                sr = cov.diagonal().tail<3>().cwiseSqrt();
+            }
+            write_state_row(TrackStatus::Reloc, 0.0, T_wb, &sp, &sr);
+        }
+        if (viz_) viz_emit_frame(true, true, *T_wb);
+        return true;
+    }
     if (p_.reloc_prev >= 2 && state_ == State::Ok && !vi_done_ && klt != 2 && !prev_mih_.empty() && try_reloc_prev(true)) {
         out_->value("track_ms", ms_since(t1));
         finish_reloc_prev(pyr, img, T_wb);
@@ -583,8 +609,27 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                 out_->value("cst_n", (double)proj_n_);
                 out_->value("cst_inl", (double)proj_inl_);
                 if (tracked) {
-                    tracked = track_local_map() && n_inliers_ >= need;
+                    const bool lm_ok = track_local_map();
+                    const bool cond_ok = !lm_ok && p_.track_coast_min_inl > 0 && n_inliers_ >= p_.track_coast_min_inl &&
+                                         coast_wheel_gate_ok(cur_.T_cw, fr_t_, SE3(fr_Rwb_, fr_p_), fr_bg_);
+                    tracked = (lm_ok && n_inliers_ >= need) || cond_ok;
                     out_->value("cst_lm", (double)n_inliers_);
+                }
+                if (!tracked && p_.track_coast_min_inl > 0 && p_.wheel_enable && has_wheel_ && vi_done_fg() && fr_ok_ && cur_.t > fr_t_) {
+                    Mat3 dRw;
+                    Vec3 dpw;
+                    double dist = 0.0, mdw = 0.0, sdw = 0.0;
+                    if (wheel_gyro_delta(imu_buf_, odom_buf_, fr_t_, cur_.t, fr_bg_, T_bi_, wheel_scale_, &dRw, &dpw, &dist, &mdw, &sdw) &&
+                        !(p_.wheel_slip_w > 0.0 && (mdw > p_.wheel_slip_w || sdw > 0.5 * std::max(0.2, p_.wheel_slip_w)))) {
+                        const SE3 T_wb_w(fr_Rwb_ * dRw, fr_p_ + fr_Rwb_ * dpw);
+                        const SE3 T_cw_w = (T_wb_w * cam_.T_bc).inv();
+                        if (track_projection(T_cw_w, pts, {4.0, 8.0})) {
+                            const bool lm_ok = track_local_map();
+                            const bool cond_ok = !lm_ok && n_inliers_ >= p_.track_coast_min_inl &&
+                                                 coast_wheel_gate_ok(cur_.T_cw, fr_t_, SE3(fr_Rwb_, fr_p_), fr_bg_);
+                            tracked = (lm_ok && n_inliers_ >= need) || cond_ok;
+                        }
+                    }
                 }
                 if (!tracked && p_.track_coast_wheel) {
                     SE3 T_wheel;
@@ -740,6 +785,9 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     vi_realign_count_ = 0;
     vi_last_realign_ls_ = 0.0;
     last_flow_p90_ = 0.0;
+    klt_inl_prev1_ = -1;
+    klt_inl_prev2_ = -1;
+    fg_dt_ema_ = 0.0;
     klt_pre_sync_n_ = -1;
                 vi_check_after_t_ = cur_.t;
                 vi_next_check_ = cur_.t + std::max(p_.vi_check_s, p_.vi_init_s);
@@ -792,6 +840,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                     if (p_.klt_kernel == "own") std::swap(klt_own_pyr_, klt_cur_own_pyr_);
                     else klt_pyr_ = pyr;
                     klt_img_ = img, klt_seed(true);
+                    if (!svo_bridged) update_svo_sharp_anchor();
                 }
                 launch_bg(kf);
                 did_async_kf = true;
@@ -826,6 +875,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                 if (p_.klt_kernel == "own") std::swap(klt_own_pyr_, klt_cur_own_pyr_);
                 else klt_pyr_ = pyr;
                 klt_img_ = img, klt_seed(klt != 2);
+                if (!svo_bridged) update_svo_sharp_anchor();
             }
         }
         *T_wb = cur_.T_cw.inv() * cam_.T_bc.inv();
@@ -1267,6 +1317,7 @@ void System::reset(const std::string &reason)
     recent_mps_.clear();
     cands_.clear();
     svo_anchor_valid_ = false;
+    svo_sharp_valid_ = false;
     svo_bridge_streak_ = 0;
     lost_count_ = 0;
     n_suspect_ = 0;
@@ -1292,6 +1343,9 @@ void System::reset(const std::string &reason)
     vi_realign_count_ = 0;
     vi_last_realign_ls_ = 0.0;
     last_flow_p90_ = 0.0;
+    klt_inl_prev1_ = -1;
+    klt_inl_prev2_ = -1;
+    fg_dt_ema_ = 0.0;
     klt_pre_sync_n_ = -1;
     // init.reuse_s: the recent keyframe frames (and this one, which was extracted) restart the
     // initialization at once; a reference too far away fails its match count and restarts as usual

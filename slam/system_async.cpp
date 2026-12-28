@@ -237,6 +237,10 @@ void System::bg_handover(double t)
     }
     if (bg_frame_change_) {
         fr_ok_ = false;
+        svo_sharp_valid_ = false;
+        if (p_.klt_revive > 0) {
+            for (Vec3 &X : klt_kf_X_) X = s * (Rg * X);
+        }
         out_->event("frame change at %.6f: %s (async hand-over, keyframe %.6f), scale %.4f\n", t, bg_frame_what_.c_str(),
                     kf ? kf->t : -1.0, s);
     }
@@ -307,6 +311,8 @@ void System::bg_handover(double t)
     }
     for (MapPoint *&p : last_.mps)
         if (p && p->bad) p = resolve_mp(p);
+    klt_snap_X_.clear();
+    klt_snap_bo_.clear();
     if (bg_frame_change_) viz_force_full_map_ = true;
     if (viz_) viz_emit_map();
 }

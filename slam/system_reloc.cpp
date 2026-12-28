@@ -201,6 +201,7 @@ bool System::try_reloc_prev(bool from_uninit_map, const cv::Mat *img)
         recent_mps_.clear();
     cands_.clear();
     svo_anchor_valid_ = false;
+    svo_sharp_valid_ = false;
     svo_bridge_streak_ = 0;
         local_kfs_.clear();
         local_mps_.clear();
@@ -368,7 +369,7 @@ bool System::try_reloc_lost(const cv::Mat *img)
     return false;
 }
 
-bool System::try_reloc_submap(const cv::Mat *img)
+bool System::try_reloc_submap(const cv::Mat *img, bool from_uninit_map)
 {
     if (submaps_.empty() || !cur_.f || cur_.f->desc.empty()) return false;
     if (prev_reloc_streak_ > 0 && cur_.t - prev_reloc_t_ > p_.reloc_prev_max_dt) {
@@ -376,7 +377,7 @@ bool System::try_reloc_submap(const cv::Mat *img)
         prev_reloc_submap_id_ = -1;
     }
     std::shared_ptr<Features> qf_mut =
-        (p_.reloc_query_levels > 0 && img && !img->empty()) ? extract_reloc_query(*img) : nullptr;
+        (!from_uninit_map && p_.reloc_query_levels > 0 && img && !img->empty()) ? extract_reloc_query(*img) : nullptr;
     std::shared_ptr<const Features> qf = qf_mut ? std::shared_ptr<const Features>(qf_mut) : cur_.f;
     if (!qf || qf->desc.empty()) return false;
     const bool wide_q = (qf_mut != nullptr);
@@ -491,6 +492,7 @@ bool System::try_reloc_submap(const cv::Mat *img)
             recent_mps_.clear();
     cands_.clear();
     svo_anchor_valid_ = false;
+    svo_sharp_valid_ = false;
     svo_bridge_streak_ = 0;
             local_kfs_.clear();
             local_mps_.clear();
@@ -522,8 +524,12 @@ bool System::try_reloc_submap(const cv::Mat *img)
             prev_reloc_submap_id_ = -1;
             n_prev_reloc_++;
             out_->value("track_path", 10);
-            out_->event("reloc submap at %.6f: restored submap %d (kf %ld, %d inliers, %zu kfs)\n", cur_.t, active_submap_id_, kb->id,
-                        n_inliers_, map_.n_keyframes());
+            if (from_uninit_map)
+                out_->event("frame change at %.6f: reloc submap %d (kf %ld, %d inliers, %zu kfs)\n", cur_.t, active_submap_id_, kb->id,
+                            n_inliers_, map_.n_keyframes());
+            else
+                out_->event("reloc submap at %.6f: restored submap %d (kf %ld, %d inliers, %zu kfs)\n", cur_.t, active_submap_id_, kb->id,
+                            n_inliers_, map_.n_keyframes());
             return true;
         }
     }
@@ -670,6 +676,7 @@ void System::try_merge_submaps(KeyFrame *kf)
             } else {
                 map_.merge_from(sm->map, T_no, s_no);
             }
+            if (p_.submap_merge_fuse) loop_fuse_junction(kf, kb, pr.inliers);
             submaps_.erase(submaps_.begin() + si);
             merge_cand_streak_ = 0;
             merge_cand_submap_id_ = -1;

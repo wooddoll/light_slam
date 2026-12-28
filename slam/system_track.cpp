@@ -45,17 +45,59 @@ bool System::wheel_predict(SE3 *T_cw, bool force) const
     return true;
 }
 
+bool System::coast_wheel_gate_ok(const SE3 &T_cand, double ref_t, const SE3 &T_wb_ref, const Vec3 &bg_ref, SE3 *T_cw_wheel_out) const
+{
+    if (!(p_.wheel_enable && has_wheel_ && vi_done_fg()) || cur_.t <= ref_t) return false;
+    Mat3 dRw;
+    Vec3 dpw;
+    double dist = 0.0, mdw = 0.0, sdw = 0.0;
+    if (!wheel_gyro_delta(imu_buf_, odom_buf_, ref_t, cur_.t, bg_ref, T_bi_, wheel_scale_, &dRw, &dpw, &dist, &mdw, &sdw))
+        return false;
+    if (p_.wheel_slip_w > 0.0 && (mdw > p_.wheel_slip_w || sdw > 0.5 * std::max(0.2, p_.wheel_slip_w)))
+        return false;
+    const SE3 T_wb_w(T_wb_ref.R * dRw, T_wb_ref.t + T_wb_ref.R * dpw);
+    const SE3 T_cw_w = (T_wb_w * cam_.T_bc).inv();
+    if (T_cw_wheel_out) *T_cw_wheel_out = T_cw_w;
+    const SE3 dT = T_cand * T_cw_w.inv();
+    const double rot_deg = std::acos(std::min(1.0, std::max(-1.0, 0.5 * (dT.R.trace() - 1.0)))) * 180.0 / M_PI;
+    if (rot_deg > 2.5) return false;
+    const double dp = (T_cand.center() - T_cw_w.center()).norm();
+    if (dp > std::max(0.05, 0.15 * dist)) return false;
+    if (!cur_.f) return false;
+    double su = 0.0, sv = 0.0, su2 = 0.0, sv2 = 0.0;
+    int n = 0;
+    for (size_t i = 0; i < cur_.mps.size(); i++) {
+        if (!cur_.mps[i] || cur_.outlier[i]) continue;
+        const double u = cur_.f->kps[i].pt.x, v = cur_.f->kps[i].pt.y;
+        su += u, sv += v, su2 += u * u, sv2 += v * v;
+        n++;
+    }
+    if (n < std::max(10, p_.track_coast_min_inl)) return false;
+    const double mu = su / n, mv = sv / n;
+    const double spread = std::sqrt(std::max(0.0, su2 / n - mu * mu) + std::max(0.0, sv2 / n - mv * mv));
+    return spread >= 30.0;
+}
+
 int System::klt_track(const std::vector<cv::Mat> &pyr)
 {
     const auto t0 = std::chrono::steady_clock::now();
     SE3 Tw;
     const SE3 Tp = have_vel_ || (pred_ok_ && p_.track_vi_pred_mode == 1) || wheel_predict(&Tw) ? predict() : last_.T_cw;
+    SE3 Tp_flow = Tp;
+    bool flow_pred_ready = have_vel_;
+    if (p_.klt_hi_wheel_pred && p_.klt_hi_flow_px > 0.0 && last_flow_p90_ >= p_.klt_hi_flow_px) {
+        SE3 Tw_hi;
+        if (wheel_predict(&Tw_hi, true)) {
+            Tp_flow = Tw_hi;
+            flow_pred_ready = true;
+        }
+    }
     std::vector<cv::Point2f> p1 = klt_pts_;
     int flags = 0;
-    if (p_.klt_predict && have_vel_) {
+    if (p_.klt_predict && flow_pred_ready) {
         // shift by the predicted motion of the map point (distorted pixels when klt.pred_distort is on)
         const bool use_snap = bg_pending_ && klt_snap_X_.size() == p1.size();
-        const Mat3 Rrel = Tp.R * last_.T_cw.R.transpose();
+        const Mat3 Rrel = Tp_flow.R * last_.T_cw.R.transpose();
         for (size_t i = 0; i < p1.size(); i++) {
             MapPoint *p = klt_mps_[i];
             if (!p || (use_snap ? klt_snap_bo_[i] != 0 : (p->bad || p->bearing_only))) {
@@ -70,7 +112,7 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
                 continue;
             }
             const Vec3 &Xp = use_snap ? klt_snap_X_[i] : p->X;
-            const Vec3 a = last_.T_cw * Xp, b = Tp * Xp;
+            const Vec3 a = last_.T_cw * Xp, b = Tp_flow * Xp;
             if (a.z() <= 0 || b.z() <= 0) continue;
             const Vec2 d = p_.klt_pred_distort ? (cam_.project_distorted(b) - cam_.project_distorted(a))
                                                : (cam_.project(b) - cam_.project(a));
@@ -86,8 +128,12 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
     const int fbl = p_.klt_fb_levels >= 0 ? std::min(p_.klt_fb_levels, p_.klt_levels) : p_.klt_levels;
     if (p_.klt_kernel == "own") {
         kern::KltOptions ko;
-        ko.win = (p_.klt_own_win_hi > p_.klt_own_win && last_flow_p90_ >= p_.klt_hi_flow_px) ? p_.klt_own_win_hi : p_.klt_own_win;
-        ko.max_level = p_.klt_levels;
+        int use_win = p_.klt_own_win;
+        if (p_.klt_own_win_hi > use_win && last_flow_p90_ >= p_.klt_hi_flow_px) use_win = p_.klt_own_win_hi;
+        if (p_.klt_own_win_hi2 > use_win && last_flow_p90_ >= p_.klt_hi2_flow_px) use_win = p_.klt_own_win_hi2;
+        ko.win = use_win;
+        ko.max_level = (p_.klt_hi_levels > p_.klt_levels && last_flow_p90_ >= p_.klt_hi2_flow_px)
+                           ? p_.klt_hi_levels : p_.klt_levels;
         ko.max_iters = p_.klt_iters;
         ko.count_ops = (p_.ba.kernel == "f32c" || p_.pose_kernel == "f32c");
         if (p_.klt_photo == "mean_norm") ko.photo = kern::KltPhoto::MeanNorm;
@@ -366,9 +412,19 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
         std::fprintf(stderr, "\n");
     }
     if (inl < p_.min_inliers) return 0;
+    bool decay_due = false;
+    if (p_.klt_decay_drop > 0.0 && klt_inl_prev2_ >= p_.klt_min && klt_inl_prev1_ >= p_.klt_min &&
+        last_flow_p90_ >= p_.klt_decay_flow_px) {
+        if (inl < klt_inl_prev1_ && klt_inl_prev1_ < klt_inl_prev2_) {
+            const double drop = (double)(klt_inl_prev2_ - inl) / (double)klt_inl_prev2_;
+            if (drop >= p_.klt_decay_drop) decay_due = true;
+        }
+    }
+    klt_inl_prev2_ = klt_inl_prev1_;
+    klt_inl_prev1_ = inl;
     // ZUPT: a still camera adds no keyframes by frame count (the tracks themselves still decide)
     const bool by_count = cur_.id - last_kf_frame_ >= p_.kf_max_frames && !(p_.vi_zupt && zupt_still_);
-    const bool due = inl < p_.klt_kf_ratio * klt_seed_n_ || inl < p_.klt_min || by_count;
+    const bool due = inl < p_.klt_kf_ratio * klt_seed_n_ || inl < p_.klt_min || by_count || decay_due;
     return due ? 1 : 2;
 }
 
@@ -448,6 +504,8 @@ void System::klt_seed(bool fresh)
     if (fresh) {
         klt_seed_n_ = (p_.kf_sync_mps == 2 && klt_pre_sync_n_ >= 0) ? klt_pre_sync_n_ : n_mp;
         klt_pre_sync_n_ = -1;
+        klt_inl_prev1_ = -1;
+        klt_inl_prev2_ = -1;
         if (p_.klt_revive > 0) {
             if (p_.klt_kernel == "own") klt_kf_own_pyr_ = klt_own_pyr_;
             else klt_kf_pyr_ = klt_pyr_;

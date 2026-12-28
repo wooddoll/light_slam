@@ -61,14 +61,24 @@ void SystemParams::declare(Config *c)
     c->declare("klt.kernel", "opencv", "M7-6 KLT tracker: opencv | own (float32 IC-LK + Arena)");
     c->declare("klt.photo", "none", "M7-6 own KLT photometric invariance: none | mean_norm | affine");
     c->declare("klt.own_win", "11", "M7-6 own KLT odd patch width (5..21, default 11)");
-    c->declare("klt.own_win_hi", "0", "adaptive own KLT odd patch width (5..21) when prev flow_p90 >= klt.hi_flow_px (0 = off)");
+    c->declare("klt.own_win_hi", "0", "adaptive own KLT odd patch width (5..27) when prev flow_p90 >= klt.hi_flow_px (0 = off)");
+    c->declare("klt.own_win_hi2", "0", "2nd-tier adaptive own KLT odd patch width (5..27) when prev flow_p90 >= klt.hi2_flow_px (0 = off)");
     c->declare("klt.hi_flow_px", "12.0", "klt.own_win_hi: prev frame flow_p90 threshold (px)");
+    c->declare("klt.hi2_flow_px", "20.0", "klt.own_win_hi2 / klt.hi_levels: prev frame flow_p90 threshold (px)");
+    c->declare("klt.hi_levels", "0", "adaptive own KLT max pyramid levels when prev flow_p90 >= klt.hi2_flow_px (0 = off)");
+    c->declare("klt.hi_wheel_pred", "0", "use wheel_predict for KLT initial pixel flow only when prev flow_p90 >= klt.hi_flow_px (1 = on)");
+    c->declare("klt.decay_drop", "0", "preemptive KF trigger when 2-frame monotonic KLT inlier drop >= ratio under high flow (e.g. 0.25; 0 = off)");
+    c->declare("klt.decay_flow_px", "10.0", "klt.decay_drop: minimum prev flow_p90 (px) required for preemptive KF");
     c->declare("klt.retry_min", "0", "retry own KLT once at klt.own_win_hi when raw successful tracks fall below this count (0 = off)");
     c->declare("front.feat_kernel", "opencv", "M7-7 GFTT+BRIEF extractor: opencv | own (float32/Arena active-octave)");
     c->declare("front.grav_brief", "0", "gravity-aligned BRIEF patch rotation in own feat_kernel (0 = upright)");
     c->declare("track.dyn_mask", "0", "8x6 grid clustered-outlier dynamic object masking (1 = on)");
     c->declare("track.cov_radius", "0", "pose-covariance-scaled search_local radius (1 = on)");
     c->declare("track.svo_align", "0", "SVO sparse image alignment blur fallback: 0=off, 1=feature-verified, 2=+direct blur bridge");
+    c->declare("track.svo_sharp_anchor", "0", "track.svo_align: cache last sharp frame as reference anchor and use wheel-gyro prior (1 = on)");
+    c->declare("track.svo_max_streak", "8", "track.svo_align>=2: max consecutive direct-bridged frames");
+    c->declare("track.svo_min_level", "1", "track.svo_align: finest pyramid level (1 or 2 for severe blur)");
+    c->declare("track.coast_min_inl", "0", "conditional lower min_inliers in vi coast / SVO recovery when wheel+gyro & 2D spread gates pass (0 = off)");
     c->declare("cam.kernel", "opencv", "M7-8 camera undistortion: opencv | own (pure cmath RADTAN/KB4 Newton)");
     c->declare("cam.kb4_lut", "0", "KB4 fisheye 1D 1024-entry float32 undistortion LUT (4 KB, 1 = on)");
     c->declare("cam.kb4_max_r", "0", "KB4 fisheye circular valid lens mask radius in normalized r_d/f (0 = off; e.g. 1.22 masks T265 lens barrel rim at ~1.35)");
@@ -81,6 +91,7 @@ void SystemParams::declare(Config *c)
     c->declare("sys.async_defer_adapt", "0", "sys.async_defer: gate deferral on tracking ratio, frame drop, flow, and gyro rate (1 = adaptive)");
     c->declare("sys.async_defer_ratio", "0.65", "sys.async_defer_adapt: minimum n_inliers / klt_seed_n_ ratio required to defer");
     c->declare("sys.async_defer_dps", "60", "sys.async_defer_adapt: maximum gyro rate (deg/s) allowed to defer (0 = off)");
+    c->declare("sys.async_defer_dt_k", "0", "sys.async_defer_adapt: frame-drop dt limit = k * EMA frame period (0 = legacy 0.08 s)");
     c->declare("init.min_matches", "100", "initialization: minimum matches");
     c->declare("init.min_tri", "50", "initialization: minimum triangulated points");
     c->declare("init.gyro_gate_deg", "0", "initialization: reject the two-view solution if its rotation differs from the gyro by more than this (deg, 0 = off)");
@@ -160,6 +171,7 @@ void SystemParams::declare(Config *c)
     c->declare("vi.realign_max", "0", "vi.realign: maximum number of vi realigns per map (0 = unlimited)");
     c->declare("vi.realign_damp_rep", "1.0", "vi.realign: damping exponent in (0, 1] for a realign that repeats the previous realign's direction (1.0 = no extra damping)");
     c->declare("vi.realign_damp", "1.0", "vi.realign: log-scale damping exponent in (0, 1]: s_eff = exp(damp * log(s)) (1.0 = full step)");
+    c->declare("vi.realign_damp_after", "0", "vi.realign: apply vi.realign_damp only after N full-step realigns in the current map (0 = from 1st)");
     c->declare("vi.static", "0", "vi.init: gravity and gyro bias from the IMU mean while the init reference stays still (1 = on)");
     c->declare("vi.static_px", "2.0", "vi.static: median track displacement from the init reference below this (px) = still (EuRoC at rest with motors on: ~1.4 px jitter)");
     c->declare("vi.static_min_s", "0.5", "vi.static: shortest still interval used");
@@ -298,6 +310,7 @@ void SystemParams::declare(Config *c)
     c->declare("wheel.init_robust", "0", "wheel.init: robust median of per-KF-pair wheel_gyro_delta / visual chord ratios (1 = on)");
     c->declare("wheel.realign_mode", "0", "wheel.enable: 0=off (pure-IMU vi.realign), 1=gate vi.realign by wheel agreement, 2=wheel-driven vi.realign");
     c->declare("wheel.realign_agree", "0", "wheel.realign_mode=2: >0 requires same sign and |log(w_scale/vi_scale)| <= agree");
+    c->declare("wheel.check_min_m", "0", "wheel.realign_mode>0: min chord distance (m) & step 1..4 in vi wheel check for KF-density invariance (0 = legacy 0.03 m, step 1..2)");
     c->declare("wheel.calib_scale", "0", "wheel.enable: low-frequency online wheel radius scale EMA (1 = on)");
     c->declare("wheel.rel", "0", "wheel.enable + vi.ba: wheel-gyro dead-reckoned relative position between IMU-linked keyframes as a local BA factor (1 = on; ba.kernel f32/f64 only)");
     c->declare("wheel.rel_sigma0", "0.02", "wheel.rel: position sigma constant part (m)");
@@ -305,6 +318,8 @@ void SystemParams::declare(Config *c)
     c->declare("wheel.rel_adapt", "0", "dev_plan 2.10: dynamic slip gate + rotation/slip-adaptive sigma on wheel.rel (1 = on)");
     c->declare("wheel.rel_rot_k", "0.08", "wheel.rel_adapt: extra position sigma per radian of rotation (m/rad)");
     c->declare("wheel.rel_span", "0", "wheel.rel: add 1 slip-free multi-hop wheel displacement factor per free KF up to this span in local BA (0 = adjacent only)");
+    c->declare("wheel.rel_span_m", "0", "wheel.rel: distance-targeted slip-free multi-hop span (m, e.g. 0.35; 0 = legacy wheel.rel_span hops)");
+    c->declare("wheel.rel_span_max_rot", "0.35", "wheel.rel_span_m: max cumulative gyro rotation (rad) along multi-hop chain (0 = unlimited)");
     c->declare("track.wheel_pred", "0", "wheel.enable, after vi.init: motion model = wheel-gyro dead reckoning from the last frame (1 = on; falls back to the constant-velocity model)");
     c->declare("reloc.prev", "0", "M4: freeze the last good map on reset and relocalize into it with MIH + PnP (0 = off, 1 = during NotInit, 2 = also on keyframe frames before vi.init)");
     c->declare("reloc.lost", "0", "M4: MIH + PnP relocalization against the current map during State::Lost before reset (1 = on, 2 = only after vi.init)");
@@ -369,6 +384,8 @@ void SystemParams::declare(Config *c)
     c->declare("submap.merge_scale_ok", "0", "submap.merge: only after a VI check confirmed the active map's scale (|log s| < vi.realign_min) since its last (re-)alignment; the 4-DoF merge carries no scale (1 = on; 2 = the latest check must agree)");
     c->declare("submap.merge_sim3", "0", "submap.merge: 5-DoF Sim3-gravity merge aligning merged submap scale to active map from 3D-3D junction inliers (1 = on)");
     c->declare("submap.merge_into_larger", "0", "submap.merge: when inactive submap has more KFs than active map, transform active map into the larger submap's frame instead of rescaling the larger submap (1 = on)");
+    c->declare("submap.reloc_unaligned", "0", "try relocalizing back into inactive submaps on KF frames while the new map is unaligned (!vi_done_) (1 = on)");
+    c->declare("submap.merge_fuse", "0", "submap.merge: fuse matched junction landmarks via loop_fuse_junction after merge (1 = on)");
     c->declare("stereo.enable", "0", "M8 sparse stereo (cam1): keyframe-frame keypoints get a depth from left->right KLT, one-keyframe metric init, stereo points, VI scale known (1 = on)");
     c->declare("stereo.min_depth", "0.1", "stereo: nearest accepted depth (m)");
     c->declare("stereo.max_depth_b", "40", "stereo: farthest accepted depth in baselines");
@@ -488,10 +505,16 @@ SystemParams SystemParams::from(const Config &c)
     p.klt_photo = c.str("klt.photo");
     p.klt_own_win = c.integer("klt.own_win");
     p.klt_own_win_hi = c.integer("klt.own_win_hi");
+    p.klt_own_win_hi2 = c.integer("klt.own_win_hi2");
     p.klt_retry_min = std::max(0, c.integer("klt.retry_min"));
     if (p.klt_retry_min > 0 && p.klt_own_win_hi <= p.klt_own_win)
         throw std::runtime_error("klt.retry_min needs klt.own_win_hi > klt.own_win");
     p.klt_hi_flow_px = std::max(0.0, c.num("klt.hi_flow_px"));
+    p.klt_hi2_flow_px = std::max(0.0, c.num("klt.hi2_flow_px"));
+    p.klt_hi_levels = std::max(0, c.integer("klt.hi_levels"));
+    p.klt_hi_wheel_pred = c.integer("klt.hi_wheel_pred") != 0;
+    p.klt_decay_drop = std::max(0.0, c.num("klt.decay_drop"));
+    p.klt_decay_flow_px = std::max(0.0, c.num("klt.decay_flow_px"));
     if (p.klt_kernel != "opencv" && p.klt_kernel != "own") throw std::runtime_error("klt.kernel: opencv | own");
     if (p.klt_photo != "none" && p.klt_photo != "mean_norm" && p.klt_photo != "affine") throw std::runtime_error("klt.photo: none | mean_norm | affine");
     p.gftt_p.kernel = c.str("front.feat_kernel");
@@ -501,6 +524,10 @@ SystemParams SystemParams::from(const Config &c)
     p.track_dyn_mask = c.integer("track.dyn_mask") != 0;
     p.track_cov_radius = c.integer("track.cov_radius") != 0;
     p.track_svo_align = c.integer("track.svo_align");
+    p.track_svo_sharp_anchor = c.integer("track.svo_sharp_anchor") != 0;
+    p.track_svo_max_streak = std::max(1, c.integer("track.svo_max_streak"));
+    p.track_svo_min_level = std::max(0, std::min(3, c.integer("track.svo_min_level")));
+    p.track_coast_min_inl = std::max(0, c.integer("track.coast_min_inl"));
     p.cam_kernel = c.str("cam.kernel");
     p.cam_kb4_lut = c.integer("cam.kb4_lut") != 0;
     p.cam_kb4_max_r = std::max(0.0, c.num("cam.kb4_max_r"));
@@ -513,6 +540,7 @@ SystemParams SystemParams::from(const Config &c)
     p.sys_async_defer_adapt = c.integer("sys.async_defer_adapt") != 0;
     p.sys_async_defer_ratio = c.num("sys.async_defer_ratio");
     p.sys_async_defer_dps = c.num("sys.async_defer_dps");
+    p.sys_async_defer_dt_k = std::max(0.0, c.num("sys.async_defer_dt_k"));
     if (p.cam_kernel != "opencv" && p.cam_kernel != "own") throw std::runtime_error("cam.kernel: opencv | own");
     if (p.pnp_kernel != "opencv" && p.pnp_kernel != "own") throw std::runtime_error("reloc.pnp_kernel: opencv | own");
     p.init_min_matches = c.integer("init.min_matches");
@@ -632,6 +660,7 @@ SystemParams SystemParams::from(const Config &c)
     p.wheel_init_robust = c.integer("wheel.init_robust") != 0;
     p.wheel_realign_mode = std::max(0, std::min(2, c.integer("wheel.realign_mode")));
     p.wheel_realign_agree = std::max(0.0, c.num("wheel.realign_agree"));
+    p.wheel_check_min_m = std::max(0.0, c.num("wheel.check_min_m"));
     p.wheel_calib_scale = c.integer("wheel.calib_scale") != 0;
     p.wheel_rel = c.integer("wheel.rel") != 0;
     p.wheel_rel_sigma0 = c.num("wheel.rel_sigma0");
@@ -639,6 +668,8 @@ SystemParams SystemParams::from(const Config &c)
     p.wheel_rel_adapt = c.integer("wheel.rel_adapt") != 0;
     p.wheel_rel_rot_k = c.num("wheel.rel_rot_k");
     p.wheel_rel_span = std::max(0, c.integer("wheel.rel_span"));
+    p.wheel_rel_span_m = std::max(0.0, c.num("wheel.rel_span_m"));
+    p.wheel_rel_span_max_rot = std::max(0.0, c.num("wheel.rel_span_max_rot"));
     p.track_wheel_pred = c.integer("track.wheel_pred") != 0;
     if ((p.wheel_rel || p.track_wheel_pred) && !p.wheel_enable) throw std::runtime_error("wheel.rel / track.wheel_pred need wheel.enable");
     if (p.wheel_rel && p.ba.kernel == "ceres") throw std::runtime_error("wheel.rel needs ba.kernel f32 | f64 | f32c");
@@ -661,6 +692,8 @@ SystemParams SystemParams::from(const Config &c)
     p.submap_merge_scale_ok = c.integer("submap.merge_scale_ok");
     p.submap_merge_sim3 = c.integer("submap.merge_sim3") != 0;
     p.submap_merge_into_larger = c.integer("submap.merge_into_larger") != 0;
+    p.submap_reloc_unaligned = c.integer("submap.reloc_unaligned") != 0;
+    p.submap_merge_fuse = c.integer("submap.merge_fuse") != 0;
     p.hw_camera = c.str("hw.camera");
     p.hw_imu = c.str("hw.imu");
     p.hw_wheel = c.str("hw.wheel");
@@ -845,6 +878,7 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_realign_max = std::max(0, c.integer("vi.realign_max"));
     p.vi_realign_damp = c.num("vi.realign_damp");
     p.vi_realign_damp_rep = c.num("vi.realign_damp_rep");
+    p.vi_realign_damp_after = std::max(0, c.integer("vi.realign_damp_after"));
     if (!(p.vi_realign_damp_rep > 0.0 && p.vi_realign_damp_rep <= 1.0))
         throw std::runtime_error("vi.realign_damp_rep must be in (0, 1]");
     if (!(p.vi_realign_damp > 0.0 && p.vi_realign_damp <= 1.0))

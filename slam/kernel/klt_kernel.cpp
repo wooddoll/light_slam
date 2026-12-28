@@ -112,8 +112,8 @@ inline bool chol4_solve(const float A[16], const float b[4], float x[4])
     return std::isfinite(x[0]) && std::isfinite(x[1]) && std::isfinite(x[2]) && std::isfinite(x[3]);
 }
 
-constexpr int kMaxPatchPx = 21 * 21;
-constexpr int kMaxPadPx = 23 * 23;
+constexpr int kMaxPatchPx = 27 * 27;
+constexpr int kMaxPadPx = 29 * 29;
 
 struct PatchWork {
     float Ipad[kMaxPadPx];
@@ -332,7 +332,7 @@ void klt_track_points(const KltPyr &prev, const KltPyr &cur, const KltPt *pts0, 
         return;
     }
     const int nl = std::min({prev.n_levels, cur.n_levels, opt.max_level + 1});
-    const int win = std::max(5, std::min(21, opt.win | 1));
+    const int win = std::max(5, std::min(27, opt.win | 1));
     const int half = win / 2;
 
     PatchWork W;

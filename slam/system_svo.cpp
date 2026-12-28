@@ -17,32 +17,86 @@
 
 namespace ls {
 
+void System::update_svo_sharp_anchor()
+{
+    if (!p_.track_svo_sharp_anchor || p_.track_svo_align <= 0 || p_.klt_kernel != "own") return;
+    if (bg_pending_ || klt_own_pyr_.empty() || !have_last_) return;
+    if (n_inliers_ < 60 || last_flow_p90_ >= 10.0) return;
+    // Fast 4x4-subsampled Laplacian variance on level 0 to screen motion-blurred frames
+    const kern::KltLevel lvl = klt_own_pyr_.level(0);
+    if (lvl.w < 16 || lvl.h < 16) return;
+    double sum = 0.0, sum2 = 0.0;
+    int cnt = 0;
+    for (int y = 2; y < lvl.h - 2; y += 4) {
+        const uint8_t *rm = lvl.data + (size_t)(y - 1) * lvl.stride;
+        const uint8_t *rc = lvl.data + (size_t)y * lvl.stride;
+        const uint8_t *rp = lvl.data + (size_t)(y + 1) * lvl.stride;
+        for (int x = 2; x < lvl.w - 2; x += 4) {
+            const double lap = 4.0 * (double)rc[x] - (double)rc[x - 1] - (double)rc[x + 1] - (double)rm[x] - (double)rp[x];
+            sum += lap;
+            sum2 += lap * lap;
+            cnt++;
+        }
+    }
+    if (cnt < 100) return;
+    const double mean = sum / cnt;
+    const double var = sum2 / cnt - mean * mean;
+    if (var < 60.0) return;
+
+    svo_sharp_kps_.clear();
+    svo_sharp_mps_.clear();
+    svo_sharp_kps_.reserve(200);
+    svo_sharp_mps_.reserve(200);
+    for (size_t i = 0; i < klt_mps_.size() && svo_sharp_mps_.size() < 200; i++) {
+        MapPoint *mp = klt_mps_[i];
+        if (!mp || mp->bad || mp->bearing_only) continue;
+        svo_sharp_kps_.push_back(klt_pts_[i]);
+        svo_sharp_mps_.push_back(mp);
+    }
+    if ((int)svo_sharp_mps_.size() < 25) return;
+    svo_sharp_pyr_ = klt_own_pyr_;
+    svo_sharp_T_ = last_.T_cw;
+    svo_sharp_t_ = last_.t;
+    svo_sharp_valid_ = true;
+}
+
 bool System::try_svo_align(bool *bridged)
 {
     *bridged = false;
     if (p_.klt_kernel != "own" || klt_own_pyr_.empty() || klt_cur_own_pyr_.empty() || !have_last_) return false;
 
     const bool use_anchor = (svo_bridge_streak_ > 0 && svo_anchor_valid_ && !svo_anchor_pyr_.empty() && svo_anchor_pts_.size() >= 15);
+    const bool use_sharp = (!use_anchor && p_.track_svo_sharp_anchor && svo_sharp_valid_ && !svo_sharp_pyr_.empty() &&
+                            cur_.t > svo_sharp_t_ && cur_.t - svo_sharp_t_ <= 1.2 && svo_sharp_mps_.size() >= 15);
     std::vector<kern::SvoPoint> local_spts;
     std::vector<MapPoint *> local_smps;
     const kern::KltPyr *ref_pyr = &klt_own_pyr_;
     SE3 T_ref = last_.T_cw;
+    double ref_t = last_.t;
     const std::vector<kern::SvoPoint> *spts_ptr = &local_spts;
     const std::vector<MapPoint *> *smps_ptr = &local_smps;
 
     if (use_anchor) {
         ref_pyr = &svo_anchor_pyr_;
         T_ref = svo_anchor_T_;
+        ref_t = svo_anchor_t_;
         spts_ptr = &svo_anchor_pts_;
         smps_ptr = &svo_anchor_mps_;
     } else {
+        const std::vector<cv::Point2f> &src_kps = use_sharp ? svo_sharp_kps_ : klt_pts_;
+        const std::vector<MapPoint *> &src_mps = use_sharp ? svo_sharp_mps_ : klt_mps_;
+        if (use_sharp) {
+            ref_pyr = &svo_sharp_pyr_;
+            T_ref = svo_sharp_T_;
+            ref_t = svo_sharp_t_;
+        }
         local_spts.reserve(200);
         local_smps.reserve(200);
         const double eps = 1e-4;
-        for (size_t i = 0; i < klt_mps_.size() && local_spts.size() < 200; i++) {
-            MapPoint *mp = klt_mps_[i];
+        for (size_t i = 0; i < src_mps.size() && local_spts.size() < 200; i++) {
+            MapPoint *mp = src_mps[i];
             if (!mp || mp->bad || mp->bearing_only) continue;
-            const Vec3 Xr = last_.T_cw * mp->X;
+            const Vec3 Xr = T_ref * mp->X;
             if (Xr.z() <= 0.05) continue;
             const double xn = Xr.x() / Xr.z(), yn = Xr.y() / Xr.z();
             const Vec2 ux_p = cam_.project_distorted(Vec3(xn + eps, yn, 1.0));
@@ -54,8 +108,8 @@ bool System::try_svo_align(bool *bridged)
             sp.Xr[0] = (float)Xr.x();
             sp.Xr[1] = (float)Xr.y();
             sp.Xr[2] = (float)Xr.z();
-            sp.ur = klt_pts_[i].x;
-            sp.vr = klt_pts_[i].y;
+            sp.ur = src_kps[i].x;
+            sp.vr = src_kps[i].y;
             const double inv2e = 0.5 / eps;
             sp.Jd[0] = (float)((ux_p.x() - ux_m.x()) * inv2e);
             sp.Jd[1] = (float)((uy_p.x() - uy_m.x()) * inv2e);
@@ -68,7 +122,20 @@ bool System::try_svo_align(bool *bridged)
     }
     n_svo_tries_++;
 
-    const SE3 Tp = pred_ok_ ? pred_prior_.T_cw : predict();
+    SE3 Tp = pred_ok_ ? pred_prior_.T_cw : predict();
+    bool wheel_prior = false;
+    if (p_.track_svo_sharp_anchor && p_.wheel_enable && has_wheel_ && vi_done_fg() && cur_.t > ref_t) {
+        Mat3 dRw;
+        Vec3 dpw;
+        double dist = 0.0, mdw = 0.0, sdw = 0.0;
+        if (wheel_gyro_delta(imu_buf_, odom_buf_, ref_t, cur_.t, gyro_bias_, T_bi_, wheel_scale_, &dRw, &dpw, &dist, &mdw, &sdw) &&
+            !(p_.wheel_slip_w > 0.0 && (mdw > p_.wheel_slip_w || sdw > 0.5 * std::max(0.2, p_.wheel_slip_w)))) {
+            const SE3 T_wb_ref = T_ref.inv() * cam_.T_bc.inv();
+            const SE3 T_wb_w(T_wb_ref.R * dRw, T_wb_ref.t + T_wb_ref.R * dpw);
+            Tp = (T_wb_w * cam_.T_bc).inv();
+            wheel_prior = true;
+        }
+    }
     const SE3 T_cr0 = Tp * T_ref.inv();
     double R_cr[9], t_cr[3];
     for (int r = 0; r < 3; r++) {
@@ -83,14 +150,14 @@ bool System::try_svo_align(bool *bridged)
     };
     kern::SvoAlignOptions opt;
     opt.max_level = std::min(3, p_.klt_levels);
-    opt.min_level = 1;
+    opt.min_level = p_.track_svo_min_level;
     opt.max_iters = 10;
-    if (pred_ok_ || have_vel_) {
+    if (wheel_prior || pred_ok_ || have_vel_) {
         opt.use_prior = true;
         for (int k = 0; k < 9; k++) opt.R_prior[k] = R_cr[k];
         for (int k = 0; k < 3; k++) opt.t_prior[k] = t_cr[k];
-        opt.prior_wt = pred_ok_ ? 20.0f : 10.0f;
-        opt.prior_wr = pred_ok_ ? 20.0f : 10.0f;
+        opt.prior_wt = wheel_prior ? 25.0f : (pred_ok_ ? 20.0f : 10.0f);
+        opt.prior_wr = wheel_prior ? 30.0f : (pred_ok_ ? 20.0f : 10.0f);
     }
     const kern::SvoAlignResult res = kern::svo_align_pose(*ref_pyr, klt_cur_own_pyr_, spts_ptr->data(), (int)spts_ptr->size(),
                                                           proj_cb, &cam_, R_cr, t_cr, opt);
@@ -124,19 +191,25 @@ bool System::try_svo_align(bool *bridged)
                 for (MapPoint *mp : k->mps)
                     if (mp && !mp->bad) pts.push_back(mp);
     }
-    if (!pts.empty() && track_projection(T_svo, pts, {4.0, 8.0}) && track_local_map()) {
-        n_svo_feat_rec_++;
-        svo_bridge_streak_ = 0;
-        svo_anchor_valid_ = false;
-        out_->value("track_path", 10);
-        return true;
+    if (!pts.empty() && track_projection(T_svo, pts, {4.0, 8.0})) {
+        const bool lm_ok = track_local_map();
+        const bool cond_ok = !lm_ok && p_.track_coast_min_inl > 0 && n_inliers_ >= p_.track_coast_min_inl &&
+                             coast_wheel_gate_ok(cur_.T_cw, ref_t, T_ref.inv() * cam_.T_bc.inv(), gyro_bias_);
+        if (lm_ok || cond_ok) {
+            n_svo_feat_rec_++;
+            svo_bridge_streak_ = 0;
+            svo_anchor_valid_ = false;
+            out_->value("track_path", 10);
+            return true;
+        }
     }
 
-    // 2. Direct blur-bridging (mode >= 2): freeze sharp anchor and hold up to 8 frames until BRIEF returns
-    if (p_.track_svo_align >= 2 && svo_bridge_streak_ < 8 && res.valid_pts >= 25 && res.rmse1 < 0.12f) {
+    // 2. Direct blur-bridging (mode >= 2): freeze sharp anchor and hold up to svo_max_streak frames until BRIEF returns
+    if (p_.track_svo_align >= 2 && svo_bridge_streak_ < p_.track_svo_max_streak && res.valid_pts >= 25 && res.rmse1 < 0.12f) {
         if (!use_anchor) {
-            svo_anchor_pyr_ = klt_own_pyr_;
-            svo_anchor_T_ = last_.T_cw;
+            svo_anchor_pyr_ = *ref_pyr;
+            svo_anchor_T_ = T_ref;
+            svo_anchor_t_ = ref_t;
             svo_anchor_pts_ = local_spts;
             svo_anchor_mps_ = local_smps;
             svo_anchor_valid_ = true;

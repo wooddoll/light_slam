@@ -5,7 +5,27 @@
 
 ---
 
-## M7 후속 완료 과제 (2026-12-13 ~ 2026-12-28)
+## M7 후속 완료 과제 (2026-12-13 ~ 2026-12-29)
+
+### UGV / CID-SIMS Phase 0–5 체계적 개선 · `sys.async` 적응형 지연 채택 · 자식 프리셋 회귀 (2026-12-29)
+- [x] **opt-in Phase 1–5 구현 및 바이트 동일성 검증 (`build_snap/run_seq_p25`, `ctest 7/7`, 신규 옵션 기본 `0`):**
+  - *구현:* Phase 1(`wheel.rel_span_m/max_rot`, `wheel.check_min_m`, `vi.realign_damp_after`), Phase 2(`sys.async_defer_dt_k` + `bg_handover()` 상태 위생: `svo_sharp_valid_` 초기화, `klt.revive` 시 `klt_kf_X_` 좌표 변환, `klt_snap_X_/bo_` 정리), Phase 3(`klt.own_win` 상한 `21→27`, `klt.hi_wheel_pred`, `klt.decay_drop/flow_px`, `klt.own_win_hi2/hi2_flow_px/hi_levels`), Phase 4(`track.svo_sharp_anchor/max_streak/min_level`, `track.coast_min_inl` + 휠-자이로·2D 분산 게이트), Phase 5(`submap.reloc_unaligned`, `submap.merge_fuse`).
+  - *바이트 동일성 (`sys.async=0`, 신규 옵션 기본 `0`, vs `HEAD 8774f0b` `ugv_base_sync`):* `office1-4`, `home1-3`, `cid_office_3` `traj.txt`·`kf_traj.txt` **100% 바이트 동일**.
+- [x] **채택 — `config/ugv_wheel_imu_mono.cfg` 적응형 비동기 지연 (`sys.async_defer=5, adapt=1, ratio=0.65, dps=60, dt_k=1.8`; `sys.async=0` 영향 0):**
+  - *4종 `sim_ms=150` (`home1-3`, `office1-4`, `cid_office_3`, `cid_apartment1_1`, `defer=0 → defer=5+adapt`):* `cid_office_3` `vi realign` **8→1**, Loop FA **`11/121(9.1%, max 1.573 m) → 0/385(0.0%, max 0.197 m)`**, `rpe1 5.76→4.65%`, `frame_ms p50 79.4→27.6 ms`; `home1-3` **`rst 1→0`**, `ate6 0.649→0.132 m (−80%)`, `p50 125.0→24.6 ms`; `office1-4` `rpe1 9.16→3.91%`, `ate6 0.099→0.010 m (−90%)`, `scale 0.909→0.980`; 4종 Loop FA **`11/352(3.1%) → 0/520(0.0%)`**.
+  - *UGV 21종 `sim_ms=150` (`ugv_s150_ad5k`, OpenLORIS 14 + 현 호스트 CID-SIMS 7, vs `ugv_base_sync`):* `all21` `rst 26→28`(OL14 `0→0`, CID7 `26→28`: `apt1_1 2 / apt1_3 17 / apt2_1 6 / floor13_1 3`), `cov 0.8686→0.8734`(+0.48%p), `m.rpe1 6.184→6.057%`(−2.1%), `m.rpe5 3.248→3.038%`(−6.5%), `m.ate6 0.0664→0.0662 m`, `ate6_se3 0.0944→0.0884 m`(−6.4%), Loop FA **`7/953(0.7%)`**(`cid_office_3 0/385`, OL14 `0/34`, 유효 루프 `556→953`). **OpenLORIS 14종:** `rst 0`, `m.rpe1 7.038→6.265% (−11.0%)`, `m.rpe5 3.493→2.728% (−21.9%)`, `m.ate6 0.0500→0.0428 m (−14.4%)`, `ate6_se3 0.0736→0.0601 m (−18.3%)`, `cafe1-2 sd90 33.0→32.6%`.
+  - *실스레드 `sim_ms=0, -j 1` 3회 반복 (`home1-3`, `office1-4`, `cid_office_3`, `a0 → ad5k`):* `home1-3` `rst` **3/3→1/3**, `ate6` 중앙값 `0.640→0.130 m (−80%)`, `p50 29→7 ms (−75%)`, `waits −85%`; `office1-4` `rpe1` 중앙값 `9.52→6.07%`, `waits −94%`; `cid_office_3` Loop FA **`63/838(7.5%, max 0.858 m, 9.28°) → 10/465(2.2%, −84% FA)`**, `p50 29→10 ms (−65%)`, `waits −40%`.
+- [x] **Phase 1·3·4·5 13종 A/B (`sys.async=0`, 기준 `ugv_base_sync` UGV 21종 `rst 26`, `m.rpe1 6.184%`, `m.rpe5 3.248%`, `m.ate6 0.0664 m`, Loop FA `3/556=0.5%`) — 전부 기본 off(opt-in) 유지:**
+  - *Phase 1 (스케일 수축·realign):* `wheel.rel_span_m=0.35, max_rot=0.35`는 CID 4종 파일럿에서 `office_3 FA 3/126→0/87`·`ate6 0.112→0.086`·`sd90 4.6→2.2%`, `office_1 ate6 0.129→0.083`, `floor13_1 rst 4→3` 개선이나 **UGV 21종 전체**에서 `rst 26→25`(`apt1_1 0→1`), `m.rpe5 3.248→3.541%`, `m.ate6 0.0664→0.0721 m`, `|s−1| 0.0346→0.0451`(`home1-3 1.019→1.177`), `cafe1-2 sd90 33.0→35.7%`, Loop FA `3/556(0.5%)→6/613(1.0%)`(`apt2_1 0→5`) → opt-in 유지. `rel_span_m=0.50`(FA 2.0%, `floor13_1 rpe1 11.90%`), `wheel.check_min_m=0.15`(FA 3.4%, `apt1_3 rst 15→17`), `vi.realign_damp=0.5+damp_after=1+cool_s=15`(FA 2.7%, `office_3 rpe1 4.73→6.02%`) 전부 기각.
+  - *Phase 3 (선제 KLT 감쇠·대변위 확장, CID 리셋 3종):* `klt.hi_wheel_pred=1`(`floor13_1 rst 4→3`이나 `apt1_3 rpe1 6.96→7.66%`·`ate6 0.183→0.257`·`FA 0→4/71=5.6%`), `klt.decay_drop=0.25, flow=10`(`klt.kf_ratio=0.8` 선발동으로 기준과 동일), `klt.own_win_hi2=25, hi2_flow_px=20`(`apt1_3 rst 15→14`이나 `FA 18/242=7.4%`·`floor13_1 ate6 0.273→0.958`·`apt2_1 sd90 1.8→22.6%`), `klt.hi_levels=4`(`apt1_3 rst 15→16`, `apt2_1 sc 0.989→0.761`) 전부 기각.
+  - *Phase 4 (선명 앵커 SVO·조건부 코스트 게이트, CID 리셋 3종):* `track.coast_min_inl=20`은 `rst 26→24`(`apt1_3 14, apt2_1 7, floor13_1 3`), **FA `0/217(0.0%, max 0.289 m)`**, `vi coast recovered 10/12/10`이나 `apt1_3 ate6 0.183→0.259`·`apt2_1 ate6 0.101→0.230`(`rpe5 2.61→4.63%`) → opt-in 유지. `svo_align=2+svo_sharp_anchor=1+max_streak=16+coast_min_inl=20`(`rst 26→24`, `svo 41 rec / 15 bridged`이나 `FA 9/262=3.4%`), `svo_align=1+svo_sharp_anchor=1`(`apt1_3 rst 15→13, rpe1 6.96→5.98%`이나 `FA 5/120=4.2%`, `floor13_1 rst 4→6`, `apt2_1 ate6 0.355`) 전부 기각.
+  - *Phase 5 (서브맵 미정렬 재위치·병합 융합, CID 리셋 3종):* UAV 서브맵 번들(`submap.merge_into_larger=1, vi.reset_carry=1, bg_sigma=0.005, reloc.query_levels=8`, `rst 26→27, FA 5/257=1.9%, floor13_1 ate6 0.273→0.645`) 및 `submap.reloc_unaligned=1+merge_fuse=1`(`apt2_1 rst 7→6, cov 0.83→0.86, FA 0/36`이나 `apt1_3 rst 15→16, FA 4/83=4.8%`) 전부 기각.
+  - *판정:* 단안 `sys.async=0`(`winhi21`)은 추적·BA 파레토 경계에 도달했으며, 근접 벽 블러(`20–37 px/frame, lapVar 14–36` 최대 19프레임 연속) 잔여 리셋은 다중 센서(Stereo/ToF) 영역으로 확인.
+- [x] **자식 프리셋 최종 회귀 검증 PASS (`config/ugv_wheel_imu_mono.cfg` 채택 후, `sys.async=0`, `build_snap/run_seq_p25`):**
+  - `ugv_wheel_imu_stereo.cfg` (OpenLORIS 14): `rst 0, cov 0.9274, m.rpe1 6.119%, m.rpe5 2.815%, ate6 0.0274 m, se3 0.0466 m, FA 0/19(0.0%, max 0.238 m), cafe1-2 sd90 32.5%` (회귀 0).
+  - `ugv_wheel_imu_lidar.cfg` (OpenLORIS 14): `rst 0, cov 0.8539, m.rpe1 7.484%, m.rpe5 3.905%, ate6 0.0614 m, se3 0.0823 m, FA 0/16(0.0%, max 0.236 m), cafe1-2 sd90 32.4%` (회귀 0).
+  - `ugv_wheel_imu_tof.cfg` (`office1-4`, `home1-3`, `cid_office_3`): `ugv_base_sync`와 **바이트 동일**.
+  - `uav_imu_mono.cfg` (`V1_01_easy` 스모크): `rst 0, cov 0.9302, rpe1 1.060%, ate6 0.0133 m, sd90 0.8%`.
 
 ### UGV / CID-SIMS 대변위 KLT 완화 · `vi realign` 감쇠 · `winhi21` 채택 (2026-12-27 ~ 2026-12-28)
 - [x] **CID-SIMS 잔여 `tracking lost` 원인 계측 및 추가 A/B (`sys.async=0`, 현행 기본값 기준 UGV 23종 `rst 32` = OpenLORIS 14종 `0` + CID-SIMS 9종 `32`) — 채택안 없음, 기본값 불변:**

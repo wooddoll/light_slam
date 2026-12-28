@@ -174,6 +174,7 @@ struct SystemParams {
     int vi_realign_max = 0;           // max vi realigns per map/submap (0 = unlimited)
     double vi_realign_damp = 1.0;     // damping exponent on log(scale) per vi realign in (0, 1] (1 = full step)
     double vi_realign_damp_rep = 1.0; // damping exponent for a realign repeating the previous one's direction (1 = same as vi.realign_damp)
+    int vi_realign_damp_after = 0;    // apply vi.realign_damp only when vi_realign_count_ >= this (0 = from 1st realign)
     // static start (M3 step 4c): while the init reference stays still in the image (median
     // track displacement < vi_static_px), the IMU mean gives gravity and gyro bias at the
     // reference keyframe; the alignment then solves only velocities and scale
@@ -304,13 +305,23 @@ struct SystemParams {
     int map_tier_max_age = 3;           // 2-tier: maximum KF age before discarding unpromoted candidate
     bool track_cov_radius = false;      // pose-covariance-scaled search_local radius (0 = off)
     int track_svo_align = 0;            // SVO sparse image alignment blur fallback: 0=off, 1=feat-verified, 2=+direct bridge
+    bool track_svo_sharp_anchor = false; // SVO: cache last sharp frame as reference anchor + wheel-gyro prior
+    int track_svo_max_streak = 8;        // SVO: max consecutive direct-bridged frames
+    int track_svo_min_level = 1;         // SVO: finest pyramid level (1 or 2 for heavy blur)
+    int track_coast_min_inl = 0;         // >0: conditional lower min_inliers in coast/SVO when wheel+gyro & spread gates pass
     // M7-6: own float32 KLT + photometric invariance kernel (default opencv)
     std::string klt_kernel = "opencv";  // opencv | own
     std::string klt_photo = "none";     // none | mean_norm | affine
     int klt_own_win = 11;
     int klt_own_win_hi = 0;       // adaptive own KLT patch width when prev flow_p90 >= klt_hi_flow_px (0 = off)
+    int klt_own_win_hi2 = 0;      // 2nd-tier adaptive own KLT patch width (up to 27) when prev flow_p90 >= klt_hi2_flow_px
     int klt_retry_min = 0;        // retry own KLT once at klt_own_win_hi when raw survivors < this (0 = off)
     double klt_hi_flow_px = 0.0;  // flow_p90 threshold (px) for klt_own_win_hi
+    double klt_hi2_flow_px = 20.0; // flow_p90 threshold (px) for klt_own_win_hi2 / klt_hi_levels
+    int klt_hi_levels = 0;        // > klt_levels: extra pyramid level(s) used only when prev flow_p90 >= klt_hi2_flow_px
+    bool klt_hi_wheel_pred = false; // use wheel_predict for KLT initial pixel guess only when prev flow_p90 >= klt_hi_flow_px
+    double klt_decay_drop = 0.0;  // > 0: preemptive KF when 2-frame monotonic KLT inlier drop >= ratio under high flow
+    double klt_decay_flow_px = 10.0; // min flow_p90 (px) for klt_decay_drop
     // M7-8: own camera undistortion (RADTAN/KB4) & Lambda Twist P3P (default opencv)
     std::string cam_kernel = "opencv";  // opencv | own
     bool cam_kb4_lut = false;           // 1D 1024-entry float32 KB4 undistort LUT (4 KB, default off)
@@ -324,6 +335,7 @@ struct SystemParams {
     bool sys_async_defer_adapt = false; // sys.async_defer: require quality/motion/drop safety gates before deferring
     double sys_async_defer_ratio = 0.65; // sys.async_defer_adapt: min n_inliers / klt_seed_n_ to defer
     double sys_async_defer_dps = 60.0;   // sys.async_defer_adapt: max gyro rate (deg/s) to defer (0 = off)
+    double sys_async_defer_dt_k = 0.0;   // > 0: adaptive frame-drop gate dt < k * fg_dt_ema_ (0 = legacy 0.08 s)
     // M5: ground-robot wheel odometry weak coupling (default off)
     bool wheel_enable = false;
     double wheel_sigma_v = 0.05;
@@ -335,6 +347,7 @@ struct SystemParams {
     bool wheel_init_robust = false;   // per-KF-pair wheel_gyro_delta median scale0 in vi_init
     int wheel_realign_mode = 0;       // 0=off, 1=gate pure-IMU vi.realign with wheel, 2=wheel-driven realign
     double wheel_realign_agree = 0.0; // mode=2: >0 requires same sign & |log(w_scale/vi_scale)| <= agree
+    double wheel_check_min_m = 0.0;   // > 0: min chord (m) & step 1..4 in vi wheel check (0 = legacy 0.03 m, step 1..2)
     bool wheel_calib_scale = false;
     bool wheel_rel = false;           // wheel-gyro relative position factor in the local BA (kernel BA)
     double wheel_rel_sigma0 = 0.02;   // m
@@ -342,6 +355,8 @@ struct SystemParams {
     bool wheel_rel_adapt = false;     // dev_plan 2.10: slip gate + rotation/slip-adaptive sigma on wheel.rel
     double wheel_rel_rot_k = 0.08;    // m/rad extra sigma during rotation
     int wheel_rel_span = 0;           // > 1: multi-hop slip-free wheel.rel span in local BA window
+    double wheel_rel_span_m = 0.0;    // > 0: distance-targeted multi-hop wheel.rel (m; overrides wheel.rel_span)
+    double wheel_rel_span_max_rot = 0.35; // > 0: max cumulative rotation (rad) along wheel.rel_span_m chain
     bool track_wheel_pred = false;    // after vi.init: motion model = wheel-gyro dead reckoning
     // M6: tracking failure recovery (state/cov output, health gate, 4-DoF PnP reloc, submap split/merge)
     bool out_state = false;
@@ -361,6 +376,8 @@ struct SystemParams {
     int submap_merge_scale_ok = 0;  // merge only after a VI check confirmed the active map's scale (2: the latest check)
     bool submap_merge_sim3 = false;  // 5-DoF Sim3-gravity submap merge (aligns old submap scale to active map at junction)
     bool submap_merge_into_larger = false;  // when old submap has more KFs, transform active map into old submap frame instead of shrinking old
+    bool submap_reloc_unaligned = false;    // try relocalizing into inactive submaps on KF frames while !vi_done_
+    bool submap_merge_fuse = false;         // fuse matched junction landmarks via loop_fuse_junction after submap merge
     // Hardware configuration capability keys (used by Config::validate() for sensor gating)
     std::string hw_camera = "auto";  // auto | mono | stereo
     std::string hw_imu = "auto";     // auto | 0 | 1
@@ -494,7 +511,7 @@ private:
     void dump_map(const Map &m, int map_id);
     std::shared_ptr<Features> extract_reloc_query(const cv::Mat &img) const;
     bool try_reloc_prev(bool from_uninit_map, const cv::Mat *img = nullptr);
-    bool try_reloc_submap(const cv::Mat *img = nullptr);
+    bool try_reloc_submap(const cv::Mat *img = nullptr, bool from_uninit_map = false);
     bool try_reloc_lost(const cv::Mat *img = nullptr);
     void try_merge_submaps(KeyFrame *kf);
     void finish_reloc_prev(const std::vector<cv::Mat> &pyr, const cv::Mat &img, SE3 *T_wb);
@@ -536,6 +553,7 @@ private:
     int n_suspect_ = 0;  // consecutive suspect frames
     SE3 predict() const;  // motion model pose of cur_ from last_
     bool wheel_predict(SE3 *T_cw, bool force = false) const;  // track.wheel_pred: cur_ pose from last_ by wheel-gyro dead reckoning
+    bool coast_wheel_gate_ok(const SE3 &T_cand, double ref_t, const SE3 &T_wb_ref, const Vec3 &bg_ref, SE3 *T_cw_wheel_out = nullptr) const;
     // gyro rotation R_{b(t0) <- b(t1)} (zero bias), false without IMU coverage
     bool gyro_delta(double t0, double t1, Mat3 *dR) const;
     Mat3 gyro_cam_delta(const Mat3 &dRb) const;  // camera rotation R_{c(t1) <- c(t0)}
@@ -662,6 +680,8 @@ private:
     int klt_seed_n_ = 0;               // tracks with map points at the last keyframe frame
     int klt_pre_sync_n_ = -1;          // kf.sync_mps=2: pre-sync inlier count preserved as klt_seed_n_
     double last_flow_p90_ = 0.0;       // previous frame's 90th-percentile KLT flow (px) for klt.own_win_hi
+    int klt_inl_prev1_ = -1, klt_inl_prev2_ = -1;  // last 2 KLT inlier counts for klt.decay_drop
+    double fg_dt_ema_ = 0.0;           // EMA frame period (s) for sys.async_defer_dt_k
     // KLT tracks of the frame before ORB was extracted (carried over if ORB does not re-find them)
     std::vector<cv::Point2f> klt_carry_pts_;
     std::vector<Vec2> klt_carry_kpu_;
@@ -832,8 +852,17 @@ private:
     bool svo_anchor_valid_ = false;
     kern::KltPyr svo_anchor_pyr_;
     SE3 svo_anchor_T_;
+    double svo_anchor_t_ = 0.0;
     std::vector<kern::SvoPoint> svo_anchor_pts_;
     std::vector<MapPoint *> svo_anchor_mps_;
+    // Rolling sharp anchor cache updated on healthy sharp frames (track.svo_sharp_anchor)
+    bool svo_sharp_valid_ = false;
+    kern::KltPyr svo_sharp_pyr_;
+    SE3 svo_sharp_T_;
+    double svo_sharp_t_ = 0.0;
+    std::vector<cv::Point2f> svo_sharp_kps_;
+    std::vector<MapPoint *> svo_sharp_mps_;
+    void update_svo_sharp_anchor();
     bool try_svo_align(bool *bridged);
     // Async tracking / mapping split (sys.async=1; default 0 = single-threaded deterministic)
     std::thread bg_thread_;

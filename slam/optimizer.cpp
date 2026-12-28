@@ -581,7 +581,9 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             return vbi[k];
         };
         std::unordered_set<const KeyFrame *> wrel_adj_ok;
-        auto try_add_wrel = [&](KeyFrame *ki, KeyFrame *kj, int ci_i, int ci_j, double min_dist) -> bool {
+        std::unordered_map<const KeyFrame *, std::pair<double, double>> wrel_adj_info;  // (dist, rot_rad)
+        auto try_add_wrel = [&](KeyFrame *ki, KeyFrame *kj, int ci_i, int ci_j, double min_dist,
+                                double *out_dist = nullptr, double *out_rot = nullptr) -> bool {
             Mat3 dRw;
             Vec3 dpw;
             double dist = 0.0, mdw = 0.0, sdw = 0.0;
@@ -590,6 +592,11 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
                 return false;
             if (dist < min_dist) return false;
             double sig = imu->wheel_rel_sigma0 + imu->wheel_rel_sigma_k * dist;
+            double rot_rad = 0.0;
+            if (imu->wheel_rel_adapt || out_rot) {
+                const double c = std::max(-1.0, std::min(1.0, 0.5 * (dRw.trace() - 1.0)));
+                rot_rad = std::acos(c);
+            }
             if (imu->wheel_rel_adapt) {
                 const double slip_lim = imu->wheel_slip_w > 0.0 ? imu->wheel_slip_w : 0.3;
                 if (mdw > slip_lim || sdw > 0.5 * std::max(0.2, slip_lim)) return false;
@@ -601,8 +608,6 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
                     if (dp_vis.dot(dpw) < 0.0) return false;
                     if (std::abs(std::log(nv / nw)) > 0.7) return false;
                 }
-                const double c = std::max(-1.0, std::min(1.0, 0.5 * (dRw.trace() - 1.0)));
-                const double rot_rad = std::acos(c);
                 const double dt = std::max(0.0, kj->t - ki->t);
                 sig += imu->wheel_rel_rot_k * rot_rad + 0.5 * sdw * dt;
             }
@@ -612,6 +617,8 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             wr.w = 1.0 / sig;
             wr.huber = imu->wheel_huber;
             P.wrels.push_back(wr);
+            if (out_dist) *out_dist = dist;
+            if (out_rot) *out_rot = rot_rad;
             return true;
         };
         KeyFrame *diag_cur_kf = nullptr;
@@ -682,7 +689,13 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             has_imu_fac.insert(kj);
             st.n_imu++;
             if (imu->wheel_rel && imu->odom && idt <= imu->max_dt) {
-                if (try_add_wrel(ki, kj, f.ci, f.cj, 0.0)) wrel_adj_ok.insert(kj);
+                double adj_d = 0.0, adj_r = 0.0;
+                if (try_add_wrel(ki, kj, f.ci, f.cj, 0.0,
+                                 imu->wheel_rel_span_m > 0.0 ? &adj_d : nullptr,
+                                 imu->wheel_rel_span_m > 0.0 ? &adj_r : nullptr)) {
+                    wrel_adj_ok.insert(kj);
+                    if (imu->wheel_rel_span_m > 0.0) wrel_adj_info[kj] = {adj_d, adj_r};
+                }
             }
         }
         // Diagnose whether the contiguous temporal chain backwards from cur_kf hits a gap inside free_kfs
@@ -706,7 +719,35 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             const auto vi = vbi.find(rot_predecessors[j]);
             if (vi != vbi.end()) P.imu_rots[j].vi = vi->second;
         }
-        if (imu->wheel_rel && imu->odom && imu->wheel_rel_span > 1) {
+        if (imu->wheel_rel && imu->odom && imu->wheel_rel_span_m > 0.0) {
+            const double target_m = imu->wheel_rel_span_m;
+            const double max_rot = imu->wheel_rel_span_max_rot;
+            for (KeyFrame *kj : free_kfs) {
+                if (!kj->has_imu || !ci.count(kj) || !wrel_adj_ok.count(kj)) continue;
+                KeyFrame *cur = kj;
+                KeyFrame *best_i = nullptr;
+                double cum_d = 0.0, cum_r = 0.0;
+                for (int step = 1; step <= 20; step++) {
+                    if (cur->imu_break || !wrel_adj_ok.count(cur)) break;
+                    auto it_info = wrel_adj_info.find(cur);
+                    if (it_info == wrel_adj_info.end()) break;
+                    const double next_r = cum_r + it_info->second.second;
+                    if (max_rot > 0.0 && next_r > max_rot) break;
+                    auto pi = pred.find(cur);
+                    if (pi == pred.end()) break;
+                    KeyFrame *prev = pi->second;
+                    if (!prev || prev->bad || !ci.count(prev)) break;
+                    if (kj->t - prev->t > 3.0) break;
+                    cum_d += it_info->second.first;
+                    cum_r = next_r;
+                    cur = prev;
+                    if (step >= 2) best_i = cur;
+                    if (step >= 2 && cum_d >= target_m) break;
+                }
+                if (best_i && cum_d >= 0.5 * target_m)
+                    try_add_wrel(best_i, kj, ci[best_i], ci[kj], 0.5 * target_m);
+            }
+        } else if (imu->wheel_rel && imu->odom && imu->wheel_rel_span > 1) {
             for (KeyFrame *kj : free_kfs) {
                 if (!kj->has_imu || !ci.count(kj) || !wrel_adj_ok.count(kj)) continue;
                 KeyFrame *cur = kj;
