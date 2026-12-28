@@ -25,6 +25,41 @@ namespace {
 
 constexpr double kMinDiag = 1e-6, kMaxDiag = 1e32, kMinRelDecrease = 1e-3, kMaxRadius = 1e16, kMinRadius = 1e-32;
 
+// Only touch global g_phase when instantiating cfloat (avoids store/restore overhead and cross-thread race in float/double).
+template <class T>
+struct BaPhase {
+    explicit BaPhase(Phase) {}
+};
+template <>
+struct BaPhase<cfloat> {
+    PhaseScope ps;
+    explicit BaPhase(Phase p) : ps(p) {}
+};
+
+template <class T>
+inline void sub6x6_full(T *__restrict__ B, const T *__restrict__ V, const T *__restrict__ W)
+{
+    const T *v0 = V, *v1 = V + 6, *v2 = V + 12;
+    const T *w0 = W, *w1 = W + 6, *w2 = W + 12;
+    for (int i = 0; i < 6; i++) {
+        const T a0 = v0[i], a1 = v1[i], a2 = v2[i];
+        T *row = B + i * 6;
+        for (int k = 0; k < 6; k++) row[k] -= a0 * w0[k] + a1 * w1[k] + a2 * w2[k];
+    }
+}
+
+template <class T>
+inline void sub6x6_diag(T *__restrict__ B, const T *__restrict__ V, const T *__restrict__ W)
+{
+    const T *v0 = V, *v1 = V + 6, *v2 = V + 12;
+    const T *w0 = W, *w1 = W + 6, *w2 = W + 12;
+    for (int i = 0; i < 6; i++) {
+        const T a0 = v0[i], a1 = v1[i], a2 = v2[i];
+        T *row = B + i * 6;
+        for (int k = 0; k <= i; k++) row[k] -= a0 * w0[k] + a1 * w1[k] + a2 * w2[k];
+    }
+}
+
 template <class T>
 inline T clampd(T x)
 {
@@ -142,6 +177,10 @@ struct Ba {
     int *pbeg, *phost;
     T *pb;  // host bearings (invdepth only)
     int *pose_col, *vb_col, *env;
+    int *pose_idx = nullptr;  // 0..n_pf-1 for free poses (-1 if fixed)
+    int n_pf = 0, pose_base = 0;
+    bool use_bblk = false;    // contiguous 6x6 L1d block Schur accumulator (pd==3 && 0<n_pf<=32)
+    T *Bblk = nullptr, *vtmp = nullptr;
     St<T> cur, cand;
     // M7-11a streaming Schur: packed lower-triangle S (N*(N+1)/2), no Hcc/Wt/Hpp/Hinv/gp/Dp/Wh/dp!
     T *S, *gc, *Dc, *rhs, *sc, *ftmp, *fd, *finv, *dc;
@@ -541,7 +580,7 @@ struct Ba {
     // false if a visual residual is not evaluable (point behind a camera)
     bool cost(const St<T> &s, T *out) const
     {
-        PhaseScope ph(PH_BA_EVAL);
+        BaPhase<T> ph(PH_BA_EVAL);
         T total = T(0.0);
         for (int p = 0; p < np; p++) {
             T part = T(0.0);
@@ -553,7 +592,7 @@ struct Ba {
             }
             total += part;
         }
-        PhaseScope ph2(PH_BA_IMU);
+        BaPhase<T> ph2(PH_BA_IMU);
         for (const KImu &f : P.imus) {
             T r[15];
             imu(s, f, r, nullptr, nullptr, nullptr, nullptr);
@@ -596,11 +635,144 @@ struct Ba {
         T gmax = T(0.0);
 
         // Pass 1: Linearize + Streaming Point Schur directly into packed lower-triangle S
+        // (or L1d-resident contiguous 6x6 block array Bblk for pd==3 && n_pf<=32).
         {
-            PhaseScope ph(PH_BA_LINEARIZE);
+            BaPhase<T> ph(PH_BA_LINEARIZE);
             for (size_t i = 0; i < n_pack; i++) S[i] = T(0.0);
             for (int i = 0; i < N; i++) gc[i] = T(0.0), Dc[i] = T(0.0), rhs[i] = T(0.0);
 
+            if (use_bblk) {
+                const size_t n_blk = (size_t)n_pf * (size_t)(n_pf + 1) / 2;
+                for (size_t i = 0; i < n_blk * 36; i++) Bblk[i] = T(0.0);
+                for (int p = 0; p < np; p++) {
+                    T Hpp_p[9] = {}, gp_p[3] = {}, Dp_p[3] = {}, Hi_p[9] = {};
+                    int nl = 0;
+                    for (int j = pbeg[p]; j < pbeg[p + 1]; j++) {
+                        if (!obs_active(j)) continue;
+                        T r[2], Jt[12], Jp[6];
+                        if (!vis(cur, p, j, r, Jt, nullptr, Jp)) continue;
+                        const T w = huber_sqrt_w(r[0] * r[0] + r[1] * r[1], delta);
+                        if (w < T(1.0)) {
+                            r[0] = r[0] * w, r[1] = r[1] * w;
+                            for (int k = 0; k < 12; k++) Jt[k] = Jt[k] * w;
+                            for (int k = 0; k < 6; k++) Jp[k] = Jp[k] * w;
+                        }
+                        const int ia = pose_idx[ocam[j]];
+                        {
+                            BaPhase<T> ph2(PH_BA_SCHUR);
+                            const T jp0 = Jp[0], jp1 = Jp[1], jp2 = Jp[2];
+                            const T jp3 = Jp[3], jp4 = Jp[4], jp5 = Jp[5];
+                            gp_p[0] += jp0 * r[0] + jp3 * r[1];
+                            gp_p[1] += jp1 * r[0] + jp4 * r[1];
+                            gp_p[2] += jp2 * r[0] + jp5 * r[1];
+                            Hpp_p[0] += jp0 * jp0 + jp3 * jp3;
+                            Hpp_p[1] += jp0 * jp1 + jp3 * jp4;
+                            Hpp_p[2] += jp0 * jp2 + jp3 * jp5;
+                            Hpp_p[4] += jp1 * jp1 + jp4 * jp4;
+                            Hpp_p[5] += jp1 * jp2 + jp4 * jp5;
+                            Hpp_p[8] += jp2 * jp2 + jp5 * jp5;
+                            if (ia >= 0) {
+                                const int tc = pose_base + 6 * ia;
+                                T *__restrict__ Bdiag = Bblk + ((size_t)ia * (size_t)(ia + 1) / 2 + (size_t)ia) * 36;
+                                for (int i = 0; i < 6; i++) {
+                                    const T j0 = Jt[i], j1 = Jt[6 + i];
+                                    gc[tc + i] += j0 * r[0] + j1 * r[1];
+                                    Dc[tc + i] += j0 * j0 + j1 * j1;
+                                    T *row = Bdiag + i * 6;
+                                    for (int k = 0; k <= i; k++) row[k] += j0 * Jt[k] + j1 * Jt[6 + k];
+                                }
+                                int slot = -1;
+                                for (int s = 0; s < nl; s++)
+                                    if (lcol[s] == ia) {
+                                        slot = s;
+                                        break;
+                                    }
+                                if (slot < 0) {
+                                    slot = nl++;
+                                    lcol[slot] = ia;
+                                    T *ws = wtmp + (size_t)slot * 18;
+                                    for (int k = 0; k < 18; k++) ws[k] = T(0.0);
+                                }
+                                // Transposed layout: W[0..5]=x, W[6..11]=y, W[12..17]=z
+                                T *__restrict__ W0 = wtmp + (size_t)slot * 18;
+                                T *__restrict__ W1 = W0 + 6;
+                                T *__restrict__ W2 = W0 + 12;
+                                for (int i = 0; i < 6; i++) {
+                                    const T j0 = Jt[i], j1 = Jt[6 + i];
+                                    W0[i] += j0 * jp0 + j1 * jp3;
+                                    W1[i] += j0 * jp1 + j1 * jp4;
+                                    W2[i] += j0 * jp2 + j1 * jp5;
+                                }
+                            }
+                        }
+                    }
+                    Hpp_p[3] = Hpp_p[1];
+                    Hpp_p[6] = Hpp_p[2];
+                    Hpp_p[7] = Hpp_p[5];
+                    for (int a = 0; a < 3; a++) {
+                        gmax = vmax(gmax, vabs(gp_p[a]));
+                        Dp_p[a] = clampd(Hpp_p[4 * a]);
+                        Hpp_p[4 * a] += Dp_p[a] * mu;
+                    }
+                    {
+                        BaPhase<T> ph2(PH_BA_SCHUR);
+                        if (!inv3_spd(Hpp_p, Hi_p)) return false;
+                        if (nl == 0) continue;
+                        const T h00 = Hi_p[0], h01 = Hi_p[1], h02 = Hi_p[2];
+                        const T h11 = Hi_p[4], h12 = Hi_p[5], h22 = Hi_p[8];
+                        const T g0 = gp_p[0], g1 = gp_p[1], g2 = gp_p[2];
+                        for (int a = 0; a < nl; a++) {
+                            const int ca = pose_base + 6 * lcol[a];
+                            const T *__restrict__ Wa = wtmp + (size_t)a * 18;
+                            T *__restrict__ Va = vtmp + (size_t)a * 18;
+                            for (int i = 0; i < 6; i++) {
+                                const T w0 = Wa[i], w1 = Wa[6 + i], w2 = Wa[12 + i];
+                                const T v0 = w0 * h00 + w1 * h01 + w2 * h02;
+                                const T v1 = w0 * h01 + w1 * h11 + w2 * h12;
+                                const T v2 = w0 * h02 + w1 * h12 + w2 * h22;
+                                Va[i] = v0;
+                                Va[6 + i] = v1;
+                                Va[12 + i] = v2;
+                                rhs[ca + i] += v0 * g0 + v1 * g1 + v2 * g2;
+                            }
+                        }
+                        for (int a = 0; a < nl; a++) {
+                            const int ia = lcol[a];
+                            const T *Va = vtmp + (size_t)a * 18;
+                            const T *Wa = wtmp + (size_t)a * 18;
+                            sub6x6_diag(Bblk + ((size_t)ia * (size_t)(ia + 1) / 2 + (size_t)ia) * 36, Va, Wa);
+                            for (int b = 0; b < a; b++) {
+                                const int ib = lcol[b];
+                                if (ia > ib)
+                                    sub6x6_full(Bblk + ((size_t)ia * (size_t)(ia + 1) / 2 + (size_t)ib) * 36,
+                                                Va, wtmp + (size_t)b * 18);
+                                else
+                                    sub6x6_full(Bblk + ((size_t)ib * (size_t)(ib + 1) / 2 + (size_t)ia) * 36,
+                                                vtmp + (size_t)b * 18, Wa);
+                            }
+                        }
+                    }
+                }
+                // Copy L1d contiguous 6x6 blocks into packed lower-triangle S once per iteration
+                {
+                    BaPhase<T> ph2(PH_BA_SCHUR);
+                    for (int ia = 0; ia < n_pf; ia++) {
+                        const int ca = pose_base + 6 * ia;
+                        for (int ib = 0; ib <= ia; ib++) {
+                            const int cb = pose_base + 6 * ib;
+                            const T *blk = Bblk + ((size_t)ia * (size_t)(ia + 1) / 2 + (size_t)ib) * 36;
+                            const bool diag = (ia == ib);
+                            size_t ri = (size_t)ca * (size_t)(ca + 1) / 2 + (size_t)cb;
+                            for (int i = 0; i < 6; i++) {
+                                const int kend = diag ? (i + 1) : 6;
+                                const T *row = blk + i * 6;
+                                for (int k = 0; k < kend; k++) S[ri + k] = row[k];
+                                ri += (size_t)(ca + i + 1);
+                            }
+                        }
+                    }
+                }
+            } else {
             for (int p = 0; p < np; p++) {
                 T Hpp_p[9] = {}, gp_p[3] = {}, Dp_p[3] = {}, Hi_p[9] = {};
                 const int hc = pd == 1 ? pose_col[phost[p]] : -1;
@@ -624,7 +796,7 @@ struct Ba {
                     }
                     const int tc = pose_col[ocam[j]];
                     {
-                        PhaseScope ph2(PH_BA_SCHUR);
+                        BaPhase<T> ph2(PH_BA_SCHUR);
                         const int cols[2] = {hc, tc}, dims[2] = {6, 6}, strides[2] = {6, 6};
                         const T *Js[2] = {Jh, Jt};
                         if (pd == 1) acc_res_packed(S, Dc, gc, 2, r, 2, cols, dims, Js, strides);
@@ -667,7 +839,7 @@ struct Ba {
                     Dp_p[a] = clampd(Hpp_p[a * pd + a]);
                 }
                 {
-                    PhaseScope ph2(PH_BA_SCHUR);
+                    BaPhase<T> ph2(PH_BA_SCHUR);
                     if (pd == 1) {
                         const T h = Hpp_p[0] + Dp_p[0] * mu;
                         if (!(h > T(0.0))) return false;
@@ -739,9 +911,10 @@ struct Ba {
                     }
                 }
             }
+            }
         }
         {
-            PhaseScope ph(PH_BA_IMU);
+            BaPhase<T> ph(PH_BA_IMU);
             for (const KImu &f : P.imus) {
                 T r[15], Jpi[90], Jvi[135], Jpj[90], Jvj[135];
                 imu(cur, f, r, Jpi, Jvi, Jpj, Jvj);
@@ -798,7 +971,7 @@ struct Ba {
 
         // Solve packed lower-triangle S with Jacobi scaling + skyline envelope LDL^T
         {
-            PhaseScope ph(PH_BA_SOLVE);
+            BaPhase<T> ph(PH_BA_SOLVE);
             if (N > 0) {
                 for (int i = 0; i < N; i++) {
                     const T d = S[pack_idx(i, i)];
@@ -1124,7 +1297,7 @@ struct Ba {
     {
         // Pass 2: Streaming point back-substitution + apply into cand + model cost change
         {
-            PhaseScope ph(PH_BA_BACKSUB);
+            BaPhase<T> ph(PH_BA_BACKSUB);
             for (int i = 0; i < N; i++)
                 if (!is_finite(dc[i])) return false;
 
@@ -1435,12 +1608,15 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
     const int nc = B.nc, nv = B.nv, np = B.np, no = B.no, pd = B.pd;
     // reduced system layout: free velocity / bias blocks (9, block-tridiagonal) first,
     // then free poses (6, dense covisibility) so envelope LDL^T keeps the vb rows banded.
-    int N = 0;
+    int N = 0, n_vb_free = 0, n_pf = 0;
     for (int v = 0; v < nv; v++)
-        if (P.vbs[v].free) N += 9;
+        if (P.vbs[v].free) N += 9, n_vb_free++;
     for (int c = 0; c < nc; c++)
-        if (P.cams[c].pose_free) N += 6;
+        if (P.cams[c].pose_free) N += 6, n_pf++;
     B.N = N;
+    B.n_pf = n_pf;
+    B.pose_base = 9 * n_vb_free;
+    B.use_bblk = (!opt.dogleg && pd == 3 && n_pf > 0 && n_pf <= 32);
     res.n_dim = N;
     int no_free = 0;
     for (const KObs &o : P.obs)
@@ -1466,6 +1642,12 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
             B.gp_all = a.array<T>((size_t)np * pd), B.Dp_all = a.array<T>((size_t)np * pd), B.dp_gn = a.array<T>((size_t)np * pd);
         B.lcol = a.array<int>(max_pobs + 1);
         B.wtmp = a.array<T>((size_t)(max_pobs + 1) * 6 * pd);
+        if (B.use_bblk) {
+            const size_t n_blk = (size_t)n_pf * (size_t)(n_pf + 1) / 2;
+            B.pose_idx = a.array<int>(nc);
+            B.Bblk = a.array<T>(n_blk * 36);
+            B.vtmp = a.array<T>((size_t)(max_pobs + 1) * 18);
+        }
         const size_t before_obs = a.used;
         B.ocam = a.array<uint16_t>(no);
         B.oact_oct = a.array<uint8_t>(no);
@@ -1494,8 +1676,10 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
             B.vb_col[v] = P.vbs[v].free ? col : -1;
             if (P.vbs[v].free) col += 9;
         }
+        int pidx = 0;
         for (int c = 0; c < nc; c++) {
             B.pose_col[c] = P.cams[c].pose_free ? col : -1;
+            if (B.pose_idx) B.pose_idx[c] = P.cams[c].pose_free ? pidx++ : -1;
             if (P.cams[c].pose_free) col += 6;
         }
     }
