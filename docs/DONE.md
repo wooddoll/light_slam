@@ -5,7 +5,29 @@
 
 ---
 
-## M7 후속 완료 과제 (2026-12-13 ~ 2026-12-27)
+## M7 후속 완료 과제 (2026-12-13 ~ 2026-12-28)
+
+### UGV / CID-SIMS 대변위 KLT 완화 · `vi realign` 감쇠 · `winhi21` 채택 (2026-12-27 ~ 2026-12-28)
+- [x] **1차 원인 진단 및 기존 옵션 8종 전수 A/B (`build_snap/run_seq_wg`, `sys.async=0`, 기준 `val_ugv_wg_span2/wg_span2` `apt1_3 16 / apt2_1 8 / floor13_1 3`, FA `0/153`):**
+  - *대변위 광류 이탈 원인 확정:* 27건 중 `peak_f50 >= 10 px` 23건(med `19.1 px`), `>= 20 px` 12건. 원본 영상 + OpenCV KLT 실측(`apt2_1 1677489130.57`, `apt1_3`), 회전 성분(`35–65 °/s` → `8–15 px`)이 아니라 `0.26 m` 레버암으로 근거리 벽(`~0.10–0.20 m`)을 스칠 때 발생하는 균일 수평 이동 **`20–37 px/frame` + 심한 블러(`lapVar = 14–36`, 최대 19프레임 연속)**가 원인.
+  - *`reloc submap` 핑퐁:* `wg_span2` 기준 `apt1_3` 7건 전원 `45–223` inliers(이전 `38–40` 대비 개선), `3.9 s`~종료까지 유지.
+  - *CID-SIMS 휠–IMU 각도 바이어스:* `tools/cidsims_to_asl.py` 변환 정상(`SVD(T_CHtoW @ T_ItoC)`). 7종 전부 `dyaw ≈ 0.00°`(`−0.02°~+0.08°`), 직진 상수 편차 `a0 = +0.53°~+1.07°`(원본 `T_CHtoW`/`T_CLtoW` 잔류 외인성 오프셋), `wz` 기울기 `+6~+11 ms`(직접 비교 시 미반영 `imu_td = −9.76 ms`와 부호·크기 일치).
+  - *반복 `vi realign` 근본 원인:* `cid_office_3`(단일 lineage) 100+ 기존 실행 전수 확인 결과 `ba_scale=l1/l0`가 ~75% 양수(`sum_log=+2.0~+3.7`, `mean=1.0010~1.0017`)이며 21/24건 `vi realign`이 `>1.08×` 상향 보정.
+  - *기각된 기존 옵션 8종 + 2종:* `track.wheel_pred=1` (`office_3 ate6 +181%`, FA `0.9→1.8%`), `klt.fb_px=1.0` (`rst 27→33`), `klt.levels=4` (`40×30` 과조대), `klt.revive=1` (`vi scale jump` 추가), `kf.sync_mps=1` (`ms50 26.6→335.2 ms`, `12.6×`), `klt.fallback=1 + fallback_min=30` (no-op), `track.lost_frames=60` (`reloc lost: 0`, FA `31.2%`), `vi.realign_lineage=1` (`apt1_3 ate6 +64%`), `wheel.rel_sigma0/k=0.015/0.02` (`office_3 FA 4/129→24/226`), `vi.realign=0` (`office_1 rpe1 5.07→9.98%`, `office_3 ate6 0.106→0.265 m`, `apt2_1 ate6 0.170→0.356 m`).
+- [x] **opt-in `vi.realign_{cool_s,max,damp}` 구현 (`4f202b0`, `ctest 7/7`, 기본 off `office1-4` 바이트 동일, `build_snap/run_seq_realign`):**
+  - `val_realign_ab` (`cid_office_3`): `cool60` `FA 0/114, ate6 0.191`, `max2` `FA 0/43, ate6 0.201`, `cool60_damp05` `FA 0/87, ate6 0.129, sd90 2.7%`, **`damp05`** `realigns 5 (prod 1.712→1.304×), FA 4/129→0/66, ate6 0.106→0.082 (−23%)`.
+  - `damp05`/`damp075` UGV 21/21 (`048c697`, `wg_span2 → damp075 → damp05`): `rst 28→27→27`, Loop FA `6/514(1.2%, max 3.90°) → 6/592(1.0%, 5.97°) → 4/635(0.6%, 5.35°)`, `sim3 sdrift90 6.01→4.57→3.33%`, `m.rpe1 6.07→5.93→6.20%`, `|scale−1| 0.040→0.046→0.049`(`home1-3 1.019→1.223`) → 단독은 opt-in 유지.
+- [x] **opt-in `klt.own_win_hi` / `klt.hi_flow_px` / `kf.sync_mps=2` 구현 (`defef42`, `ctest 7/7`, 기본 off `office1-4` 바이트 동일, `build_snap/run_seq_klt2`):**
+  - **기각 — `kf.sync_mps=2` (`val_cid_klt_bundle`, 3 CID-SIMS):** 비용 폭발(`ms50 16→7 ms`)은 해결했으나 미검증 단기 기선 점이 pose-only KLT를 오염시켜 리셋 폭증 (`sync2 rst 27→42`, `winhi21_sync2 44`, `winhi21_sync2_d05 47`, `floor13_1 ate6 0.489→0.915 m`). opt-in 유지.
+  - **채택 — `winhi21` (`klt.own_win_hi=21, klt.hi_flow_px=12` → `config/ugv_wheel_imu_mono.cfg`, `stereo`/`tof`/`lidar` 상속):**
+    - *UGV 21/21 (`sys.async=0`, `wg_span2 → winhi21`):* OpenLORIS `14/14` **0 차이**, `rst` **`28→26 (−7.1%)`**(`apt1_1 1→0, apt1_3 16→15, apt2_1 8→7, floor13_1 3→4`), Loop FA **`6/514(1.2%, max 0.385 m, 3.90°) → 3/556(0.5%, max 0.461 m, 4.37°)`**(`20/21` `0.0%`), metric `rpe1` **`6.07→5.65% (−7.0%)`**, `rpe5` **`3.99→3.72% (−6.8%)`**, `ate6` `0.102→0.101 m`, `ate6_se3` **`0.125→0.115 m (−7.9%)`**, `|scale−1|` **`0.040→0.037 (−8.5%)`**, `sim3 rpe1` **`4.08→3.70% (−9.4%, CID −21.3%)`**, `rpe5` **`2.40→2.10% (−12.4%)`**, `sdrift90` **`6.01→4.56% (−24.1%, CID −33.2%)`**.
+    - *발동률 (`flow_p90 >= 12 px`):* `home1-3 0.0%(0/2641)`, `apt1_1 2.5%`, `floor13_1 12.7%`, `apt2_1 15.7%`, `apt1_3 20.9%`, `office_3 32.0%`.
+    - *`sys.async=1` 스모크 (`val_winhi21_async`):* `cid_apartment1_1` `rst 1, cov 0.97, FA 0/162`; `home1-3` `rst 1, FA 0/14` (`flow_p90 max 7.63 px` 미발동, 1프레임 핸드오버 비결정성으로 `sc 1.021→1.810`); `cid_office_3` `rst 0, cov 0.97`, 단 연쇄 `vi realign 3→6회(1.908×)`로 `FA 0/243→43/457(9.4%)`.
+- [x] **`winhi21 + vi.realign_damp=0.5` 조합 검증 (`a04ee91`, `val_winhi21_d05` / `val_winhi21_d05_async`):**
+  - *UGV 21/21 (`sys.async=0`, `wg_span2 | damp05 | winhi21 | winhi21_d05`):* `rst 28|27|26|` **`23`** (`-17.9%` vs `wg_span2`), Loop `514(FA 6, 1.2%)|635(4, 0.6%)|556(3, 0.5%)|` **`811(5, 0.6%, max 0.355 m)`**, `sdrift90 6.01|3.33|4.56|` **`3.88%`**, `s.ate6 0.084|0.076|0.084|` **`0.074`**, 단 `m.rpe1 6.07|6.20|` **`5.65`** `|6.31%`, `m.rpe5 3.99|4.06|` **`3.72`** `|4.11%`, `|scale−1| 0.040|0.049|` **`0.037`** `|0.046` (`floor13_1 rpe1 8.04→13.66%`).
+  - *`sys.async=1` 스모크 (`winhi21_async → winhi21_d05_async`):* `cid_office_3` `realign 6회(1.908×)→5회(1.330×)`, `gba dt max 1.258→0.577 m`, `rival 133→25`, **`FA 43/457(9.4%)→21/589(3.6%)`**, `rpe5 3.98→3.03%`, `sc 1.070→1.051`; `apt1_1` `rst 1→2, FA 0/181, rpe1 4.69→3.16%`; `home1-3` `rst 1, FA 0/15, sc 1.810→1.028`.
+  - *판정:* `config/ugv_wheel_imu_mono.cfg`는 **`winhi21` (`vi.realign_damp=1.0`) 유지**, 최소 리셋·`sdrift90`·`async` `cid_office_3` 안정성 우선 시 `vi.realign_damp=0.5` opt-in 권장.
+
 
 ### UAV 섭동 seed 3·4(통합 100회) 및 자식 프리셋 상속 검증 (2026-12-27)
 - [x] **UAV 섭동 `seed 3·4` 추가 50회 (`val_uav_m3_s34`, `build_snap/run_seq_wg`, `config/uav_imu_mono.cfg --set sys.async=0`):**
