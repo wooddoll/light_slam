@@ -63,6 +63,7 @@ void SystemParams::declare(Config *c)
     c->declare("klt.own_win", "11", "M7-6 own KLT odd patch width (5..21, default 11)");
     c->declare("klt.own_win_hi", "0", "adaptive own KLT odd patch width (5..21) when prev flow_p90 >= klt.hi_flow_px (0 = off)");
     c->declare("klt.hi_flow_px", "12.0", "klt.own_win_hi: prev frame flow_p90 threshold (px)");
+    c->declare("klt.retry_min", "0", "retry own KLT once at klt.own_win_hi when raw successful tracks fall below this count (0 = off)");
     c->declare("front.feat_kernel", "opencv", "M7-7 GFTT+BRIEF extractor: opencv | own (float32/Arena active-octave)");
     c->declare("front.grav_brief", "0", "gravity-aligned BRIEF patch rotation in own feat_kernel (0 = upright)");
     c->declare("track.dyn_mask", "0", "8x6 grid clustered-outlier dynamic object masking (1 = on)");
@@ -154,6 +155,7 @@ void SystemParams::declare(Config *c)
     c->declare("vi.realign_lineage", "0", "M7 §8.25: scope vi_apply scale to the active submap lineage only, keeping merged old submaps rigid (1 = on)");
     c->declare("vi.realign_cool_s", "0", "vi.realign: minimum seconds after the previous vi realign before another may fire (0 = off)");
     c->declare("vi.realign_max", "0", "vi.realign: maximum number of vi realigns per map (0 = unlimited)");
+    c->declare("vi.realign_damp_rep", "1.0", "vi.realign: damping exponent in (0, 1] for a realign that repeats the previous realign's direction (1.0 = no extra damping)");
     c->declare("vi.realign_damp", "1.0", "vi.realign: log-scale damping exponent in (0, 1]: s_eff = exp(damp * log(s)) (1.0 = full step)");
     c->declare("vi.static", "0", "vi.init: gravity and gyro bias from the IMU mean while the init reference stays still (1 = on)");
     c->declare("vi.static_px", "2.0", "vi.static: median track displacement from the init reference below this (px) = still (EuRoC at rest with motors on: ~1.4 px jitter)");
@@ -220,6 +222,7 @@ void SystemParams::declare(Config *c)
     c->declare("track.vi_prior_weak", "0", "track.vi_prior_r > 0: 0 = prior on every pose-only solve; N > 0 = only when the solve without it keeps fewer than N inliers (weak frames; the prior-free poses keep the vi.check gate independent)");
     c->declare("track.vi_prior_p", "0.02", "track.vi_pred prior: camera-centre sigma (m)");
     c->declare("track.vi_coast_s", "0", "lost after vi.init: propagate IMU pose up to S seconds for local-map projection recovery (0 = off)");
+    c->declare("track.coast_wheel", "0", "lost after vi.init: also try a wheel+gyro pose projection inside the track.vi_coast_s window (1 = on)");
     c->declare("track.vi_motion_map", "0", "after vi.init: track_motion_map uses IMU predicted pose when KLT fails (1 = on)");
     c->declare("track.vi_bg", "0", "gyro prediction uses the IMU BA / alignment gyro bias of the newest keyframe (needs vi.init; 1 = on)");
     c->declare("track.gyro_bias_ema", "0", "online gyro bias from tracked rotations: EMA weight per tracked frame (0 = off, bias 0); kept across resets");
@@ -482,6 +485,9 @@ SystemParams SystemParams::from(const Config &c)
     p.klt_photo = c.str("klt.photo");
     p.klt_own_win = c.integer("klt.own_win");
     p.klt_own_win_hi = c.integer("klt.own_win_hi");
+    p.klt_retry_min = std::max(0, c.integer("klt.retry_min"));
+    if (p.klt_retry_min > 0 && p.klt_own_win_hi <= p.klt_own_win)
+        throw std::runtime_error("klt.retry_min needs klt.own_win_hi > klt.own_win");
     p.klt_hi_flow_px = std::max(0.0, c.num("klt.hi_flow_px"));
     if (p.klt_kernel != "opencv" && p.klt_kernel != "own") throw std::runtime_error("klt.kernel: opencv | own");
     if (p.klt_photo != "none" && p.klt_photo != "mean_norm" && p.klt_photo != "affine") throw std::runtime_error("klt.photo: none | mean_norm | affine");
@@ -745,6 +751,9 @@ SystemParams SystemParams::from(const Config &c)
     p.track_vi_prior_p = c.num("track.vi_prior_p");
     p.track_vi_prior_weak = c.integer("track.vi_prior_weak");
     p.track_vi_coast_s = c.num("track.vi_coast_s");
+    p.track_coast_wheel = c.integer("track.coast_wheel") != 0;
+    if (p.track_coast_wheel && p.track_vi_coast_s <= 0.0)
+        throw std::runtime_error("track.coast_wheel needs track.vi_coast_s > 0");
     p.track_vi_motion_map = c.integer("track.vi_motion_map") != 0;
     p.vi_init = c.integer("vi.init") != 0;
     p.vi_init_s = c.num("vi.init_s");
@@ -829,6 +838,9 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_realign_cool_s = std::max(0.0, c.num("vi.realign_cool_s"));
     p.vi_realign_max = std::max(0, c.integer("vi.realign_max"));
     p.vi_realign_damp = c.num("vi.realign_damp");
+    p.vi_realign_damp_rep = c.num("vi.realign_damp_rep");
+    if (!(p.vi_realign_damp_rep > 0.0 && p.vi_realign_damp_rep <= 1.0))
+        throw std::runtime_error("vi.realign_damp_rep must be in (0, 1]");
     if (!(p.vi_realign_damp > 0.0 && p.vi_realign_damp <= 1.0))
         throw std::runtime_error("vi.realign_damp must be in (0, 1]");
     if (p.vi_realign && p.vi_check_s <= 0) throw std::runtime_error("vi.realign needs vi.check_s > 0");

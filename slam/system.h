@@ -93,6 +93,7 @@ struct SystemParams {
     double track_vi_prior_p = 0;  // camera-centre sigma (m)
     int track_vi_prior_weak = 0;  // prior only when the prior-free solve keeps fewer inliers (0: always)
     double track_vi_coast_s = 0;  // lost: propagate IMU pose up to this many seconds for local-map projection recovery (0 = off)
+    bool track_coast_wheel = false;  // lost: also project with a wheel+gyro predicted pose inside the coast window
     bool track_vi_motion_map = false;  // KLT failed: track_motion_map uses IMU predicted pose instead of constant velocity
     bool klt_gain = false;        // KLT exposure gain compensation
     double klt_gain_max = 0;      // skip the gain when |g - 1| is above this (0 = no limit)
@@ -172,6 +173,7 @@ struct SystemParams {
     double vi_realign_cool_s = 0.0;   // min seconds between consecutive vi realigns (0 = off)
     int vi_realign_max = 0;           // max vi realigns per map/submap (0 = unlimited)
     double vi_realign_damp = 1.0;     // damping exponent on log(scale) per vi realign in (0, 1] (1 = full step)
+    double vi_realign_damp_rep = 1.0; // damping exponent for a realign repeating the previous one's direction (1 = same as vi.realign_damp)
     // static start (M3 step 4c): while the init reference stays still in the image (median
     // track displacement < vi_static_px), the IMU mean gives gravity and gyro bias at the
     // reference keyframe; the alignment then solves only velocities and scale
@@ -307,6 +309,7 @@ struct SystemParams {
     std::string klt_photo = "none";     // none | mean_norm | affine
     int klt_own_win = 11;
     int klt_own_win_hi = 0;       // adaptive own KLT patch width when prev flow_p90 >= klt_hi_flow_px (0 = off)
+    int klt_retry_min = 0;        // retry own KLT once at klt_own_win_hi when raw survivors < this (0 = off)
     double klt_hi_flow_px = 0.0;  // flow_p90 threshold (px) for klt_own_win_hi
     // M7-8: own camera undistortion (RADTAN/KB4) & Lambda Twist P3P (default opencv)
     std::string cam_kernel = "opencv";  // opencv | own
@@ -528,7 +531,7 @@ private:
     double vel_dt_ = 0;  // time span of vel_
     int n_suspect_ = 0;  // consecutive suspect frames
     SE3 predict() const;  // motion model pose of cur_ from last_
-    bool wheel_predict(SE3 *T_cw) const;  // track.wheel_pred: cur_ pose from last_ by wheel-gyro dead reckoning
+    bool wheel_predict(SE3 *T_cw, bool force = false) const;  // track.wheel_pred: cur_ pose from last_ by wheel-gyro dead reckoning
     // gyro rotation R_{b(t0) <- b(t1)} (zero bias), false without IMU coverage
     bool gyro_delta(double t0, double t1, Mat3 *dR) const;
     Mat3 gyro_cam_delta(const Mat3 &dRb) const;  // camera rotation R_{c(t1) <- c(t0)}
@@ -594,6 +597,7 @@ private:
     double vi_last_wcheck_ = 0;    // last wheel-window check scale (wheel.realign_mode=2)
     double vi_last_realign_t_ = -1e18;  // timestamp of last vi realign (vi.realign_cool_s)
     int vi_realign_count_ = 0;          // number of vi realigns applied in current map (vi.realign_max)
+    double vi_last_realign_ls_ = 0.0;   // log of the last realign's undamped scale (vi.realign_damp_rep direction test)
     std::string vi_reset_;          // gate fired: reset at the end of this frame
 
     // KLT bridge state, all belonging to last_ (the image the tracks are in)

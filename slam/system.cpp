@@ -20,7 +20,7 @@ namespace ls {
 std::vector<std::string> System::timing_columns()
 {
     return {"orb_ms", "track_ms", "lm_ms", "tri_ms", "fuse_ms", "ba_ms", "kfcull_ms", "n_kp", "n_inliers", "n_local_kf", "n_local_mp", "n_new_mp", "ba_free", "ba_fixed",
-            "ba_pts", "ba_obs", "ba_outliers", "ba_reject", "ba_scale", "new_depth_ratio", "new_near_frac", "n_kfs", "track_path", "lkf_age_med", "lkf_age_max", "ref_age", "tri_starved", "suspect", "gyro_err_deg", "gyro_bias_dps", "klt_gain", "klt", "klt_ms", "n_klt", "n_klt_inl", "n_seed", "n_seed_m", "lk_ms", "pyr_ms", "n_carry", "n_klt_all", "vi_ms", "ba_imu", "flow_med", "flow_p90", "still", "loop_ms", "pg_ms", "ba_iters", "ba_dim", "ba_arena_kb", "ba_idm_kb", "pose_iters", "pose_calls", "ops_pose", "ops_ba_lin", "ops_ba_schur", "ops_ba_solve", "ops_ba_backsub", "ops_ba_eval", "ops_ba_imu", "ops_klt_pyr", "ops_klt_track", "ops_feat_det", "ops_feat_desc", "n_stereo", "stereo_ms", "vi_pred_dp"};
+            "ba_pts", "ba_obs", "ba_outliers", "ba_reject", "ba_scale", "new_depth_ratio", "new_near_frac", "n_kfs", "track_path", "lkf_age_med", "lkf_age_max", "ref_age", "tri_starved", "suspect", "gyro_err_deg", "gyro_bias_dps", "klt_gain", "klt", "klt_ms", "n_klt", "n_klt_inl", "n_seed", "n_seed_m", "lk_ms", "pyr_ms", "n_carry", "n_klt_all", "vi_ms", "ba_imu", "flow_med", "flow_p90", "still", "loop_ms", "pg_ms", "ba_iters", "ba_dim", "ba_arena_kb", "ba_idm_kb", "pose_iters", "pose_calls", "ops_pose", "ops_ba_lin", "ops_ba_schur", "ops_ba_solve", "ops_ba_backsub", "ops_ba_eval", "ops_ba_imu", "ops_klt_pyr", "ops_klt_track", "ops_feat_det", "ops_feat_desc", "n_stereo", "stereo_ms", "vi_pred_dp", "klt_retry", "coast_wheel"};
 }
 
 void System::kernel_report()
@@ -563,6 +563,17 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                         if (p && !p->bad) pts.push_back(p);
             if (!pts.empty()) {
                 tracked = track_projection(pred_prior_.T_cw, pts, {4.0, 8.0}) && track_local_map() && n_inliers_ >= need;
+                if (!tracked && p_.track_coast_wheel) {
+                    SE3 T_wheel;
+                    if (!wheel_predict(&T_wheel, true)) {
+                        out_->value("coast_wheel", -1.0);
+                    } else if (track_projection(T_wheel, pts, {4.0, 8.0}) && track_local_map() && n_inliers_ >= need) {
+                        tracked = true;
+                        out_->value("coast_wheel", 1.0);
+                    } else {
+                        out_->value("coast_wheel", 0.5);
+                    }
+                }
                 if (tracked) {
                     coast_rec = true;
                     n_coast_rec_++;
@@ -702,6 +713,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     vi_last_wcheck_ = 0;
     vi_last_realign_t_ = -1e18;
     vi_realign_count_ = 0;
+    vi_last_realign_ls_ = 0.0;
     last_flow_p90_ = 0.0;
     klt_pre_sync_n_ = -1;
                 vi_check_after_t_ = cur_.t;
@@ -1252,6 +1264,7 @@ void System::reset(const std::string &reason)
     vi_last_wcheck_ = 0;
     vi_last_realign_t_ = -1e18;
     vi_realign_count_ = 0;
+    vi_last_realign_ls_ = 0.0;
     last_flow_p90_ = 0.0;
     klt_pre_sync_n_ = -1;
     // init.reuse_s: the recent keyframe frames (and this one, which was extracted) restart the

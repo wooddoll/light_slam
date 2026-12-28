@@ -372,8 +372,13 @@ void System::vi_step()
         const bool realign_allowed =
             (p_.vi_realign_cool_s <= 0.0 || t_now - vi_last_realign_t_ >= p_.vi_realign_cool_s) &&
             (p_.vi_realign_max <= 0 || vi_realign_count_ < p_.vi_realign_max);
+        const bool damp_on = p_.vi_realign_damp < 1.0 || p_.vi_realign_damp_rep < 1.0;
         auto damp_scale = [&](double s) -> double {
-            return (p_.vi_realign_damp < 1.0 && s > 0.0) ? std::exp(p_.vi_realign_damp * std::log(s)) : s;
+            if (!damp_on || s <= 0.0) return s;
+            double d = p_.vi_realign_damp;
+            if (p_.vi_realign_damp_rep < d && vi_realign_count_ > 0 && vi_last_realign_ls_ * std::log(s) > 0.0)
+                d = p_.vi_realign_damp_rep;
+            return std::exp(d * std::log(s));
         };
         if (p_.vi_realign && realign_allowed && vi_reset_.empty() && p_.wheel_realign_mode == 2 && p_.wheel_enable && has_wheel_) {
             if (vi_last_wcheck_ > 0.0 && prev_w > 0.0 &&
@@ -396,6 +401,7 @@ void System::vi_step()
                     const ViInitResult rw = vi_init_align(in, cam_.T_bc, imu, ow);
                     if (rw.status == 0) {
                         vi_apply(rw, kfs, "vi realign");
+                        vi_last_realign_ls_ = std::log(vi_last_wcheck_);
                         vi_last_realign_t_ = t_now, vi_realign_count_++;
                         vi_last_check_ = 0, vi_prev_check_ = 0, vi_last_wcheck_ = 0, vi_nonpos_streak_ = 0;
                     }
@@ -415,13 +421,15 @@ void System::vi_step()
             }
             bool applied = false;
             auto apply_damped = [&](ViInitResult res) {
-                if (p_.vi_realign_damp < 1.0 && res.scale > 0.0) {
+                const double ls_raw = res.scale > 0.0 ? std::log(res.scale) : 0.0;
+                if (damp_on && res.scale > 0.0) {
                     const double s_eff = damp_scale(res.scale);
                     const double k = s_eff / res.scale;
                     res.scale = s_eff;
                     for (Vec3 &v : res.v) v *= k;
                 }
                 vi_apply(res, kfs, "vi realign");
+                vi_last_realign_ls_ = ls_raw;
                 vi_last_realign_t_ = t_now, vi_realign_count_++;
                 applied = true;
             };

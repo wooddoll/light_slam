@@ -34,9 +34,9 @@ SE3 System::predict() const
 }
 
 // track.wheel_pred: body motion from the gyro (frame bias) and the wheel speed, metric (after vi.init)
-bool System::wheel_predict(SE3 *T_cw) const
+bool System::wheel_predict(SE3 *T_cw, bool force) const
 {
-    if (!p_.track_wheel_pred || !has_wheel_ || !vi_done_fg()) return false;
+    if ((!p_.track_wheel_pred && !force) || !has_wheel_ || !vi_done_fg()) return false;
     Mat3 dR;
     Vec3 dp;
     double dist;
@@ -112,6 +112,17 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
         st.assign(np_k, 0);
         st2.assign(np_k, 1);
         kern::klt_track_fb(klt_own_pyr_, klt_cur_own_pyr_, k0.data(), k1.data(), st.data(), np_k, flags != 0, ko, (float)p_.klt_fb, fbl);
+        if (p_.klt_retry_min > 0 && ko.win < p_.klt_own_win_hi) {
+            int n_raw = 0;
+            for (int i = 0; i < np_k; i++) n_raw += st[i] != 0;
+            if (n_raw < p_.klt_retry_min) {
+                ko.win = p_.klt_own_win_hi;
+                for (int i = 0; i < np_k; i++) k1[i] = {p1[i].x, p1[i].y};
+                std::fill(st.begin(), st.end(), 0);
+                kern::klt_track_fb(klt_own_pyr_, klt_cur_own_pyr_, k0.data(), k1.data(), st.data(), np_k, flags != 0, ko, (float)p_.klt_fb, fbl);
+                out_->value("klt_retry", 1.0);
+            }
+        }
         for (int i = 0; i < np_k; i++) p1[i] = cv::Point2f(k1[i].x, k1[i].y);
     } else {
         // klt.gain: LK assumes constant brightness; an exposure step between the two frames is

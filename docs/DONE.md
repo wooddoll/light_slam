@@ -8,6 +8,14 @@
 ## M7 후속 완료 과제 (2026-12-13 ~ 2026-12-28)
 
 ### UGV / CID-SIMS 대변위 KLT 완화 · `vi realign` 감쇠 · `winhi21` 채택 (2026-12-27 ~ 2026-12-28)
+- [x] **opt-in `klt.retry_min` / `track.coast_wheel` / `vi.realign_damp_rep` 구현 및 CID-SIMS 4종 A/B (`sys.async=0`, 기준 = 현행 기본값 `rst 26`: `apt1_3 15 / apt2_1 7 / floor13_1 4 / office_3 0`) — 전부 기각(기본 off 유지):**
+  - *구현:* `klt.retry_min=N`(own KLT 성공 수 `< N`이면 `klt.own_win_hi`로 같은 프레임 1회 재시도, `klt_retry` 열), `track.coast_wheel=1`(`track.vi_coast_s` 구간에서 IMU 투영 실패 시 휠+자이로 예측 포즈로 재투영, `coast_wheel` 열, `track.wheel_pred` 게이트 우회), `vi.realign_damp_rep=D`(직전 realign과 같은 방향의 반복 realign에만 `log(scale)` 감쇠 지수 `D` 적용). 모두 기본값에서 `traj.txt`/`kf_traj.txt` 바이트 동일(`office1-4`, `home1-1`, `apt1_3`, `apt2_1`, `floor13_1`, `office_3` 6종, HEAD 대비), `ctest 7/7`.
+  - *`klt.retry_min=30`:* 재시도 발동 `3/13/11/3`회에 그쳐 `rst 26` 불변(`apt1_3 15 / apt2_1 7 / floor13_1 4`), `office_3 rpe1 4.73→4.95%`. 효과 없음.
+  - *`track.coast_wheel=1`:* 휠 예측은 성립하나 국소 지도 투영이 매번 실패(`apt1_3 198 / apt2_1 101 / floor13_1 66`회 시도, 성공 0회) → 출력이 기준과 동일. IMU 코스트와 같은 지도 투영 단계에서 막히므로 예측원 교체로는 해결되지 않음.
+  - *`vi.realign_damp=0.75`:* `rst 25`(`apt1_3 14`)이나 `rpe1 6.96→5.51`(`apt1_3`)만 개선, `apt2_1 5.25→7.02`, `floor13_1 8.04→9.65`, `office_3 4.73→5.37%`로 3종 악화, `ate6` `apt1_3 0.183→0.224`, `apt2_1 0.101→0.130`.
+  - *`vi.realign_damp_rep=0.5` 단독:* `rst 26` 불변, `office_3`만 변화(`rpe1 4.73→6.02%`, `ate6 0.112→0.093`).
+  - *`damp=0.75 + damp_rep=0.5`(+`retry_min=30`과 결과 동일):* `rst 24`(`floor13_1 3`)이나 `rpe1 apt1_3 5.51 / apt2_1 7.02 / floor13_1 10.98 / office_3 6.54%`로 `floor13_1`·`office_3` 크게 악화, `apt2_1 cov 0.83→0.81`.
+  - *판정:* 어느 변종도 `rst` 감소와 `rpe1` 비악화를 동시에 만족하지 못함. 한계: CID-SIMS 4종·`sys.async=0` 단일 실행만 확인(UGV 23종, `sys.async=1` 반복 미실시).
 - [x] **1차 원인 진단 및 기존 옵션 8종 전수 A/B (`build_snap/run_seq_wg`, `sys.async=0`, 기준 `val_ugv_wg_span2/wg_span2` `apt1_3 16 / apt2_1 8 / floor13_1 3`, FA `0/153`):**
   - *대변위 광류 이탈 원인 확정:* 27건 중 `peak_f50 >= 10 px` 23건(med `19.1 px`), `>= 20 px` 12건. 원본 영상 + OpenCV KLT 실측(`apt2_1 1677489130.57`, `apt1_3`), 회전 성분(`35–65 °/s` → `8–15 px`)이 아니라 `0.26 m` 레버암으로 근거리 벽(`~0.10–0.20 m`)을 스칠 때 발생하는 균일 수평 이동 **`20–37 px/frame` + 심한 블러(`lapVar = 14–36`, 최대 19프레임 연속)**가 원인.
   - *`reloc submap` 핑퐁:* `wg_span2` 기준 `apt1_3` 7건 전원 `45–223` inliers(이전 `38–40` 대비 개선), `3.9 s`~종료까지 유지.
