@@ -14,6 +14,7 @@
 
 - [ ] **`[개선 여지]` UGV / CID-SIMS 잔여 `tracking lost` 및 `vi realign` 드리프트 완화 (`winhi21` 채택 후 26건 리셋; 완료 진단·A/B·채택 이력은 [`docs/DONE.md`](DONE.md) 참조):**
   - *2026-12-28 기각 완료([`docs/DONE.md`](DONE.md) 참조): `klt.retry_min`, `track.coast_wheel`, `vi.realign_damp_rep`(및 `damp=0.75` 조합)은 `rst`↔`rpe1` 상충 또는 효과 없음으로 기본 off 유지. 아래 항목은 이 옵션들을 제외하고 진행.*
+  - *2026-12-28 추가 진단·A/B 완료([`docs/DONE.md`](DONE.md) 참조): 병목은 코스트 예측 포즈나 구간 길이가 아니라 블러·지속 회전 구간의 트랙 붕괴(`n_klt 129→21`, `flow_med 11→18 px`, 약 12프레임)와 이후 디스크립터 매칭 실패. `vi_coast_s` 연장, `klt.{fallback,keep_fallback,seed_local,blur_dps,kf_ratio,min}`, `gftt.n=1200`, `track.{min_inliers=20,svo_align,th_motion=25}`는 `rst` 감소와 정확도 비악화를 동시에 만족하지 못해 기각. 남은 방향: ① 트랙 붕괴 전(`n_klt` 감소 시작 시점) 선제 키프레임·재시드, ② 블러 구간 직접법(`svo_align`) 정합 개선, ③ 리셋 후 서브맵 병합. 현행 UGV 23종 기준선 `rst 32`(OpenLORIS 0 + CID-SIMS 32).*
   - **저여기 `local BA` 스케일 수축 완화:** `cid_office_3` 등에서 `ba_scale=l1/l0 > 1.0`(~75%)로 상향 `vi realign`이 반복 누적되는 근본 원인 개선(저여기 구간 `local BA` 스케일 구속 또는 방향/빈도 적응형 `vi.realign` 감쇠).
   - **`winhi21 + vi.realign_damp=0.75` 중간 파레토 확인 (선택):** `winhi21`(`rst 26`, `m.rpe1 5.65%`, `async cid_office_3 FA 43/457`)과 `winhi21_d05`(`rst 23`, `m.rpe1 6.31%`, `async FA 21/589`, `apt1_1 async rst 2`) 사이의 중간점(`damp=0.75`)에서 `m.rpe1` 손실 없이 리셋·`async FA`를 함께 개선할 수 있는지 점검.
   - **`sys.async=1` 핸드오버 비결정성 · 연쇄 `vi realign` 안정성 점검:** `home1-3`(`flow_p90` 최대 `7.63 px`, `klt.own_win_hi` 미발동)에서도 `vi init` 핸드오버 1프레임 차이로 `sc 1.021 ↔ 1.810` 분기 확인 → `vi init`/`vi realign` async 핸드오버 경계 및 `cid_office_3` 연쇄 realign 안정성 재검증(필요 시 `vi.realign_damp` 기본화 재판단).

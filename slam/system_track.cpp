@@ -498,8 +498,10 @@ bool System::track_projection(const SE3 &T, std::vector<MapPoint *> pts, std::in
         n = matcher_.search_local(cur_, pts, th);
         if (n >= 20) break;
     }
+    proj_n_ = n, proj_inl_ = 0;
     if (n < 20) return false;
     const int inl = opt_pose();
+    proj_inl_ = inl;
     for (size_t i = 0; i < cur_.mps.size(); i++)
         if (cur_.outlier[i]) cur_.mps[i] = nullptr, cur_.outlier[i] = false;
     return inl >= 10;

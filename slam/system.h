@@ -463,6 +463,7 @@ private:
     cv::Mat right_img_;
     float epi_ox_ = 0.0f, epi_oy_ = 0.0f;
     bool epi_perp_ready_ = false;
+    int proj_n_ = 0, proj_inl_ = 0;  // last track_projection: search_local matches, pose inliers (diagnostics)
     bool track_motion();
     bool track_projection(const SE3 &T, std::vector<MapPoint *> pts, std::initializer_list<double> ths);  // pose T + projection search of pts
     bool track_motion_map();  // KLT lost after a KLT frame: motion-model pose + projection search of the last frame's map points
