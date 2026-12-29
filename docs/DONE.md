@@ -7,6 +7,23 @@
 
 ## M7 후속 완료 과제 (2026-12-13 ~ 2026-12-29)
 
+### UGV 후속 아이디어 5종 검증 · `lidar2d` ZUPT/틸트 게이트 채택 · `cafe1-2` GT 지터 규명 (2026-12-29)
+- [x] **opt-in 신규 기능 4종 구현 및 바이트 동일성 검증 (`build_snap/run_seq_p6`/`p7`, `ctest 7/7`, 신규 옵션 기본 `0`):**
+  - *구현:* `sys.async_sync_vi`, `wheel.rel_aniso_{lat,z,rot_k}`(`KWheelRel::use_W=1` 활용), `track.wheel_bridge_{s,lap}`(무슬립 휠+자이로 SE(3) 코스트·주변 맵 재부착 + 2프레임 휠 미터 기선 삼각측량 브리지), `lidar2d.{zupt_gate,max_tilt_dps}`.
+  - *바이트 동일성 (`sys.async=0`, 신규 옵션 기본 `0`, vs `ugv_base_sync`):* `office1-4`, `home1-3`, `cid_office_3` `traj.txt`·`kf_traj.txt` **100% 바이트 동일**.
+- [x] **채택 — `config/ugv_wheel_imu_lidar.cfg`에 `lidar2d.zupt_gate=1`, `lidar2d.max_tilt_dps=15` 공식 채택 (OpenLORIS 14종, `sys.async=0`, `p7_l2d_base → p7_l2d_zt`):**
+  - `rst` **`0→0`**, Loop FA **`0/15 (0.0%)`**, **`mean_ate6 0.0971 → 0.0826 m (−14.9%; BASE_mono 0.0940 m 대비 −12.1% 역전)`**, **`|s−1| 0.0471 → 0.0400 (−15.1%)`**, **`sim3 sdrift90 6.22 → 3.97% (−36.2%)`**.
+  - 변화된 6종 중 5종 전승(`ate6`): `home1-3` **`rpe1 15.81→12.12% (−23%), ate6 0.247→0.140 m (−43%), se3 0.290→0.176 m, sc 1.173→1.051`**, `home1-1` **`rpe1 11.27→10.15%, ate6 0.196→0.132 m (−33%)`**, `home1-2` `rpe1 11.03→9.95%, ate6 0.165→0.148 m`, `home1-4` `rpe1 10.26→10.09%, ate6 0.116→0.109 m, sc 1.038→1.019`, `cafe1-2` `ate6 0.177→0.168 m`. *(단, `office1-2/4/5`의 `lidar2d.ba` 소폭 열화는 잔존 — `TODO.md` 참조.)*
+- [x] **`cafe1-2` `sdrift90 ≈ 32.5%` 원인 규명 (GT 노이즈 하한 확정):**
+  - OpenLORIS `cafe1-2` `groundtruth.csv` 정밀 계측 결과, `t+28~45s` 구간에 `v_max = 5.19 m/s` (`25 ms`당 `dp_max = 0.130 m`) 고주파 LiDAR-AMCL GT 지터가 존재해 5초 구간(`t+35s`)에서 실제 현거리 `0.56 m` / SLAM 경로 `0.60 m` 대비 GT 경로 길이가 `1.75 m`로 3× 부풀려짐. `mono(33.0%)`, `stereo(32.5%)`, `lidar(32.4%)`, `async(32.6%)` 전 프리셋이 동일한 ~32.5%에 수렴하는 이유는 SLAM 붕괴가 아닌 데이터셋 GT 하한임.
+- [x] **고가치 opt-in 유지 — UGV 휠+자이로 Kinematic Bridge (`track.wheel_bridge_s`, `track.wheel_bridge_lap`, CID 리셋 3종, `sys.async=0`):**
+  - *1차 (`p6_wb15`, `1.5 s, lap 50, base 4 cm, tri 40`):* `rst` **`26→12 (−54%)`**, `cov 0.858→0.918`, `m.rpe1 6.11→4.97% (−18.6%)`, `|s−1| 0.043→0.024`, `cid_office_3` 0회 발동(무영향). 단 `tri 40 < klt.min(50)`과 4 cm 짧은 기선·무쿨다운으로 연속 연타 브리지 발생 → `apt1_3 FA 15/255(5.9%)`, `apt2_1 ate6 0.101→0.482 m`.
+  - *2차 정제 (`p7_wb2`, `1.8 s, lap 50, wb_dt>=0.45 s, base>=8 cm, tri>=65, reproj<=1.5 px, cooldown 3.0 s`):* `rst` **`26→14 (−46%)`**(`apt1_3 15→9, apt2_1 7→2, floor13_1 4→3`), `cov` **`0.8226→0.8853 (+6.3%p)`**, `m.rpe5` **`4.47→3.79% (−15.1%)`**, `apt2_1` `sd90 20.7→5.1%`·`FA 0/31(0.0%)`, `floor13_1 FA 0/2(0.0%)`, `apt1_3 FA 15/255→5/200(2.5%, max 0.449 m)`. Reattach 전용(`p7_wb_reattach`)은 `rst 26→24, FA 15/247(6.1%)`로 열위.
+  - *판정:* `apt1_3` FA `0→2.5%` 및 `ate6`(`0.183→0.239 m`) 상충으로 기본 `0` 유지하되, 리셋 최소화·연속 출력 우선 UGV 환경용 권장 opt-in으로 보관.
+- [x] **opt-in 유지 / 기본 채택 기각 — `sys.async_sync_vi` & 이방성 `wheel.rel`:**
+  - *`sys.async_sync_vi=1/2` (실스레드 `sim_ms=0, -j 1` 3회 반복, `office1-4`/`home1-3`/`cid_office_3`):* `office1-4`는 3/3 `scale 0.96–0.98, rpe1 3.8–5.0%, ate6 0.008–0.017 m`로 스케일 이상치를 완전 제거했으나, `home1-3` 리셋 `1/3 → 2/3`, `cid_office_3` FA `10/465(2.2%) → sv1 48/829(5.8%) / sv2 34/706(4.8%, max 1.153 m)`로 악화 → 기본 `0` 유지.
+  - *이방성 `wheel.rel` (`wheel.rel_aniso_lat=3.0, rot_k=0.5`, 6종 `sys.async=0`):* `home1-3`(`rpe1 15.27→13.72%, rpe5 8.09→5.17%, ate6 0.300→0.224 m`)과 `cid_office_3` FA(`3→1`)는 개선했으나 `apt1_3 FA 11/237(4.6%)`·`apt2_1 FA 5/38(13.2%)`·`floor13_1 ate6 0.273→0.473 m` 악화(`+rel_span_m=0.35` 추가 시 `home1-3 rst 0→1`) → 기본 `0` 유지.
+
 ### UGV / CID-SIMS Phase 0–5 체계적 개선 · `sys.async` 적응형 지연 채택 · 자식 프리셋 회귀 (2026-12-29)
 - [x] **opt-in Phase 1–5 구현 및 바이트 동일성 검증 (`build_snap/run_seq_p25`, `ctest 7/7`, 신규 옵션 기본 `0`):**
   - *구현:* Phase 1(`wheel.rel_span_m/max_rot`, `wheel.check_min_m`, `vi.realign_damp_after`), Phase 2(`sys.async_defer_dt_k` + `bg_handover()` 상태 위생: `svo_sharp_valid_` 초기화, `klt.revive` 시 `klt_kf_X_` 좌표 변환, `klt_snap_X_/bo_` 정리), Phase 3(`klt.own_win` 상한 `21→27`, `klt.hi_wheel_pred`, `klt.decay_drop/flow_px`, `klt.own_win_hi2/hi2_flow_px/hi_levels`), Phase 4(`track.svo_sharp_anchor/max_streak/min_level`, `track.coast_min_inl` + 휠-자이로·2D 분산 게이트), Phase 5(`submap.reloc_unaligned`, `submap.merge_fuse`).

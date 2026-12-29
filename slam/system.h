@@ -339,6 +339,7 @@ struct SystemParams {
     double sys_async_defer_ratio = 0.65; // sys.async_defer_adapt: min n_inliers / klt_seed_n_ to defer
     double sys_async_defer_dps = 60.0;   // sys.async_defer_adapt: max gyro rate (deg/s) to defer (0 = off)
     double sys_async_defer_dt_k = 0.0;   // > 0: adaptive frame-drop gate dt < k * fg_dt_ema_ (0 = legacy 0.08 s)
+    int sys_async_sync_vi = 0;           // 1: sync backend while !vi_done_; 2: also sync on vi_check KFs
     // M5: ground-robot wheel odometry weak coupling (default off)
     bool wheel_enable = false;
     double wheel_sigma_v = 0.05;
@@ -360,7 +361,12 @@ struct SystemParams {
     int wheel_rel_span = 0;           // > 1: multi-hop slip-free wheel.rel span in local BA window
     double wheel_rel_span_m = 0.0;    // > 0: distance-targeted multi-hop wheel.rel (m; overrides wheel.rel_span)
     double wheel_rel_span_max_rot = 0.35; // > 0: max cumulative rotation (rad) along wheel.rel_span_m chain
+    double wheel_rel_aniso_lat = 0.0;     // > 0: anisotropic body-frame wheel.rel lateral sigma multiplier (0 = isotropic)
+    double wheel_rel_aniso_z = 1.0;       // vertical (z) sigma multiplier when wheel_rel_aniso_lat > 0
+    double wheel_rel_aniso_rot_k = 0.0;   // extra lateral sigma per rot_rad * max(dist, 0.25) when anisotropic
     bool track_wheel_pred = false;    // after vi.init: motion model = wheel-gyro dead reckoning
+    double track_wheel_bridge_s = 0.0;  // > 0: slip-free wheel+gyro kinematic bridge duration in State::Lost (s)
+    double track_wheel_bridge_lap = 50.0; // min 4x4 Laplacian variance for sharp bootstrap frames in wheel bridge
     // M6: tracking failure recovery (state/cov output, health gate, 4-DoF PnP reloc, submap split/merge)
     bool out_state = false;
     bool track_coast_output = false;
@@ -428,6 +434,8 @@ struct SystemParams {
     double lidar2d_ba_sigma = 0.05;   // min position sigma cap (m) for 2D LiDAR BA factor
     double lidar2d_ba_huber = 2.0;    // Huber threshold (sigma) for 2D LiDAR BA factor
     bool lidar2d_loop = true;         // 2D LiDAR submap ICP geometric loop closure in 4-DoF Pose Graph
+    bool lidar2d_zupt_gate = false;   // suppress 2D LiDAR ICP prior/BA/path accumulation while stationary (1 = on)
+    double lidar2d_max_tilt_dps = 0.0; // > 0: reject 2D LiDAR scan when body pitch/roll rate exceeds this (deg/s)
 
     static void declare(Config *c);
     static SystemParams from(const Config &c);
@@ -861,6 +869,20 @@ private:
     // Rolling sharp anchor cache updated on healthy sharp frames (track.svo_sharp_anchor)
     bool svo_sharp_valid_ = false;
     kern::KltPyr svo_sharp_pyr_;
+    // UGV slip-free wheel+gyro kinematic bridge state (track.wheel_bridge_s)
+    bool wb_active_ = false;
+    double wb_t0_ = 0.0;
+    SE3 wb_Twb0_;
+    Vec3 wb_bg_ = Vec3::Zero(), wb_ba_ = Vec3::Zero();
+    bool wb_seed_valid_ = false;
+    double wb_seed_t_ = 0.0;
+    SE3 wb_seed_Tcw_, wb_seed_Twb_;
+    std::shared_ptr<const Features> wb_seed_f_;
+    int n_wheel_bridge_ = 0;
+    int n_wheel_bridge_reattach_ = 0;
+    double wb_last_bridge_t_ = -1e18;
+    long n_lidar_gated_zupt_ = 0;
+    long n_lidar_gated_tilt_ = 0;
     SE3 svo_sharp_T_;
     double svo_sharp_t_ = 0.0;
     std::vector<cv::Point2f> svo_sharp_kps_;

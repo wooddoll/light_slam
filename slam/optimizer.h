@@ -101,6 +101,9 @@ struct ImuBa {
     int wheel_rel_span = 0;          // > 1: add 1 slip-free multi-hop wheel.rel per free KF up to this many KFs back
     double wheel_rel_span_m = 0.0;   // > 0: distance-targeted slip-free multi-hop wheel.rel (m; overrides hop count)
     double wheel_rel_span_max_rot = 0.0;  // > 0: max cumulative gyro rotation (rad) along multi-hop wheel.rel chain
+    double wheel_rel_aniso_lat = 0.0;     // > 0: anisotropic body-frame W; lateral sigma multiplier (0 = legacy isotropic)
+    double wheel_rel_aniso_z = 1.0;       // vertical (z) sigma multiplier when wheel_rel_aniso_lat > 0
+    double wheel_rel_aniso_rot_k = 0.0;   // extra lateral sigma per rot_rad * max(dist, 0.25) when anisotropic
     // 2D LiDAR anisotropic Hessian RelPoseCost between consecutive KFs (kernel BA only, dev_plan 2.7)
     bool use_lidar2d_ba = false;
     double lidar2d_ba_sigma = 0.05;

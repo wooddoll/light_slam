@@ -92,6 +92,7 @@ void SystemParams::declare(Config *c)
     c->declare("sys.async_defer_ratio", "0.65", "sys.async_defer_adapt: minimum n_inliers / klt_seed_n_ ratio required to defer");
     c->declare("sys.async_defer_dps", "60", "sys.async_defer_adapt: maximum gyro rate (deg/s) allowed to defer (0 = off)");
     c->declare("sys.async_defer_dt_k", "0", "sys.async_defer_adapt: frame-drop dt limit = k * EMA frame period (0 = legacy 0.08 s)");
+    c->declare("sys.async_sync_vi", "0", "sys.async: run backend synchronously at VI transitions (1 = while !vi_done_, 2 = also on vi_check KFs)");
     c->declare("init.min_matches", "100", "initialization: minimum matches");
     c->declare("init.min_tri", "50", "initialization: minimum triangulated points");
     c->declare("init.gyro_gate_deg", "0", "initialization: reject the two-view solution if its rotation differs from the gyro by more than this (deg, 0 = off)");
@@ -323,7 +324,12 @@ void SystemParams::declare(Config *c)
     c->declare("wheel.rel_span", "0", "wheel.rel: add 1 slip-free multi-hop wheel displacement factor per free KF up to this span in local BA (0 = adjacent only)");
     c->declare("wheel.rel_span_m", "0", "wheel.rel: distance-targeted slip-free multi-hop span (m, e.g. 0.35; 0 = legacy wheel.rel_span hops)");
     c->declare("wheel.rel_span_max_rot", "0.35", "wheel.rel_span_m: max cumulative gyro rotation (rad) along multi-hop chain (0 = unlimited)");
+    c->declare("wheel.rel_aniso_lat", "0", "wheel.rel: >0 enables anisotropic body-frame W with lateral sigma multiplier (0 = legacy isotropic)");
+    c->declare("wheel.rel_aniso_z", "1.0", "wheel.rel_aniso_lat: vertical (z) sigma multiplier");
+    c->declare("wheel.rel_aniso_rot_k", "0", "wheel.rel_aniso_lat: extra lateral sigma per rot_rad * max(dist, 0.25)");
     c->declare("track.wheel_pred", "0", "wheel.enable, after vi.init: motion model = wheel-gyro dead reckoning from the last frame (1 = on; falls back to the constant-velocity model)");
+    c->declare("track.wheel_bridge_s", "0", "wheel.enable, after vi.init: max slip-free wheel+gyro kinematic bridge duration in State::Lost before reset (s; 0 = off)");
+    c->declare("track.wheel_bridge_lap", "50.0", "track.wheel_bridge_s: min 4x4 Laplacian variance for sharp bootstrap frames");
     c->declare("reloc.prev", "0", "M4: freeze the last good map on reset and relocalize into it with MIH + PnP (0 = off, 1 = during NotInit, 2 = also on keyframe frames before vi.init)");
     c->declare("reloc.lost", "0", "M4: MIH + PnP relocalization against the current map during State::Lost before reset (1 = on, 2 = only after vi.init)");
     c->declare("reloc.prev_min_kfs", "10", "reloc.prev: minimum keyframes to freeze a map on reset");
@@ -431,6 +437,8 @@ void SystemParams::declare(Config *c)
     c->declare("lidar2d.ba_sigma", "0.05", "lidar2d.ba: minimum position sigma cap (m) per eigen-direction");
     c->declare("lidar2d.ba_huber", "2.0", "lidar2d.ba: Huber threshold (sigma)");
     c->declare("lidar2d.loop", "1", "lidar2d: 2D LiDAR submap ICP loop closure in 4-DoF Pose Graph (1 = on)");
+    c->declare("lidar2d.zupt_gate", "0", "lidar2d: suppress ICP prior/BA/path accumulation when stationary (ZUPT or wheel stopped; 1 = on)");
+    c->declare("lidar2d.max_tilt_dps", "0", "lidar2d: reject 2D scan when body pitch/roll angular rate exceeds this (deg/s; 0 = off)");
 
     // --- Declarative hardware & feature dependency rules ---
     c->requires("stereo.enable", "hw.camera", "auto|stereo");
@@ -544,6 +552,7 @@ SystemParams SystemParams::from(const Config &c)
     p.sys_async_defer_ratio = c.num("sys.async_defer_ratio");
     p.sys_async_defer_dps = c.num("sys.async_defer_dps");
     p.sys_async_defer_dt_k = std::max(0.0, c.num("sys.async_defer_dt_k"));
+    p.sys_async_sync_vi = std::max(0, c.integer("sys.async_sync_vi"));
     if (p.cam_kernel != "opencv" && p.cam_kernel != "own") throw std::runtime_error("cam.kernel: opencv | own");
     if (p.pnp_kernel != "opencv" && p.pnp_kernel != "own") throw std::runtime_error("reloc.pnp_kernel: opencv | own");
     p.init_min_matches = c.integer("init.min_matches");
@@ -673,7 +682,12 @@ SystemParams SystemParams::from(const Config &c)
     p.wheel_rel_span = std::max(0, c.integer("wheel.rel_span"));
     p.wheel_rel_span_m = std::max(0.0, c.num("wheel.rel_span_m"));
     p.wheel_rel_span_max_rot = std::max(0.0, c.num("wheel.rel_span_max_rot"));
+    p.wheel_rel_aniso_lat = std::max(0.0, c.num("wheel.rel_aniso_lat"));
+    p.wheel_rel_aniso_z = std::max(0.1, c.num("wheel.rel_aniso_z"));
+    p.wheel_rel_aniso_rot_k = std::max(0.0, c.num("wheel.rel_aniso_rot_k"));
     p.track_wheel_pred = c.integer("track.wheel_pred") != 0;
+    p.track_wheel_bridge_s = std::max(0.0, c.num("track.wheel_bridge_s"));
+    p.track_wheel_bridge_lap = std::max(0.0, c.num("track.wheel_bridge_lap"));
     if ((p.wheel_rel || p.track_wheel_pred) && !p.wheel_enable) throw std::runtime_error("wheel.rel / track.wheel_pred need wheel.enable");
     if (p.wheel_rel && p.ba.kernel == "ceres") throw std::runtime_error("wheel.rel needs ba.kernel f32 | f64 | f32c");
     if (p.wheel_rel && !(p.wheel_rel_sigma0 > 0)) throw std::runtime_error("wheel.rel_sigma0 must be > 0");
@@ -756,6 +770,8 @@ SystemParams SystemParams::from(const Config &c)
     p.lidar2d_ba_sigma = c.num("lidar2d.ba_sigma");
     p.lidar2d_ba_huber = c.num("lidar2d.ba_huber");
     p.lidar2d_loop = c.integer("lidar2d.loop") != 0;
+    p.lidar2d_zupt_gate = c.integer("lidar2d.zupt_gate") != 0;
+    p.lidar2d_max_tilt_dps = std::max(0.0, c.num("lidar2d.max_tilt_dps"));
     p.klt = c.integer("front.klt") != 0;
     p.klt_fb = c.num("klt.fb_px");
     p.klt_win = c.integer("klt.win");

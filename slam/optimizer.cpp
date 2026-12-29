@@ -597,6 +597,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
                 const double c = std::max(-1.0, std::min(1.0, 0.5 * (dRw.trace() - 1.0)));
                 rot_rad = std::acos(c);
             }
+            double sig_rot_term = 0.0;
             if (imu->wheel_rel_adapt) {
                 const double slip_lim = imu->wheel_slip_w > 0.0 ? imu->wheel_slip_w : 0.3;
                 if (mdw > slip_lim || sdw > 0.5 * std::max(0.2, slip_lim)) return false;
@@ -609,12 +610,34 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
                     if (std::abs(std::log(nv / nw)) > 0.7) return false;
                 }
                 const double dt = std::max(0.0, kj->t - ki->t);
-                sig += imu->wheel_rel_rot_k * rot_rad + 0.5 * sdw * dt;
+                sig_rot_term = imu->wheel_rel_rot_k * rot_rad;
+                sig += sig_rot_term + 0.5 * sdw * dt;
             }
             kern::KWheelRel wr;
             wr.ci = ci_i, wr.cj = ci_j;
             for (int c = 0; c < 3; c++) wr.dp[c] = dpw[c];
             wr.w = 1.0 / sig;
+            if (imu->wheel_rel_aniso_lat > 0.0) {
+                // Anisotropic body-frame weighting: tight along chord/forward (scale direction),
+                // relaxed laterally perpendicular to chord (yaw/extrinsic uncertainty on turns).
+                const double sig_fwd = std::max(1e-4, sig - 0.75 * sig_rot_term);
+                const double sig_lat =
+                    std::max(1e-4, sig_fwd * imu->wheel_rel_aniso_lat + sig_rot_term +
+                                       imu->wheel_rel_aniso_rot_k * rot_rad * std::max(dist, 0.25));
+                const double sig_z = std::max(1e-4, sig_fwd * imu->wheel_rel_aniso_z);
+                const Vec3 u_z = imu->T_bi.R.row(2).transpose().normalized();
+                const Vec3 d_horiz = dpw - dpw.dot(u_z) * u_z;
+                Vec3 u_fwd = (d_horiz.norm() > 0.02) ? d_horiz.normalized()
+                                                     : imu->T_bi.R.row(0).transpose().normalized();
+                Vec3 u_lat = u_z.cross(u_fwd);
+                if (u_lat.norm() < 1e-6) u_lat = imu->T_bi.R.row(1).transpose();
+                u_lat.normalize();
+                u_fwd = u_lat.cross(u_z).normalized();
+                const Vec3 rows[3] = {u_fwd / sig_fwd, u_lat / sig_lat, u_z / sig_z};
+                for (int r = 0; r < 3; r++)
+                    for (int c = 0; c < 3; c++) wr.W[3 * r + c] = rows[r][c];
+                wr.use_W = 1;
+            }
             wr.huber = imu->wheel_huber;
             P.wrels.push_back(wr);
             if (out_dist) *out_dist = dist;

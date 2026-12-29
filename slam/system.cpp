@@ -286,9 +286,32 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     cur_lidar_scan_ = nullptr;
     if (lscan) {
         n_lidar_scans_++;
+        bool lidar_skip_zupt = false;
+        bool lidar_skip_tilt = false;
+        if (p_.lidar2d_zupt_gate) {
+            if (zupt_still_) {
+                lidar_skip_zupt = true;
+            } else if (p_.wheel_enable && has_wheel_) {
+                double vx_w = 0.0, wz_w = 0.0;
+                if (wheel_at(t, &vx_w, &wz_w) && std::abs(vx_w) < 0.015 && std::abs(wz_w) < 0.03)
+                    lidar_skip_zupt = true;
+            }
+        }
+        if (p_.lidar2d_max_tilt_dps > 0.0 && !imu_buf_.empty()) {
+            const Vec3 bg = fr_ok_ ? fr_bg_ : gyro_bias_;
+            double max_pr = 0.0;
+            for (auto it = imu_buf_.rbegin(); it != imu_buf_.rend(); ++it) {
+                if (t - it->t > 0.12) break;
+                const Vec3 g_b = T_bi_.R * (Vec3(it->gyr[0], it->gyr[1], it->gyr[2]) - bg);
+                max_pr = std::max(max_pr, std::hypot(g_b.x(), g_b.y()) * 180.0 / M_PI);
+            }
+            if (max_pr > p_.lidar2d_max_tilt_dps) lidar_skip_tilt = true;
+        }
+        if (lidar_skip_zupt) n_lidar_gated_zupt_++;
+        if (lidar_skip_tilt) n_lidar_gated_tilt_++;
         double wz = 0.0;
         if (!imu_buf_.empty()) wz = imu_buf_.back().gyr[2] - gyro_bias_.z();
-        cur_lidar_pts = Lidar2DIcp::scan_to_body(*lscan, T_il_, 2, 15.0, wz);
+        if (!lidar_skip_tilt) cur_lidar_pts = Lidar2DIcp::scan_to_body(*lscan, T_il_, 2, 15.0, wz);
         if (!vi_done_fg() && p_.lidar2d_init_scale && cur_lidar_pts.size() >= 20) {
             // Metric path accumulator before vi_init (independent of visual scale)
             if (!lidar_init_has_T_) {
@@ -299,7 +322,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                     std::lock_guard<std::mutex> ilk(imu_mtx_);
                     lidar_init_path_.push_back({t, 0.0});
                 }
-            } else {
+            } else if (!lidar_skip_zupt) {
                 SE3 Tpred = lidar_init_T_;
                 Mat3 dRb;
                 if (have_last_ && gyro_delta(last_.t, t, &dRb)) Tpred.R = lidar_init_T_.R * dRb;
@@ -313,7 +336,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                     lidar_init_path_.push_back({t, prev_d + (step < 1.0 ? step : 0.0)});
                 }
             }
-        } else if (vi_done_fg() && state_ == State::Ok && have_last_ && !lidar_icp_.empty() && cur_lidar_pts.size() >= 20) {
+        } else if (!lidar_skip_zupt && vi_done_fg() && state_ == State::Ok && have_last_ && !lidar_icp_.empty() && cur_lidar_pts.size() >= 20) {
             const SE3 Tp = have_vel_ ? predict() : last_.T_cw;
             const SE3 T_wb_pred = Tp.inv() * cam_.T_bc.inv();
             const Lidar2DIcpResult r = lidar_icp_.align(cur_lidar_pts, T_wb_pred);
@@ -547,6 +570,10 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     bool tracked = false;
     bool coast_rec = false;
     bool seeded_ok = false;  // kf.decouple: the KLT-due frame re-found its map points directly
+    bool wb_pose_ok = false;
+    SE3 wb_Twb_cur;
+    double wb_dt_cur = 0.0;
+    double wb_dist_cur = 0.0;
     if (state_ == State::Ok && klt == 2) {
         tracked = true;  // pose and n_inliers_ from klt_track
         out_->value("track_path", 5);
@@ -657,6 +684,186 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
             if (!tracked && p_.reloc_kfs > 0) tracked = relocalize();
             if (!tracked && p_.reloc_lost && (p_.reloc_lost != 2 || vi_done_fg()) && (int)map_.n_keyframes() >= p_.reloc_prev_min_kfs) tracked = try_reloc_lost(&img);
         }
+        // UGV slip-free wheel+gyro kinematic bridge (track.wheel_bridge_s):
+        // Avoids resetting the VI metric map during prolonged close-wall blur / blank-wall turns.
+        if (!tracked && p_.track_wheel_bridge_s > 0.0 && wb_active_ && p_.wheel_enable && has_wheel_ && vi_done_ && cur_.t > wb_t0_) {
+            const double wb_dt = cur_.t - wb_t0_;
+            Mat3 dRw;
+            Vec3 dpw;
+            double dist = 0.0, mdw = 0.0, sdw = 0.0;
+            const double slip_lim = p_.wheel_slip_w > 0.0 ? p_.wheel_slip_w : 0.3;
+            if (wb_dt <= p_.track_wheel_bridge_s &&
+                wheel_gyro_delta(imu_buf_, odom_buf_, wb_t0_, cur_.t, wb_bg_, T_bi_, wheel_scale_, &dRw, &dpw, &dist, &mdw, &sdw) &&
+                dist <= 3.0 && !(mdw > slip_lim || sdw > 0.5 * std::max(0.2, slip_lim))) {
+                wb_pose_ok = true;
+                wb_dt_cur = wb_dt;
+                wb_dist_cur = dist;
+                wb_Twb_cur = SE3(wb_Twb0_.R * dRw, wb_Twb0_.t + wb_Twb0_.R * dpw);
+                const SE3 T_cw_w = (wb_Twb_cur * cam_.T_bc).inv();
+                const Vec3 cam_c = T_cw_w.center();
+                const Vec3 cam_z = T_cw_w.R.row(2).transpose();
+                // Tier 1: re-attach to spatially nearby active-map KFs around wheel-predicted pose
+                std::vector<std::pair<double, KeyFrame *>> near_kfs;
+                for (KeyFrame *k : map_.keyframes()) {
+                    if (!k || k->bad) continue;
+                    const double d = (k->T_cw.center() - cam_c).norm();
+                    if (d > 1.5) continue;
+                    const double cos_v = cam_z.dot(k->T_cw.R.row(2).transpose());
+                    if (cos_v < 0.5) continue;  // > 60 deg viewing difference
+                    near_kfs.push_back({d, k});
+                }
+                std::sort(near_kfs.begin(), near_kfs.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+                std::vector<MapPoint *> pts;
+                std::unordered_set<MapPoint *> seen_pts;
+                for (size_t ki = 0; ki < near_kfs.size() && ki < 12; ki++) {
+                    for (MapPoint *mp : near_kfs[ki].second->mps) {
+                        if (mp && !mp->bad && seen_pts.insert(mp).second) pts.push_back(mp);
+                    }
+                }
+                if (!pts.empty() && track_projection(T_cw_w, pts, {4.0, 8.0}) && track_local_map() && n_inliers_ >= need) {
+                    tracked = true;
+                    coast_rec = true;
+                    n_wheel_bridge_reattach_++;
+                    out_->event("wheel bridge reattach at %.6f: gap %.2fs dist %.2fm inl %d\n", cur_.t, wb_dt, dist, n_inliers_);
+                    out_->value("track_path", 9);
+                }
+                // Tier 2: if still no overlap on a sharp frame after normal coast window (wb_dt >= 0.45 s)
+                // and outside cooldown (>= 3.0 s since last bridge), 2-frame wheel-metric triangulation bridge
+                if (!tracked && wb_dt >= 0.45 && (cur_.t - wb_last_bridge_t_ >= 3.0) &&
+                    p_.track_wheel_bridge_lap < 1e6 && cur_.f && cur_.f->size() >= 150 &&
+                    !img.empty() && img.rows >= 16 && img.cols >= 16) {
+                    double sum = 0.0, sum2 = 0.0;
+                    int cnt = 0;
+                    for (int y = 2; y < img.rows - 2; y += 4) {
+                        const uint8_t *rm = img.ptr<uint8_t>(y - 1);
+                        const uint8_t *rc = img.ptr<uint8_t>(y);
+                        const uint8_t *rp = img.ptr<uint8_t>(y + 1);
+                        for (int x = 2; x < img.cols - 2; x += 4) {
+                            const double lap = 4.0 * rc[x] - rc[x - 1] - rc[x + 1] - rm[x] - rp[x];
+                            sum += lap;
+                            sum2 += lap * lap;
+                            cnt++;
+                        }
+                    }
+                    const double lap_var = cnt >= 100 ? (sum2 / cnt - (sum / cnt) * (sum / cnt)) : 0.0;
+                    if (lap_var >= p_.track_wheel_bridge_lap) {
+                        if (!wb_seed_valid_ || cur_.t - wb_seed_t_ > 1.0) {
+                            wb_seed_t_ = cur_.t;
+                            wb_seed_Tcw_ = T_cw_w;
+                            wb_seed_Twb_ = wb_Twb_cur;
+                            wb_seed_f_ = cur_.f;
+                            wb_seed_valid_ = true;
+                        } else {
+                            const double base_m = (cam_c - wb_seed_Tcw_.center()).norm();
+                            if (base_m >= 0.08) {
+                                KeyFrame tmp1, tmp2;
+                                tmp1.t = wb_seed_t_, tmp1.T_cw = wb_seed_Tcw_, tmp1.f = wb_seed_f_;
+                                tmp1.mps.assign(wb_seed_f_->size(), nullptr);
+                                tmp2.t = cur_.t, tmp2.T_cw = T_cw_w, tmp2.f = cur_.f;
+                                tmp2.mps.assign(cur_.f->size(), nullptr);
+                                std::vector<std::pair<int, int>> matches;
+                                matcher_.search_triangulation(tmp1, tmp2, &matches);
+                                const double cos_min = std::cos(1.5 * M_PI / 180.0);
+                                const Vec3 O1 = tmp1.T_cw.center(), O2 = tmp2.T_cw.center();
+                                struct BridgeTri {
+                                    int i1, i2;
+                                    Vec3 X;
+                                };
+                                std::vector<BridgeTri> tris;
+                                tris.reserve(matches.size());
+                                double su = 0.0, sv = 0.0, su2 = 0.0, sv2 = 0.0;
+                                for (const auto &pr : matches) {
+                                    const int i1 = pr.first, i2 = pr.second;
+                                    const Vec2 x1 = cam_.normalize(tmp1.f->kpu[i1]), x2 = cam_.normalize(tmp2.f->kpu[i2]);
+                                    const Vec3 r1 = tmp1.T_cw.R.transpose() * Vec3(x1.x(), x1.y(), 1.0);
+                                    const Vec3 r2 = tmp2.T_cw.R.transpose() * Vec3(x2.x(), x2.y(), 1.0);
+                                    if (r1.dot(r2) / (r1.norm() * r2.norm()) > cos_min) continue;
+                                    Vec3 X;
+                                    if (!triangulate(x1, tmp1.T_cw, x2, tmp2.T_cw, &X)) continue;
+                                    const Vec3 X1 = tmp1.T_cw * X, X2 = tmp2.T_cw * X;
+                                    if (X1.z() < 0.20 || X1.z() > 12.0 || X2.z() < 0.20 || X2.z() > 12.0) continue;
+                                    const int o1 = tmp1.f->kps[i1].octave, o2 = tmp2.f->kps[i2].octave;
+                                    if ((cam_.project(X1) - tmp1.f->kpu[i1]).squaredNorm() * pyr_.inv_s2[o1] > 2.25) continue;
+                                    if ((cam_.project(X2) - tmp2.f->kpu[i2]).squaredNorm() * pyr_.inv_s2[o2] > 2.25) continue;
+                                    const double d1 = (X - O1).norm(), d2 = (X - O2).norm();
+                                    const double rd = d2 / d1, ro = pyr_.s[o1] / pyr_.s[o2], rf = 1.5 * p_.orb.scale;
+                                    if (rd * rf < ro || rd > ro * rf) continue;
+                                    tris.push_back({i1, i2, X});
+                                    const double u = tmp2.f->kps[i2].pt.x, v = tmp2.f->kps[i2].pt.y;
+                                    su += u, sv += v, su2 += u * u, sv2 += v * v;
+                                }
+                                const int n_tri = (int)tris.size();
+                                const double spread = n_tri > 1
+                                    ? std::sqrt(std::max(0.0, su2 / n_tri - (su / n_tri) * (su / n_tri) +
+                                                              sv2 / n_tri - (sv / n_tri) * (sv / n_tri)))
+                                    : 0.0;
+                                if (n_tri >= 65 && spread >= 40.0) {
+                                    KeyFrame *kf1 = map_.new_keyframe();
+                                    kf1->frame_id = cur_.id - 1;
+                                    kf1->t = wb_seed_t_;
+                                    kf1->T_cw = wb_seed_Tcw_;
+                                    kf1->f = wb_seed_f_;
+                                    kf1->lineage = ref_kf_ ? ref_kf_->lineage : 0;
+                                    kf1->mps.assign(wb_seed_f_->size(), nullptr);
+                                    kf1->imu_break = true;
+                                    kf1->has_imu = true;
+                                    kf1->ba = wb_ba_;
+                                    kf1->bg = wb_bg_;
+                                    double vx1 = 0.0, wz1 = 0.0;
+                                    if (wheel_at(kf1->t, &vx1, &wz1)) {
+                                        kf1->has_wheel = true;
+                                        kf1->wheel_vx = vx1;
+                                        kf1->wheel_wz = wz1;
+                                        const Vec3 vb1(wheel_scale_ * vx1 - wz1 * T_bi_.t.y(), wz1 * T_bi_.t.x(), 0.0);
+                                        kf1->v = wb_seed_Twb_.R * (T_bi_.R.transpose() * vb1);
+                                    } else {
+                                        kf1->v.setZero();
+                                    }
+                                    cur_.reset_matches();
+                                    for (const auto &tr : tris) {
+                                        MapPoint *mp = map_.new_point(tr.X, kf1);
+                                        map_.add_obs(mp, kf1, tr.i1);
+                                        map_.add_descriptor(mp, kf1, tr.i1, pyr_);
+                                        map_.update_normal_depth(mp, pyr_);
+                                        recent_mps_.push_back(mp);
+                                        cur_.mps[tr.i2] = mp;
+                                        cur_.outlier[tr.i2] = false;
+                                    }
+                                    if (p_.loop_enable) {
+                                        if (pg_.empty()) loop_init_from_map();
+                                        if (!pg_.empty()) {
+                                            const int idx1 = pg_.add_node(kf1->id, kf1->t, wb_seed_Twb_, pg_params());
+                                            loop_pending_kfs_.push_back({idx1, kf1});
+                                        }
+                                    }
+                                    cur_.T_cw = T_cw_w;
+                                    cur_.ref = kf1;
+                                    ref_kf_ = kf1;
+                                    last_kf_ = kf1;
+                                    n_inliers_ = n_tri;
+                                    vi_check_after_t_ = kf1->t;
+                                    vi_next_check_ = std::max(vi_next_check_, cur_.t + std::max(p_.vi_check_s, p_.vi_init_s));
+                                    vi_prev_check_ = 0.0;
+                                    vi_last_check_ = 0.0;
+                                    vi_last_wcheck_ = 0.0;
+                                    vi_nonpos_streak_ = 0;
+                                    wb_last_bridge_t_ = cur_.t;
+                                    tracked = true;
+                                    coast_rec = true;
+                                    n_wheel_bridge_++;
+                                    out_->event("wheel bridge at %.6f: gap %.2fs dist %.2fm base %.3fm tri %d spread %.1f lap %.1f\n",
+                                                cur_.t, wb_dt, dist, base_m, n_tri, spread, lap_var);
+                                    out_->value("track_path", 9);
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                wb_active_ = false;
+                wb_seed_valid_ = false;
+            }
+        }
         if (tracked && !lost_mih_.empty()) {
             lost_mih_.clear();
             lost_reloc_streak_ = 0;
@@ -735,6 +942,8 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         }
         state_ = State::Ok;
         lost_count_ = 0;
+        wb_active_ = false;
+        wb_seed_valid_ = false;
         if (!svo_bridged) {
             svo_bridge_streak_ = 0;
             svo_anchor_valid_ = false;
@@ -833,7 +1042,9 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                     }
                 }
             }
-            if (p_.sys_async) {
+            const bool sync_vi = p_.sys_async_sync_vi > 0 &&
+                (!vi_done_ || (p_.sys_async_sync_vi >= 2 && p_.vi_init && p_.vi_check_s > 0.0 && kf->t >= vi_next_check_));
+            if (p_.sys_async && !sync_vi) {
                 for (size_t i = 0; i < cur_.mps.size(); i++)
                     if (cur_.outlier[i]) cur_.mps[i] = nullptr;
                 last_ = cur_, have_last_ = true;
@@ -884,19 +1095,39 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         if (!cur_lidar_pts.empty() && vi_done_fg()) lidar_icp_.add_scan(cur_lidar_pts, *T_wb, 30);
         ok = true;
     } else {
+        const bool entering_lost = (state_ == State::Ok);
         state_ = State::Lost;
         have_vel_ = false;
         svo_bridge_streak_ = 0;
         svo_anchor_valid_ = false;
         klt_pts_.clear(), klt_mps_.clear(), klt_kpu_.clear();
+        if (entering_lost && p_.track_wheel_bridge_s > 0.0 && p_.wheel_enable && has_wheel_ && vi_done_ && have_last_ && map_.n_keyframes() > 5) {
+            wb_active_ = true;
+            wb_t0_ = last_.t;
+            wb_Twb0_ = last_.T_cw.inv() * cam_.T_bc.inv();
+            wb_bg_ = fr_ok_ ? fr_bg_ : (last_kf_ && last_kf_->has_imu ? last_kf_->bg : gyro_bias_);
+            wb_ba_ = fr_ok_ ? fr_ba_ : (last_kf_ && last_kf_->has_imu ? last_kf_->ba : Vec3::Zero());
+            wb_seed_valid_ = false;
+        }
         lost_count_++;
-        if (map_.n_keyframes() <= 5 || lost_count_ > p_.lost_frames) reset("tracking lost");
+        const bool wb_hold = wb_active_ && (entering_lost || wb_pose_ok);
+        if (map_.n_keyframes() <= 5 || (!wb_hold && lost_count_ > p_.lost_frames)) reset("tracking lost");
         const double coast_dt = (state_ == State::Lost && vi_done_ && fr_ok_ && pred_ok_) ? (cur_.t - fr_t_) : -1.0;
         const SE3 T_wb_c_check = (coast_dt > 0.0) ? (pred_prior_.T_cw.inv() * cam_.T_bc.inv()) : SE3();
         const bool coast_vel_ok = !(p_.health_max_vel > 0.0 && fr_v_.norm() > p_.health_max_vel) &&
                                   !(p_.health_max_dp > 0.0 && coast_dt > 0.0 && (T_wb_c_check.t - fr_p_).norm() > p_.health_max_dp);
         const bool coasting = p_.track_vi_coast_s > 0 && coast_dt > 0.0 && coast_dt <= p_.track_vi_coast_s && coast_vel_ok;
-        if (coasting && (p_.track_coast_output || p_.out_state)) {
+        if (state_ == State::Lost && wb_pose_ok && (p_.track_coast_output || p_.out_state)) {
+            const double sp_w = 0.02 + 0.05 * wb_dist_cur;
+            const double sr_w = 0.01 + 0.02 * wb_dt_cur;
+            const Vec3 sp(sp_w, sp_w, sp_w), sr(sr_w, sr_w, sr_w);
+            if (p_.track_coast_output) {
+                *T_wb = wb_Twb_cur;
+                ok = true;
+                n_coast_out_++;
+            }
+            if (p_.out_state) write_state_row(TrackStatus::Coast, wb_dt_cur, &wb_Twb_cur, &sp, &sr);
+        } else if (coasting && (p_.track_coast_output || p_.out_state)) {
             const SE3 T_wb_c = pred_prior_.T_cw.inv() * cam_.T_bc.inv();
             const Mat3 cov_p = (have_cov_ ? Mat3(last_cov_wb_.topLeftCorner<3, 3>()) : Mat3(Mat3::Identity() * 1e-4)) +
                                fr_Rwb_ * pred_pre_.cov.block<3, 3>(6, 6) * fr_Rwb_.transpose();
@@ -1320,6 +1551,9 @@ void System::reset(const std::string &reason)
     svo_anchor_valid_ = false;
     svo_sharp_valid_ = false;
     svo_bridge_streak_ = 0;
+    wb_active_ = false;
+    wb_seed_valid_ = false;
+    wb_last_bridge_t_ = -1e18;
     lost_count_ = 0;
     n_suspect_ = 0;
     vi_done_ = false;
@@ -1482,9 +1716,12 @@ void System::finish()
     if (p_.stereo_klt_gate > 0 && stereo_on_)
         out_->event("stereo klt gate: %ld checked, %ld dropped, %ld ransac_recoveries\n",
                     n_st_gate_checked_, n_st_gate_dropped_, n_st_gate_ransac_);
+    if (p_.track_wheel_bridge_s > 0.0)
+        out_->event("wheel bridge: %d bootstrapped, %d reattached\n", n_wheel_bridge_, n_wheel_bridge_reattach_);
     if (p_.lidar2d_enable && has_lidar2d_)
-        out_->event("lidar2d: %ld scans, %ld icp_ok, %ld prior_used, %ld lost_rec, %ld pg_loops\n",
-                    n_lidar_scans_, n_lidar_icp_ok_, n_lidar_prior_used_, n_lidar_lost_rec_, n_lidar_loops_);
+        out_->event("lidar2d: %ld scans, %ld icp_ok, %ld prior_used, %ld lost_rec, %ld pg_loops, %ld gated_zupt, %ld gated_tilt\n",
+                    n_lidar_scans_, n_lidar_icp_ok_, n_lidar_prior_used_, n_lidar_lost_rec_, n_lidar_loops_,
+                    n_lidar_gated_zupt_, n_lidar_gated_tilt_);
     out_->event("finish: %zu keyframes, %zu points\n", map_.n_keyframes(), map_.points().size());
 }
 

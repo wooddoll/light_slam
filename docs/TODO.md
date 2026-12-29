@@ -16,9 +16,9 @@
 - [ ] **`[개선 여지]` Sparse Stereo 잔여 과제 (`stereo.enable=1`):**
   - **`stereo_klt_gate()`와 `stereo_depth()` 중복 제거:** `st_pyr_r_` frame-id 캐시 재사용, `method=epi`일 때 gate `epi` 옵션, KF 미채택 프레임 `stereo_depth()` 호출 비율 점검.
   - **추가 알고리즘/회귀 점검:** `stereo.method=epi` 레벨 `2→1→0` 3단 탐색 · 에피폴라 스텝 축소, `st_c3_v203.p` 섭동 seed 2~4(15회) 및 `o4_s1` 연속 구간 드리프트 점검, `ba_ms` `backsub` 재선형화 제거 검토, `feat_det` 다운샘플 또는 격자 FAST 경로 검토. *(순수 DSP 언롤·SIMD/NEON 항목은 [`dev_plan.md`](dev_plan.md) 5.2절로 이관.)*
-- [ ] **`[개선 여지]` `lidar2d.enable=1`의 `office1-2/3/4` 초기 정지 노이즈 (`odom_ate6` 소폭 상승):**
-  - **현상:** OpenLORIS 14종 붕괴 `1→0`·`home1-3` −66% 달성했으나 초기 정지 구간의 ICP 노이즈가 `odom_ate6`에 유입(`options.md` 4.11.1). `f698114` 상속 재검증(`val_child_presets`)에서도 기존 `l2d14_s3` 대비 크게 개선(`rst 11→0, ate6 0.1277→0.0682 m`)됐으나 `mono` 대비 `office1-2`(`rpe1 3.18→9.17%, ate6 0.007→0.047 m`)·`office1-4`(`3.07→6.06%, 0.006→0.033 m`)·`office1-5`(`3.33→5.43%, 0.010→0.032 m`)·`home1-3`(`11.81→15.81%, scale 1.019→1.173`) 열화 잔존.
-  - **확인/개선:** ZUPT 정지 구간에서 2D ICP 포즈 주입 억제 및 문턱/카펫 통과 시 IMU pitch/roll 급변 바닥 스캔 게이트 보강(`dev_plan.md` 2.7절).
+- [~] **`[개선 완료 · 잔여: office1-2/4/5 lidar2d.ba 저속 구간 튜닝]` `lidar2d.enable=1` 정지 노이즈 · 바닥/문턱 피치 게이트:**
+  - **2026-12-29 해결 ([`config/ugv_wheel_imu_lidar.cfg`](../config/ugv_wheel_imu_lidar.cfg) 채택, [`docs/DONE.md`](DONE.md) 참조):** `lidar2d.zupt_gate=1` + `lidar2d.max_tilt_dps=15` 구현·채택으로 OpenLORIS 14종 `rst 0`, Loop FA `0/15 (0.0%)`, `mean_ate6 0.0971→0.0826 m (−14.9%; BASE_mono 0.0940 m 대비 −12.1% 역전)`, `sim3 sdrift90 6.22→3.97% (−36.2%)` 달성(`home1-3` `rpe1 15.81→12.12%, ate6 0.247→0.140 m, sc 1.173→1.051`, `home1-1` `0.196→0.132 m`).
+  - **잔여:** `office1-2`(`rpe1 9.17%, ate6 0.047 m`)·`office1-4`(`6.06%, 0.033 m`)·`office1-5`(`5.43%, 0.032 m`)의 저속 주행 구간 `lidar2d.ba` 잔여 열화(소형 스텝 `lidar2d_ba` 최소 이동 거리 게이트 검토).
 - [~] **`[개선 완료 · 잔여: 비블로킹 KF 큐 / `office1-4` 실스레드 스케일 분기 점검]` `sys.async` 비동기 백엔드 지연 시 정확도 하락 (`sim_ms=150`):**
   - **2026-12-28 해결 (`slam/system_async.cpp`, `system_vi.cpp`, `system.cpp`, `system_track.cpp`, `system_mapping.cpp`, `system_stereo.cpp`, `matcher.cpp`, `apps/run_seq.cpp`):**
     - 원인: ① `bg_handover()`가 `fr_t_`를 과거 `kf->t`로 롤백해 다음 `vi_frame_predict()`가 150~183 ms 개루프 적분 + 고정 prior 과신, ② `klt_seed_n_`이 pre-BA 기준이며 핸드오버에서 이미 탈락한 `bad` 시드 미차감, ③ `Map::replace` 포인터 미추적(4개 seq에서만 `mp_rep` 5,991건 유실), ④ `dyn_grid_` 데이터 레이스, ⑤ 지연 중 KLT 조기 `klt=1`로 KF 폭증(`home1-1` gap p50=2프레임, `home1-3` p50=1프레임), ⑥ `Matcher::search_triangulation` 브루트포스 $O(N_1 N_2)$ `hamming()` 병목(`tri_ms`가 `lm_ms`의 43~57%).
