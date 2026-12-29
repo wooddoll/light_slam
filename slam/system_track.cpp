@@ -850,7 +850,7 @@ float System::grav_brief_angle() const
     if (vi_done_ && have_last_) {
         g_c = last_.T_cw.R * Vec3(0.0, 0.0, -1.0);
         ok = true;
-    } else if (!imu_buf_.empty()) {
+    } else if (p_.front_grav_brief == 1 && !imu_buf_.empty()) {
         Vec3 am = Vec3::Zero();
         int n = 0;
         for (const auto &s : imu_buf_)

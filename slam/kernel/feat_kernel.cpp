@@ -479,7 +479,7 @@ void feat_extract_gftt_brief(const uint8_t *img, int w, int h, int stride, const
     BriefPattern rot_pat;
     const BriefPattern *pat_ptr = &brief_pattern();
     if (opt.brief_angle != 0.0f) {
-        rot_pat = rotate_brief_pattern(*pat_ptr, opt.brief_angle, std::max(1, opt.border - 2));
+        rot_pat = rotate_brief_pattern(*pat_ptr, opt.brief_angle, std::max(1, opt.border - 1));
         pat_ptr = &rot_pat;
     }
 

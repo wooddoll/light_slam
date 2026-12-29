@@ -181,6 +181,12 @@ struct Ba {
     int n_pf = 0, pose_base = 0;
     bool use_bblk = false;    // contiguous 6x6 L1d block Schur accumulator (pd==3 && 0<n_pf<=32)
     T *Bblk = nullptr, *vtmp = nullptr;
+    // Cached Pass-1 backsub state for use_bblk: stores factored (Jt 2x6, Jp 2x3) per active free obs
+    // (same 72 B/obs as W, 18 FMAs/obs, zero vis/huber/inv3 relinearization, and bit-exact u=Jt*dc
+    // conditioning with zero float32 cancellation on ill-conditioned/low-parallax points).
+    int *bs_beg = nullptr;
+    uint8_t *bs_ia = nullptr;
+    T *bs_gp = nullptr, *bs_Dp = nullptr, *bs_Hi = nullptr, *bs_J = nullptr;
     St<T> cur, cand;
     // M7-11a streaming Schur: packed lower-triangle S (N*(N+1)/2), no Hcc/Wt/Hpp/Hinv/gp/Dp/Wh/dp!
     T *S, *gc, *Dc, *rhs, *sc, *ftmp, *fd, *finv, *dc;
@@ -644,7 +650,9 @@ struct Ba {
             if (use_bblk) {
                 const size_t n_blk = (size_t)n_pf * (size_t)(n_pf + 1) / 2;
                 for (size_t i = 0; i < n_blk * 36; i++) Bblk[i] = T(0.0);
+                int bs_cnt = 0;
                 for (int p = 0; p < np; p++) {
+                    if (!only_sigma) bs_beg[p] = bs_cnt;
                     T Hpp_p[9] = {}, gp_p[3] = {}, Dp_p[3] = {}, Hi_p[9] = {};
                     int nl = 0;
                     for (int j = pbeg[p]; j < pbeg[p + 1]; j++) {
@@ -672,6 +680,14 @@ struct Ba {
                             Hpp_p[5] += jp1 * jp2 + jp4 * jp5;
                             Hpp_p[8] += jp2 * jp2 + jp5 * jp5;
                             if (ia >= 0) {
+                                if (!only_sigma) {
+                                    bs_ia[bs_cnt] = (uint8_t)ia;
+                                    T *__restrict__ Jd = bs_J + (size_t)bs_cnt * 18;
+                                    for (int k = 0; k < 12; k++) Jd[k] = Jt[k];
+                                    Jd[12] = jp0, Jd[13] = jp1, Jd[14] = jp2;
+                                    Jd[15] = jp3, Jd[16] = jp4, Jd[17] = jp5;
+                                    bs_cnt++;
+                                }
                                 const int tc = pose_base + 6 * ia;
                                 T *__restrict__ Bdiag = Bblk + ((size_t)ia * (size_t)(ia + 1) / 2 + (size_t)ia) * 36;
                                 for (int i = 0; i < 6; i++) {
@@ -717,10 +733,21 @@ struct Ba {
                     {
                         BaPhase<T> ph2(PH_BA_SCHUR);
                         if (!inv3_spd(Hpp_p, Hi_p)) return false;
-                        if (nl == 0) continue;
                         const T h00 = Hi_p[0], h01 = Hi_p[1], h02 = Hi_p[2];
                         const T h11 = Hi_p[4], h12 = Hi_p[5], h22 = Hi_p[8];
                         const T g0 = gp_p[0], g1 = gp_p[1], g2 = gp_p[2];
+                        if (!only_sigma) {
+                            bs_gp[3 * p + 0] = g0;
+                            bs_gp[3 * p + 1] = g1;
+                            bs_gp[3 * p + 2] = g2;
+                            bs_Dp[3 * p + 0] = Dp_p[0];
+                            bs_Dp[3 * p + 1] = Dp_p[1];
+                            bs_Dp[3 * p + 2] = Dp_p[2];
+                            T *__restrict__ Hd = bs_Hi + (size_t)p * 6;
+                            Hd[0] = h00, Hd[1] = h01, Hd[2] = h02;
+                            Hd[3] = h11, Hd[4] = h12, Hd[5] = h22;
+                        }
+                        if (nl == 0) continue;
                         for (int a = 0; a < nl; a++) {
                             const int ca = pose_base + 6 * lcol[a];
                             const T *__restrict__ Wa = wtmp + (size_t)a * 18;
@@ -753,6 +780,7 @@ struct Ba {
                         }
                     }
                 }
+                if (!only_sigma) bs_beg[np] = bs_cnt;
                 // Copy L1d contiguous 6x6 blocks into packed lower-triangle S once per iteration
                 {
                     BaPhase<T> ph2(PH_BA_SCHUR);
@@ -1325,6 +1353,49 @@ struct Ba {
                 }
             }
 
+            if (use_bblk) {
+                // Fast cached factored back-substitution: u = Jt * dc_a (2-vec), b_p -= Jp^T * u,
+                // then b_p -= gp, dp_p = Hi_p * b_p (bit-exact with legacy Pass-2, zero relinearization).
+                for (int p = 0; p < np; p++) {
+                    T b0 = T(0.0), b1 = T(0.0), b2 = T(0.0);
+                    for (int e = bs_beg[p]; e < bs_beg[p + 1]; e++) {
+                        const T *__restrict__ Jd = bs_J + (size_t)e * 18;
+                        const T *__restrict__ dci = dc + pose_base + 6 * (int)bs_ia[e];
+                        T u0 = T(0.0), u1 = T(0.0);
+                        for (int a = 0; a < 6; a++) {
+                            const T d = dci[a];
+                            u0 += Jd[a] * d;
+                            u1 += Jd[6 + a] * d;
+                        }
+                        b0 -= Jd[12] * u0 + Jd[15] * u1;
+                        b1 -= Jd[13] * u0 + Jd[16] * u1;
+                        b2 -= Jd[14] * u0 + Jd[17] * u1;
+                    }
+                    b0 -= bs_gp[3 * p + 0];
+                    b1 -= bs_gp[3 * p + 1];
+                    b2 -= bs_gp[3 * p + 2];
+                    const T *__restrict__ Hi = bs_Hi + (size_t)p * 6;
+                    const T h00 = Hi[0], h01 = Hi[1], h02 = Hi[2], h11 = Hi[3], h12 = Hi[4], h22 = Hi[5];
+                    const T dp_p[3] = {
+                        h00 * b0 + h01 * b1 + h02 * b2,
+                        h01 * b0 + h11 * b1 + h12 * b2,
+                        h02 * b0 + h12 * b1 + h22 * b2,
+                    };
+                    for (int a = 0; a < 3; a++) {
+                        if (!is_finite(dp_p[a])) return false;
+                        gd += bs_gp[3 * p + a] * dp_p[a];
+                        dd += bs_Dp[3 * p + a] * dp_p[a] * dp_p[a];
+                        const T cur_x = cur.X[3 * p + a];
+                        const T x = cur_x + dp_p[a];
+                        const T d = x - cur_x;
+                        sn += d * d;
+                        xn += cur_x * cur_x;
+                        cand.X[3 * p + a] = x;
+                    }
+                    const double tr = to_d(h00) + to_d(h11) + to_d(h22);
+                    Pout.pts[p].sigma = tr > 0.0 ? std::sqrt(tr) : 0.0;
+                }
+            } else {
             // Re-stream each point on stack to compute dp_p without storing Wt/Hpp/Hinv/gp/dp
             for (int p = 0; p < np; p++) {
                 T Hpp_p[9] = {}, gp_p[3] = {}, b_p[3] = {}, Dp_p[3] = {}, Hi_p[9] = {}, dp_p[3] = {};
@@ -1390,6 +1461,7 @@ struct Ba {
                     tr += to_d(Hi_p[a * pd + a]);
                 }
                 Pout.pts[p].sigma = tr > 0.0 ? std::sqrt(tr) : 0.0;
+            }
             }
             *model = -T(0.5) * gd + T(0.5) * mu * dd;
             if (dd_out) *dd_out = dd;
@@ -1647,11 +1719,19 @@ KResult ba_solve(KProblem &P, const KOptions &opt)
             B.pose_idx = a.array<int>(nc);
             B.Bblk = a.array<T>(n_blk * 36);
             B.vtmp = a.array<T>((size_t)(max_pobs + 1) * 18);
+            B.bs_beg = a.array<int>(np + 1);
+            B.bs_gp = a.array<T>((size_t)np * 3);
+            B.bs_Dp = a.array<T>((size_t)np * 3);
+            B.bs_Hi = a.array<T>((size_t)np * 6);
         }
         const size_t before_obs = a.used;
         B.ocam = a.array<uint16_t>(no);
         B.oact_oct = a.array<uint8_t>(no);
         B.ou = a.array<T>(no), B.ov = a.array<T>(no);
+        if (B.use_bblk) {
+            B.bs_ia = a.array<uint8_t>(no_free + 1);
+            B.bs_J = a.array<T>((size_t)(no_free + 1) * 18);
+        }
         obs_bytes = a.used - before_obs;
     };
     Arena dry;

@@ -14,8 +14,8 @@
 
 - [ ] **`[잔여 과제]` Cold-start / 재정렬 한계 ([`docs/cold_start.md` §13](cold_start.md)):** 초기·구간 스케일 오차(3~8%), 저여기 중력 check 신뢰성, Local BA 고정 KF 스케일 구속 해제 부작용, 저가속 로봇 초기화 가드 일반화, M7 섭동 cold-start vs reset episode 분리 집계.
 - [ ] **`[개선 여지]` Sparse Stereo 잔여 과제 (`stereo.enable=1`):**
-  - **`stereo_klt_gate()`와 `stereo_depth()` 중복 제거:** `st_pyr_r_` frame-id 캐시 재사용, `method=epi`일 때 gate `epi` 옵션, KF 미채택 프레임 `stereo_depth()` 호출 비율 점검.
-  - **추가 알고리즘/회귀 점검:** `stereo.method=epi` 레벨 `2→1→0` 3단 탐색 · 에피폴라 스텝 축소, `st_c3_v203.p` 섭동 seed 2~4(15회) 및 `o4_s1` 연속 구간 드리프트 점검, `ba_ms` `backsub` 재선형화 제거 검토, `feat_det` 다운샘플 또는 격자 FAST 경로 검토. *(순수 DSP 언롤·SIMD/NEON 항목은 [`dev_plan.md`](dev_plan.md) 5.2절로 이관.)*
+  - **`stereo_klt_gate()`와 `stereo_depth()` 중복 제거:** *(2026-12-29 `st_pyr_r_` frame-id 캐시 및 `ba_ms` Pass-2 분해 `(Jt, Jp)` 역치환 캐시 완료 → [`DONE.md`](DONE.md).)* 잔여: `method=epi`일 때 gate `epi` 옵션, KF 미채택 프레임 `stereo_depth()` 호출 비율 점검.
+  - **추가 알고리즘/회귀 점검:** `stereo.method=epi` 레벨 `2→1→0` 3단 탐색 · 에피폴라 스텝 축소, `st_c3_v203.p` 섭동 seed 2~4(15회) 및 `o4_s1` 연속 구간 드리프트 점검, `feat_det` 다운샘플 또는 격자 FAST 경로 검토. *(순수 DSP 언롤·SIMD/NEON 항목은 [`dev_plan.md`](dev_plan.md) 5.2절로 이관.)*
 - [~] **`[개선 완료 · 잔여: office1-2/4/5 lidar2d.ba 저속 구간 튜닝]` `lidar2d.enable=1` 정지 노이즈 · 바닥/문턱 피치 게이트:**
   - **2026-12-29 해결 ([`config/ugv_wheel_imu_lidar.cfg`](../config/ugv_wheel_imu_lidar.cfg) 채택, [`docs/DONE.md`](DONE.md) 참조):** `lidar2d.zupt_gate=1` + `lidar2d.max_tilt_dps=15` 구현·채택으로 OpenLORIS 14종 `rst 0`, Loop FA `0/15 (0.0%)`, `mean_ate6 0.0971→0.0826 m (−14.9%; BASE_mono 0.0940 m 대비 −12.1% 역전)`, `sim3 sdrift90 6.22→3.97% (−36.2%)` 달성(`home1-3` `rpe1 15.81→12.12%, ate6 0.247→0.140 m, sc 1.173→1.051`, `home1-1` `0.196→0.132 m`).
   - **잔여:** `office1-2`(`rpe1 9.17%, ate6 0.047 m`)·`office1-4`(`6.06%, 0.033 m`)·`office1-5`(`5.43%, 0.032 m`)의 저속 주행 구간 `lidar2d.ba` 잔여 열화(소형 스텝 `lidar2d_ba` 최소 이동 거리 게이트 검토).
@@ -34,8 +34,7 @@
 - [ ] **`[미해결]` CID-SIMS 잔여 `tracking lost` (`sys.async=0` 9종 `rst 32`: `apt1_3 15`, `apt2_1 7`, `apt1_2 5`, `floor13_1 4`; `cov 0.900`, `ate6 0.132 m`, FA `4/637`):**
   - **결론 (2026-12-29, [`DONE.md`](DONE.md) 종합 항목):** 코스트 복구·반경, 약한 KLT 수락·게이트·폴백, Lost 중 KLT 유지(`klt.lost_keep`), 선제 KF, 블러 직접법, 서브맵 재위치 등 8개 계열의 다수 변종이 `rst`·`ate6`·FA를 동시에 개선하지 못함. 병목은 Lost 진입 시점의 맵 연결 KLT 트랙 고갈(중앙값 13개). 시도한 옵션은 모두 기본 off.
   - **미시험 후보:** ① `track.wheel_bridge_s`(`406d997`, CID 3종 `rst 26→14`이나 `apt1_3 FA 5/200`) CID 9종·FA 재측정 및 오검출 억제, ② 트랙 고갈 이전에 새 랜드마크를 확보하는 삼각측량·키프레임 정책(선제 KF `klt.decay_drop`은 악화), ③ 단일 실행 변동(`±1~3`)을 넘는 판정을 위한 CID 섭동 반복 통계.
-- [ ] **`[예상 외 결과 / 버그 의심 · 낮은 우선순위]` 이론과 어긋난 기각 옵션 원인 점검:**
-  - `front.grav_brief`(EuRoC 루프 −68% 급감: 회전각 부호/좌표계 변환 버그 여부), `klt.pred_distort`(로봇 ATE4 `0.177→0.201` 악화: KB4 왜곡 투영 좌표계 불일치 여부), `ba.point=invdepth`(robot 리셋 `32→56`: host 선택·노이즈 민감도).
+- [x] **`[2026-12-29 감사 완료 → DONE.md]` 이론과 어긋난 기각 옵션 원인 점검:** `klt.pred_distort`(버그 없음), `front.grav_brief`(`max_off=border-1` 수정 + mode `2` opt-in), `ba.point=invdepth`(`ba.inv_host_fix` opt-in; 3.5–5.5× 속도 열위 확인).
 
 ---
 
@@ -46,8 +45,8 @@
   - `Features::depth` 공통 인터페이스 재사용, `T_cam_tof` 기반 근거리(`0.3~3.5 m`) 1프레임 미터 초기화·삼각측량·BA 깊이/가상시차 잔차 연결(원거리/유리 반사 단안 폴백). 구현 완료 후 `uav_imu_mono_tof.cfg` · `ugv_wheel_imu_tof.cfg` 실측/모의 검증 수행.
 - [ ] **3D LiDAR ICP 외부 상대 포즈 Factor (`hw.lidar=3d`) 및 2D LiDAR Tightly-Coupled 확장(선택):**
   - 6×6 Hessian 정보 행렬 `Λ` 기반 `RelPoseCost` 확장; 필요 시 2D LiDAR 대표 에지 100~150점 `point-to-line` 잔차의 `ba_kernel.cpp` 직접 통합(256 KB IDM 내).
-- [ ] **Full Global BA (`gba_kernel`) 4-DoF 경량화 (`dev_plan.md` 2.8절):**
-  - 카메라 변수 6→4-DoF(roll/pitch 고정 또는 강한 중력 prior)로 Schur 행렬 44% 축소 검토. *(FreeRTOS 실기 DDR Low-priority 태스크 연동은 [`dev_plan.md`](dev_plan.md) 5.2절로 이관.)*
+- [x] **Full Global BA (`gba_kernel`) 4-DoF 경량화 (`dev_plan.md` 2.8절, 2026-12-29 → [`DONE.md`](DONE.md)):**
+  - `loop.gba_dof=4` opt-in 구현(카메라 블록 6×6→4×4 −55.6%, `E` −33.3%, UGV 21종 GBA 2.00× 고속; CID-SIMS 일부 FA/리셋 상충으로 기본 `6` 유지). *(FreeRTOS 실기 DDR Low-priority 태스크 연동은 [`dev_plan.md`](dev_plan.md) 5.2절로 이관.)*
 
 ---
 

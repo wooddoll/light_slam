@@ -53,6 +53,7 @@ struct KGbaOptions {
     double function_tol = 1e-5;
     double initial_radius = 1e4;
     int max_invalid = 5;
+    int cam_dof = 6;         // 6 = full 6-DoF SE(3) | 4 = gravity-aligned 4-DoF (t_xyz, world yaw)
 };
 
 struct KGbaResult {

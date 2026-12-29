@@ -187,11 +187,32 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
         if (!mp->X.allFinite() || mp->bearing_only) continue;  // never feed a broken or bearing-only point to BA
         const auto so = mp->sorted_obs();
         if (inv) {
-            int best_oct = 99;
-            for (auto &o : so) {
-                if (!is_free.count(o.first) || !is_free[o.first]) continue;
-                const int oc = o.first->f->kps[o.second].octave;
-                if (oc < best_oct) best_oct = oc, host[i] = o.first;
+            if (p.inv_host_fix) {
+                const double th2 = p.outlier_px * p.outlier_px;
+                int best_oct = 99;
+                double best_chi2 = 1e18;
+                for (auto &o : so) {
+                    if (!is_free.count(o.first) || !is_free[o.first]) continue;
+                    const Vec3 Xh_c = o.first->T_cw * mp->X;
+                    if (Xh_c.z() <= 1e-3) continue;
+                    const int oc = o.first->f->kps[o.second].octave;
+                    const double c2 = visual_chi2(cam, o.first->f->kpu[o.second], Xh_c, 1.0 / pyr.s[oc]);
+                    if (c2 > th2) continue;
+                    const bool clean = c2 <= 4.0;
+                    const int eff_oct = clean ? oc : (oc + 32);
+                    if (eff_oct < best_oct || (eff_oct == best_oct && c2 < best_chi2)) {
+                        best_oct = eff_oct;
+                        best_chi2 = c2;
+                        host[i] = o.first;
+                    }
+                }
+            } else {
+                int best_oct = 99;
+                for (auto &o : so) {
+                    if (!is_free.count(o.first) || !is_free[o.first]) continue;
+                    const int oc = o.first->f->kps[o.second].octave;
+                    if (oc < best_oct) best_oct = oc, host[i] = o.first;
+                }
             }
             if (!host[i]) continue;
             const Vec3 Xh = host[i]->T_cw * mp->X;
@@ -468,11 +489,32 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
         Vec3 bearing(0, 0, 1);
         double rho = 0;
         if (inv) {
-            int best_oct = 99;
-            for (auto &o : so) {
-                if (!is_free.count(o.first) || !is_free[o.first]) continue;
-                const int oc = o.first->f->kps[o.second].octave;
-                if (oc < best_oct) best_oct = oc, host[i] = o.first;
+            if (p.inv_host_fix) {
+                const double th2 = p.outlier_px * p.outlier_px;
+                int best_oct = 99;
+                double best_chi2 = 1e18;
+                for (auto &o : so) {
+                    if (!is_free.count(o.first) || !is_free[o.first]) continue;
+                    const Vec3 Xh_c = o.first->T_cw * mp->X;
+                    if (Xh_c.z() <= 1e-3) continue;
+                    const int oc = o.first->f->kps[o.second].octave;
+                    const double c2 = visual_chi2(cam, o.first->f->kpu[o.second], Xh_c, 1.0 / pyr.s[oc]);
+                    if (c2 > th2) continue;
+                    const bool clean = c2 <= 4.0;
+                    const int eff_oct = clean ? oc : (oc + 32);
+                    if (eff_oct < best_oct || (eff_oct == best_oct && c2 < best_chi2)) {
+                        best_oct = eff_oct;
+                        best_chi2 = c2;
+                        host[i] = o.first;
+                    }
+                }
+            } else {
+                int best_oct = 99;
+                for (auto &o : so) {
+                    if (!is_free.count(o.first) || !is_free[o.first]) continue;
+                    const int oc = o.first->f->kps[o.second].octave;
+                    if (oc < best_oct) best_oct = oc, host[i] = o.first;
+                }
             }
             if (!host[i]) continue;
             const Vec3 Xh = host[i]->T_cw * mp->X;
@@ -1743,7 +1785,7 @@ BaStats global_ba(Map &map, const std::vector<KeyFrame *> &kfs, const PinholeCam
 }
 
 BaStats solve_snapshot_gba(GbaSnapshot *snap, const PinholeCamera &cam, double huber2, int max_iters,
-                           double prior_r_deg, double prior_p_m, const std::string &kernel)
+                           double prior_r_deg, double prior_p_m, const std::string &kernel, int cam_dof)
 {
     BaStats st;
     if (!snap || snap->kfs.size() < 3 || snap->pts.empty() || snap->obs.empty()) {
@@ -1807,6 +1849,7 @@ BaStats solve_snapshot_gba(GbaSnapshot *snap, const PinholeCamera &cam, double h
         }
         kern::KGbaOptions ko;
         ko.max_iters = std::max(1, max_iters);
+        ko.cam_dof = (cam_dof == 4) ? 4 : 6;
         const kern::KGbaResult r = (kernel == "f64") ? kern::gba_solve<double>(P, ko) : kern::gba_solve<float>(P, ko);
         st.n_free = n_free;
         st.n_fixed = n_fixed;

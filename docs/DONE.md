@@ -7,6 +7,20 @@
 
 ## M7 후속 완료 과제 (2026-12-13 ~ 2026-12-29)
 
+### 아키텍처·속도 도약 (`ba_kernel` 분해 역치환 캐시 · 4-DoF GBA · 스테레오 피라미드 캐시 · 기각 옵션 3종 버그 감사) (2026-12-29)
+- [x] **채택 (무손실 내장) — `ba_kernel.cpp` Pass-2 `backsub_apply` 분해 야코비안 `(Jt, Jp)` 캐시 (`build_snap/run_seq_p8`, `ctest 7/7`, 100% 바이트 동일):**
+  - *설계 및 수치 발견:* `use_bblk`(`!dogleg && pd==3 && 0<n_pf<=32`) Pass 1에서 `vis()`/`huber_sqrt_w()`/`Hpp`/`inv3_spd()` 결과를 재사용해 Pass-2 재선형화를 제거. 초기 외적 캐시(`bs_V = W·Hi` 및 `bs_W = Jt^T Jp`)는 저시차 포인트에서 조건수가 제곱되어 float32 상쇄 오차(`rel=0.6%, ed=6.25 cm` on `home1-3`)를 유발했으나, **동일 메모리(`72 B/obs`, `18 FMA/obs`)에 분해된 `(Jt 2×6, Jp 2×3)`와 `bs_Hi`(6 float/pt)를 저장**해 기존과 동일한 `u = Jt·dc` → `b -= Jp^T·u` → `dp = Hi·b` 순서로 계산하면 상쇄 오차가 0이 되며 **비트 단위 완전 일치**를 달성함.
+  - *검증 (`run_seq_p7 → run_seq_p8`, `sys.async=0`, 5종 + UGV 무-GBA 8종 전원 `traj.txt`/`kf_traj.txt` **100% `BYTE_ID`**):* `V1_01_easy`(UAV 모노, 2,405 iters) **`BA_ms 12,923→11,084 ms (−14.2%)`**, `office1-4`(UGV 스테레오 `klt_gate=1`, 664 iters) **`3,060→2,600 ms (−15.0%)`**, `office1-4`(모노) **`−8.6%`**, `office1-2` **`−7.0%`**, `home1-3` **`−4.6%`**. DSP IDM 최대 **`219.3 KB`**(모노 `214.5 KB`, 예산 256 KB 이내 여유 36+ KB).
+- [x] **채택 (무손실 내장) — Sparse Stereo 우안 피라미드 `st_pyr_r_` 프레임-ID 캐시 (`slam/system_stereo.cpp`, `System::ensure_stereo_pyr_r`):**
+  - `set_right()`/`reset()` 시 무효화하고 `stereo_klt_gate()`와 `stereo_depth()`가 동일 프레임에서 `st_pyr_r_`를 공유해 중복 피라미드 생성 제거. `office1-4` 스테레오(`stereo.klt_gate=1`) 바이트 완전 일치 확인.
+- [x] **opt-in 완료 — Full Global BA (`gba_kernel.cpp`) 4-DoF 경량화 (`loop.gba_dof=4`, 기본 `6` 유지):**
+  - *구현:* `gba_solve_impl<T, CDOF>`(`CDOF=4|6`) 템플릿화. `CDOF=4`는 `[dt_xyz, world dtheta_z]`만 최적화해 카메라 블록 `6×6→4×4(−55.6%)`, `E` 블록 `6×3→4×3(−33.3%)`, PCG 벡터 `−33.3%` 축소. `test_m7` #13 4-DoF 단위 테스트 추가(`g_drift f64=3.13e-16 / f32=7.60e-09`, `f32_vs_f64=6.02e-07 m`).
+  - *UGV 21종 전체 검증 (`sys.async=0`, `ugv_base_sync` vs `p8_clean_ugv21_gba4`, 무-GBA 8종 `BYTE_ID`):* GBA 70회 합계 **`48,471.6 → 24,304.3 ms (−49.9%, 2.00× 고속, 692.5 → 347.2 ms/launch)`**; OpenLORIS 14 `rpe1 8.13→7.84%, ate6 0.0940→0.0842 m (−10.4%), FA 0/15`, CID-SIMS 7 `rpe1 5.19→5.00%, kf_rpe1 6.96→5.66%` (`cid_office_1 ate6 0.129→0.089`, `cid_office_3 0.112→0.087`, `apt1_3 rst 15→13`). 단 `home1-3 rst 0→1`, `apt1_1 rst 0→2`, `apt2_1 ate6 0.101→0.386`, `apt1_3 FA 0→10`, `kf_ate6 0.1154→0.1538 m` 상충으로 기본 `6` 유지하고 고속·DSP GBA용 opt-in으로 제공. *(UAV EuRoC `V1_01/02/03`: GBA 호출당 −29~39%, `V1_01/02` 동등, `V1_03 ate6 0.122→0.156 m`.)*
+- [x] **버그 감사 완료 — 기각 옵션 3종 (`TODO.md` §1 원인 점검 종료):**
+  - *`klt.pred_distort`:* `camera.cpp`(`project_distorted`) 및 `system_track.cpp` 감사 결과 KB4/RADTAN 좌표계·수식 버그 없음 확인(M3 시기 회귀는 감도 변동) → 코드 변경 없음.
+  - *`front.grav_brief`:* `atan2(-g_c.x(), g_c.y())` 부호는 정상이나, `feat_kernel.cpp`의 `max_off = opt.border - 2 (14)` 클리핑 결함(`[-15,15]` BRIEF 패턴 절단) 및 VI 초기화 전 이륙 가속도 편향 확인 → `max_off = opt.border - 1 (15)` 수정(`brief_angle==0` 바이트 동일) + `front.grav_brief=2`(VI 완료 후만 회전) opt-in 추가. EuRoC `V1_01/02/03, V2_03` (`sys.async=0`): 수정 후 `gb1`은 4종 평균 `ate6 0.0898→0.0808 m (−10.0%)`, `V2_03 rst 4→3`·루프 `30→48 (+60%)`, `gb2`는 `V1_01/02` 최고(`0.013/0.082 m`)·`V1_03` 루프 `86→104 (+21%)`. 기본 `0` 유지.
+  - *`ba.point=invdepth` (`ba.inv_host_fix`, 기본 `0`):* `optimizer.cpp`에서 재투영 오차 미검증으로 아웃라이어 관측이 host KF로 선정돼 포인트 전체를 오염시키는 결함 확인 → 자유 KF 인라이어 선별 `ba.inv_host_fix=1` 추가. UGV 6종(`sys.async=0`): `inv_host_fix=1`은 CID 리셋 `inv0 31 → inv1 25` (`xyz 28`) 감소 및 `cov` 개선이나 `office1-4`/`floor13_1` ATE 악화, 그리고 `invdepth` 자체가 2-카메라 블록으로 `frame_ms p50`이 **3.5–5.5× 느림**(`15.5 → 54–88 ms`) → `ba.point=xyz`, `ba.inv_host_fix=0` 기본 유지.
+
 ### UGV 후속 아이디어 5종 검증 · `lidar2d` ZUPT/틸트 게이트 채택 · `cafe1-2` GT 지터 규명 (2026-12-29)
 - [x] **opt-in 신규 기능 4종 구현 및 바이트 동일성 검증 (`build_snap/run_seq_p6`/`p7`, `ctest 7/7`, 신규 옵션 기본 `0`):**
   - *구현:* `sys.async_sync_vi`, `wheel.rel_aniso_{lat,z,rot_k}`(`KWheelRel::use_W=1` 활용), `track.wheel_bridge_{s,lap}`(무슬립 휠+자이로 SE(3) 코스트·주변 맵 재부착 + 2프레임 휠 미터 기선 삼각측량 브리지), `lidar2d.{zupt_gate,max_tilt_dps}`.

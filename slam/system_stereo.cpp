@@ -41,6 +41,8 @@ void System::set_stereo_camera(const Camera &cam1)
 void System::set_right(const cv::Mat &img1)
 {
     if (!stereo_on_) return;
+    st_pyr_r_frame_id_ = -1;
+    st_pyr_r_levels_ = -1;
     if (img1.empty() || p_.img_eq == 0 || img1.type() != CV_8UC1) {
         right_img_ = img1;
         return;
@@ -143,6 +145,14 @@ inline void eval_polyline(const Vec2 kn[4], float s, float *x, float *y)
 }
 }  // namespace
 
+void System::ensure_stereo_pyr_r(int ml, bool count_ops)
+{
+    if (st_pyr_r_frame_id_ == cur_.id && st_pyr_r_levels_ >= ml && !st_pyr_r_.empty()) return;
+    kern::klt_build_pyr(right_img_.data, right_img_.cols, right_img_.rows, (int)right_img_.step, ml, &st_pyr_r_, count_ops);
+    st_pyr_r_frame_id_ = cur_.id;
+    st_pyr_r_levels_ = ml;
+}
+
 void System::stereo_depth(Features *f, const cv::Mat &left, const Frame *hint_frame)
 {
     const auto t0 = std::chrono::steady_clock::now();
@@ -165,7 +175,7 @@ void System::stereo_depth(Features *f, const cv::Mat &left, const Frame *hint_fr
     } else {
         kern::klt_build_pyr(left.data, left.cols, left.rows, (int)left.step, ml, &st_pyr_l_, count_ops);
     }
-    kern::klt_build_pyr(right_img_.data, right_img_.cols, right_img_.rows, (int)right_img_.step, ml, &st_pyr_r_, count_ops);
+    ensure_stereo_pyr_r(ml, count_ops);
 
     std::vector<int> ids;
     std::vector<cv::KeyPoint> kr;
@@ -681,7 +691,7 @@ bool System::stereo_klt_gate(const SE3 &Tp, SE3 *T_out)
         kern::klt_build_pyr(klt_cur_img_.data, klt_cur_img_.cols, klt_cur_img_.rows, (int)klt_cur_img_.step, ml, &st_pyr_l_, count_ops);
         pl_pyr = &st_pyr_l_;
     }
-    kern::klt_build_pyr(right_img_.data, right_img_.cols, right_img_.rows, (int)right_img_.step, ml, &st_pyr_r_, count_ops);
+    ensure_stereo_pyr_r(ml, count_ops);
 
     kern::KltOptions ko;
     ko.win = p_.stereo_win;

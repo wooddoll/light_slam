@@ -291,6 +291,7 @@ struct SystemParams {
     double loop_gba_prior_r = 2.0;    // soft PG pose prior rotation sigma (deg; 0 = off)
     double loop_gba_prior_p = 0.5;    // soft PG pose prior position sigma (m; 0 = off)
     std::string loop_gba_kernel = "f32";  // f32 (own Schur-PCG float32) | f64 (own double) | ceres
+    int loop_gba_dof = 6;                 // 6 = full SE(3) | 4 = gravity-aligned 4-DoF (t_xyz, world yaw)
     std::string map_save;
     std::string map_load;
     std::string pose_kernel = "ceres";  // M7 track.pose_kernel
@@ -301,7 +302,7 @@ struct SystemParams {
     double floor_margin = 0.15;         // below-floor reflection rejection margin (m)
     double floor_tol = 0.10;            // floor-band half-thickness for MIH/multi-desc isolation (m; 0 = reflection reject only)
     bool kf_cell_protect = false;       // protect loop_anchor and active covisible KFs during kfcull.cell_m eviction
-    bool front_grav_brief = false;      // gravity-aligned BRIEF patch rotation (0 = upright)
+    int front_grav_brief = 0;           // gravity-aligned BRIEF patch rotation (0 = upright, 1 = always, 2 = after vi_done only)
     bool track_dyn_mask = false;        // 8x6 grid clustered-outlier dynamic object masking (0 = off)
     double tri_rot_comp_px = 0.0;       // min rotation-compensated parallax (px) for triangulation (0 = off)
     bool tri_bearing_only = false;      // far/low-parallax points as bearing-only rotation constraints until promoted (0 = off)
@@ -678,6 +679,9 @@ private:
     double last_lidar_loop_t_ = -1e9;
     long n_lidar_scans_ = 0, n_lidar_icp_ok_ = 0, n_lidar_prior_used_ = 0, n_lidar_lost_rec_ = 0, n_lidar_loops_ = 0;
     kern::KltPyr st_pyr_l_, st_pyr_r_;             // stereo: left / right pyramids of a keyframe frame
+    long st_pyr_r_frame_id_ = -1;
+    int st_pyr_r_levels_ = -1;
+    void ensure_stereo_pyr_r(int ml, bool count_ops);
     cv::Mat klt_img_, klt_cur_img_;  // klt.gain: previous / current images
     cv::Mat normalize_brightness(const cv::Mat &in);
     float eq_hist_[256] = {};

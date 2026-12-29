@@ -1869,6 +1869,37 @@ void test_gba_kernel()
     EXPECT(max_c_f_d < 1e-3);
     std::printf("13 gba_kernel: cost ceres=%.3f f64=%.3f f32=%.3f, f64_vs_cer(c=%.2e m, cost=%.2e), f32_vs_f64(c=%.2e m, cost=%.2e)\n",
                 r_cer.cost1, r_f64.cost1, r_f32.cost1, max_c_d_cer, cost_rel_d, max_c_f_d, cost_rel_f);
+
+    // 4-DoF GBA (world yaw + xyz only): roll/pitch (R * e_z) strictly invariant, f32 matches f64, yaw+xyz recovered
+    GbaSnapshot base4 = base;
+    for (int k = 1; k < 6; k++) {
+        // Start from GT roll/pitch, perturb only world yaw and translation
+        const double dyaw = (k % 2 ? 0.03 : -0.025) * k * 0.3;
+        const Vec3 dt(0.02 * (k - 2), -0.015 * k, 0.01 * (k - 3));
+        base4.kfs[k].T_cw = SE3(sc.T_true[k].R * so3_exp(Vec3(0.0, 0.0, dyaw)), sc.T_true[k].t + dt);
+        base4.kfs[k].T_cw_orig = base4.kfs[k].T_cw;
+    }
+    GbaSnapshot s4_f64 = base4, s4_f32 = base4;
+    const BaStats r4_f64 = solve_snapshot_gba(&s4_f64, sc.cam, 5.991, 15, 2.0, 0.5, "f64", 4);
+    const BaStats r4_f32 = solve_snapshot_gba(&s4_f32, sc.cam, 5.991, 15, 2.0, 0.5, "f32", 4);
+    EXPECT(!r4_f64.rejected && !r4_f32.rejected);
+    EXPECT(r4_f64.cost1 < r4_f64.cost0 * 0.2);
+    EXPECT(r4_f32.cost1 < r4_f32.cost0 * 0.2);
+    double max_g_drift_d = 0.0, max_g_drift_f = 0.0, max_c4_fd = 0.0;
+    const Vec3 ez(0.0, 0.0, 1.0);
+    for (int k = 1; k < 6; k++) {
+        const Vec3 g0 = base4.kfs[k].T_cw.R * ez;
+        max_g_drift_d = std::max(max_g_drift_d, (s4_f64.kfs[k].T_cw.R * ez - g0).norm());
+        max_g_drift_f = std::max(max_g_drift_f, (s4_f32.kfs[k].T_cw.R * ez - g0).norm());
+        max_c4_fd = std::max(max_c4_fd, (s4_f32.kfs[k].T_cw.center() - s4_f64.kfs[k].T_cw.center()).norm());
+    }
+    const double cost4_rel_f = std::abs(r4_f32.cost1 - r4_f64.cost1) / std::max(1.0, r4_f64.cost1);
+    EXPECT(max_g_drift_d < 1e-12);
+    EXPECT(max_g_drift_f < 1e-5);
+    EXPECT(cost4_rel_f < 1e-3);
+    EXPECT(max_c4_fd < 1e-3);
+    std::printf("13 gba_kernel 4-DoF: cost0=%.3f f64=%.3f f32=%.3f, g_drift(d=%.2e, f=%.2e), f32_vs_f64(c=%.2e m, cost=%.2e)\n",
+                r4_f64.cost0, r4_f64.cost1, r4_f32.cost1, max_g_drift_d, max_g_drift_f, max_c4_fd, cost4_rel_f);
 }
 
 }  // namespace

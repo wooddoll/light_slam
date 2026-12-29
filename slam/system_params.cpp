@@ -56,6 +56,7 @@ void SystemParams::declare(Config *c)
     c->declare("ba.grid_depth_bal", "0", "dev_plan 2.10: interleave Middle & Far before Close in each ba.max_pts_grid 8x6 cell (1 = on)");
     c->declare("ba.grid_valid_roi", "0", "fit ba.max_pts_grid cells to the KB4 valid-circle bounding box instead of the full image (1 = on)");
     c->declare("ba.dogleg", "0", "Powell Dogleg trust-region BA solver (0 = LM, 1 = camera-space radius, 2 = full-space radius incl. points)");
+    c->declare("ba.inv_host_fix", "0", "ba.point=invdepth: screen candidate free host KFs by current reprojection error to mp->X (1 = on)");
     c->declare("track.pose_kernel", "ceres", "M7 pose-only solver: ceres | f64 | f32 | f32c (own kernel)");
     c->declare("track.pose_passes", "2", "pose-only outlier reclassification passes (default 2, ORB-SLAM3 = 4)");
     c->declare("klt.kernel", "opencv", "M7-6 KLT tracker: opencv | own (float32 IC-LK + Arena)");
@@ -71,7 +72,7 @@ void SystemParams::declare(Config *c)
     c->declare("klt.decay_flow_px", "10.0", "klt.decay_drop: minimum prev flow_p90 (px) required for preemptive KF");
     c->declare("klt.retry_min", "0", "retry own KLT once at klt.own_win_hi when raw successful tracks fall below this count (0 = off)");
     c->declare("front.feat_kernel", "opencv", "M7-7 GFTT+BRIEF extractor: opencv | own (float32/Arena active-octave)");
-    c->declare("front.grav_brief", "0", "gravity-aligned BRIEF patch rotation in own feat_kernel (0 = upright)");
+    c->declare("front.grav_brief", "0", "gravity-aligned BRIEF patch rotation in own feat_kernel (0 = upright, 1 = always, 2 = after vi_done only)");
     c->declare("track.dyn_mask", "0", "8x6 grid clustered-outlier dynamic object masking (1 = on)");
     c->declare("track.cov_radius", "0", "pose-covariance-scaled search_local radius (1 = on)");
     c->declare("track.svo_align", "0", "SVO sparse image alignment blur fallback: 0=off, 1=feature-verified, 2=+direct blur bridge");
@@ -380,6 +381,7 @@ void SystemParams::declare(Config *c)
     c->declare("loop.gba_prior_r", "2.0", "loop.gba: soft PG pose prior rotation sigma (deg; 0 = off)");
     c->declare("loop.gba_prior_p", "0.5", "loop.gba: soft PG pose prior position sigma (m; 0 = off)");
     c->declare("loop.gba_kernel", "f32", "loop.gba: solver kernel (f32 = own matrix-free Schur-PCG float32 | f64 | ceres)");
+    c->declare("loop.gba_dof", "6", "loop.gba: camera DoF in own gba_kernel (6 = full SE3, 4 = gravity-aligned t_xyz + world yaw)");
     // M6: tracking failure recovery (state/cov output, health gate, 4-DoF PnP reloc, submap split/merge)
     c->declare("out.state", "0", "M6: write per-frame state.csv with status flag, submap_id, coast_s, pose, 6-DoF std");
     c->declare("track.coast_output", "0", "M6: output IMU-propagated pose during State::Lost within track.vi_coast_s");
@@ -512,6 +514,7 @@ SystemParams SystemParams::from(const Config &c)
     p.ba.grid_depth_bal = c.integer("ba.grid_depth_bal") != 0;
     p.ba.grid_valid_roi = c.integer("ba.grid_valid_roi") != 0;
     p.ba.dogleg = c.integer("ba.dogleg");
+    p.ba.inv_host_fix = c.integer("ba.inv_host_fix") != 0;
     p.pose_kernel = c.str("track.pose_kernel");
     p.track_pose_passes = std::max(1, c.integer("track.pose_passes"));
     for (const std::string *k : {&p.ba.kernel, &p.pose_kernel})
@@ -535,7 +538,7 @@ SystemParams SystemParams::from(const Config &c)
     p.gftt_p.kernel = c.str("front.feat_kernel");
     if (p.gftt_p.kernel != "opencv" && p.gftt_p.kernel != "own") throw std::runtime_error("front.feat_kernel: opencv | own");
     p.gftt_p.count_ops = (p.ba.kernel == "f32c" || p.pose_kernel == "f32c");
-    p.front_grav_brief = c.integer("front.grav_brief") != 0;
+    p.front_grav_brief = std::max(0, c.integer("front.grav_brief"));
     p.track_dyn_mask = c.integer("track.dyn_mask") != 0;
     p.track_cov_radius = c.integer("track.cov_radius") != 0;
     p.track_svo_align = c.integer("track.svo_align");
@@ -664,6 +667,9 @@ SystemParams SystemParams::from(const Config &c)
     p.loop_gba_kernel = c.str("loop.gba_kernel");
     if (p.loop_gba_kernel != "f32" && p.loop_gba_kernel != "f64" && p.loop_gba_kernel != "ceres")
         throw std::runtime_error("loop.gba_kernel: f32 | f64 | ceres");
+    p.loop_gba_dof = c.integer("loop.gba_dof");
+    if (p.loop_gba_dof != 4 && p.loop_gba_dof != 6)
+        throw std::runtime_error("loop.gba_dof: 4 | 6");
     p.map_save = c.str("map.save");
     p.map_load = c.str("map.load");
     p.wheel_enable = c.integer("wheel.enable") != 0;

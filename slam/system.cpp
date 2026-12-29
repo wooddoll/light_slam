@@ -1568,6 +1568,8 @@ void System::reset(const std::string &reason)
     wb_active_ = false;
     wb_seed_valid_ = false;
     wb_last_bridge_t_ = -1e18;
+    st_pyr_r_frame_id_ = -1;
+    st_pyr_r_levels_ = -1;
     lost_count_ = 0;
     n_suspect_ = 0;
     vi_done_ = false;

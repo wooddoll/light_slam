@@ -56,6 +56,8 @@ struct BaParams {
     bool grid_valid_roi = false;  // fit the 8x6 grid to the valid circular camera-mask bounds
     // Powell Dogleg trust-region solver (reuses Schur/LDLT on rejected steps; default off = LM)
     int dogleg = 0;  // 1 = camera-space trust region, 2 = full-space (points inside the radius)
+    // Screen invdepth host KF by current reprojection error to mp->X (prevents outlier host poisoning)
+    bool inv_host_fix = false;
 };
 
 // IMU factors in the local BA (M3 step 4, after the visual-inertial alignment): every free
@@ -204,7 +206,8 @@ struct GbaSnapshot {
 // Solve a value-copied Full Global BA snapshot.
 // kernel: "f32" (own matrix-free Schur-PCG float32, DSP target) | "f64" (own double) | "ceres" (SPARSE_SCHUR).
 BaStats solve_snapshot_gba(GbaSnapshot *snap, const PinholeCamera &cam, double huber2, int max_iters,
-                           double prior_r_deg = 2.0, double prior_p_m = 0.5, const std::string &kernel = "f32");
+                           double prior_r_deg = 2.0, double prior_p_m = 0.5, const std::string &kernel = "f32",
+                           int cam_dof = 6);
 
 }  // namespace ls
 #endif

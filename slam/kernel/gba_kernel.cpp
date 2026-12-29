@@ -175,9 +175,12 @@ double eval_cost(const std::vector<CamState<T>> &cams, const std::vector<T> &pts
 
 }  // namespace
 
-template <class T>
-KGbaResult gba_solve(KGbaProblem &prob, const KGbaOptions &opt)
+template <class T, int CDOF>
+KGbaResult gba_solve_impl(KGbaProblem &prob, const KGbaOptions &opt)
 {
+    static_assert(CDOF == 6 || CDOF == 4, "cam_dof must be 4 or 6");
+    constexpr int CBLK = CDOF * CDOF;
+    constexpr int EBLK = CDOF * 3;
     KGbaResult res;
     const int nc = (int)prob.cams.size();
     const int np = (int)prob.pts.size();
@@ -256,29 +259,29 @@ KGbaResult gba_solve(KGbaProblem &prob, const KGbaOptions &opt)
     const T wr = T(prob.prior_wr), wp = T(prob.prior_wp);
 
     // DDR working buffers: O(nf + np + n_valid_obs)
-    std::vector<T> Hcc(36 * nf);           // 6x6 per free camera (undamped)
-    std::vector<T> gc(6 * nf);             // RHS (-J^T w r) per free camera
-    std::vector<T> Hpp(6 * np);            // symmetric 3x3 per point (undamped)
-    std::vector<T> gp(3 * np);             // RHS per point
-    std::vector<T> E(18 * n_valid_obs);    // 6x3 cross block per obs (only used when free_idx >= 0)
+    std::vector<T> Hcc(CBLK * nf);           // CDOF x CDOF per free camera (undamped)
+    std::vector<T> gc(CDOF * nf);            // RHS (-J^T w r) per free camera
+    std::vector<T> Hpp(6 * np);              // symmetric 3x3 per point (undamped)
+    std::vector<T> gp(3 * np);               // RHS per point
+    std::vector<T> E(EBLK * n_valid_obs);    // CDOF x 3 cross block per obs (only used when free_idx >= 0)
     std::vector<uint8_t> obs_ok(n_valid_obs, 0);
 
     // Damped / Schur-PCG buffers
-    std::vector<T> Cinv(6 * np);           // inverse damped 3x3 per point
+    std::vector<T> Cinv(6 * np);             // inverse damped 3x3 per point
     std::vector<uint8_t> pt_ok(np, 0);
-    std::vector<T> Hcc_d(36 * nf);         // damped 6x6 per free camera
-    std::vector<T> D_schur(36 * nf);       // factored 6x6 Schur-Jacobi preconditioner per free camera
-    std::vector<T> D_invd(6 * nf);         // LDLT inv_d per free camera
-    std::vector<T> b_schur(6 * nf);        // Schur RHS
-    std::vector<T> pcg_x(6 * nf), pcg_r(6 * nf), pcg_z(6 * nf), pcg_p(6 * nf), pcg_Ap(6 * nf);
+    std::vector<T> Hcc_d(CBLK * nf);         // damped CDOF x CDOF per free camera
+    std::vector<T> D_schur(CBLK * nf);       // factored CDOF x CDOF Schur-Jacobi preconditioner per free camera
+    std::vector<T> D_invd(CDOF * nf);        // LDLT inv_d per free camera
+    std::vector<T> b_schur(CDOF * nf);       // Schur RHS
+    std::vector<T> pcg_x(CDOF * nf), pcg_r(CDOF * nf), pcg_z(CDOF * nf), pcg_p(CDOF * nf), pcg_Ap(CDOF * nf);
     std::vector<T> dx_p(3 * np);
 
     std::vector<CamState<T>> trial_cams(nc);
     std::vector<T> trial_pts(3 * np);
 
-    res.idm_bytes = (size_t)nf * (36 * 2 + 6 * 7) * sizeof(T);
+    res.idm_bytes = (size_t)nf * (CBLK * 2 + CDOF * 7) * sizeof(T);
     res.work_bytes = res.idm_bytes + (size_t)np * (6 * 2 + 3 * 3) * sizeof(T) +
-                     (size_t)n_valid_obs * (18 * sizeof(T) + sizeof(ObsData<T>) + 1);
+                     (size_t)n_valid_obs * (EBLK * sizeof(T) + sizeof(ObsData<T>) + 1);
 
     double cost = eval_cost(cams, pts, pt_off, obs, prob.spherical, fx, fy, cx, cy, huber, wr, wp, nullptr);
     res.cost0 = cost;
@@ -347,29 +350,36 @@ KGbaResult gba_solve(KGbaProblem &prob, const KGbaOptions &opt)
                     const int fi = o.free_idx;
                     if (fi < 0) continue;
 
-                    // Jc (2x6) = [J_proj, -Jp * skew(X)]
-                    T Jc[12];
-                    Jc[0] = j00; Jc[1] = j01; Jc[2] = j02;
-                    Jc[3] = Jp[2] * X[1] - Jp[1] * X[2];
-                    Jc[4] = Jp[0] * X[2] - Jp[2] * X[0];
-                    Jc[5] = Jp[1] * X[0] - Jp[0] * X[1];
-                    Jc[6] = j10; Jc[7] = j11; Jc[8] = j12;
-                    Jc[9]  = Jp[5] * X[1] - Jp[4] * X[2];
-                    Jc[10] = Jp[3] * X[2] - Jp[5] * X[0];
-                    Jc[11] = Jp[4] * X[0] - Jp[3] * X[1];
-
-                    T *Hc = &Hcc[36 * fi];
-                    T *bc = &gc[6 * fi];
-                    for (int a = 0; a < 6; a++) {
-                        bc[a] -= w * (Jc[a] * r0 + Jc[6 + a] * r1);
-                        for (int b = a; b < 6; b++)
-                            Hc[6 * a + b] += w * (Jc[a] * Jc[b] + Jc[6 + a] * Jc[6 + b]);
+                    // Jc (2 x CDOF): [J_proj, -Jp * skew(X)] (4-DoF keeps [dt_xyz, world dtheta_z])
+                    T Jc[2 * CDOF];
+                    if constexpr (CDOF == 6) {
+                        Jc[0] = j00; Jc[1] = j01; Jc[2] = j02;
+                        Jc[3] = Jp[2] * X[1] - Jp[1] * X[2];
+                        Jc[4] = Jp[0] * X[2] - Jp[2] * X[0];
+                        Jc[5] = Jp[1] * X[0] - Jp[0] * X[1];
+                        Jc[6] = j10; Jc[7] = j11; Jc[8] = j12;
+                        Jc[9]  = Jp[5] * X[1] - Jp[4] * X[2];
+                        Jc[10] = Jp[3] * X[2] - Jp[5] * X[0];
+                        Jc[11] = Jp[4] * X[0] - Jp[3] * X[1];
+                    } else {
+                        Jc[0] = j00; Jc[1] = j01; Jc[2] = j02;
+                        Jc[3] = Jp[1] * X[0] - Jp[0] * X[1];
+                        Jc[4] = j10; Jc[5] = j11; Jc[6] = j12;
+                        Jc[7] = Jp[4] * X[0] - Jp[3] * X[1];
                     }
-                    // E[oi] (6x3) = Jc^T w Jp
-                    T *Eo = &E[18 * oi];
-                    for (int a = 0; a < 6; a++)
+
+                    T *Hc = &Hcc[CBLK * fi];
+                    T *bc = &gc[CDOF * fi];
+                    for (int a = 0; a < CDOF; a++) {
+                        bc[a] -= w * (Jc[a] * r0 + Jc[CDOF + a] * r1);
+                        for (int b = a; b < CDOF; b++)
+                            Hc[CDOF * a + b] += w * (Jc[a] * Jc[b] + Jc[CDOF + a] * Jc[CDOF + b]);
+                    }
+                    // E[oi] (CDOF x 3) = Jc^T w Jp
+                    T *Eo = &E[EBLK * oi];
+                    for (int a = 0; a < CDOF; a++)
                         for (int b = 0; b < 3; b++)
-                            Eo[3 * a + b] = w * (Jc[a] * Jp[b] + Jc[6 + a] * Jp[3 + b]);
+                            Eo[3 * a + b] = w * (Jc[a] * Jp[b] + Jc[CDOF + a] * Jp[3 + b]);
                 }
             }
 
@@ -389,40 +399,67 @@ KGbaResult gba_solve(KGbaProblem &prob, const KGbaOptions &opt)
                     skew(er, E_sk);
                     skew(center, C_sk);
 
-                    // Jr (3x3 in cols 3..5) = wr * (I + 0.5 * skew(er))
-                    T Jr[9];
-                    for (int k = 0; k < 9; k++) Jr[k] = wr * (T((k % 4 == 0) ? 1.0 : 0.0) + T(0.5) * E_sk[k]);
-                    // Jp_pr (3x6) = [-wp * R^T, wp * skew(center)]
-                    T Jpr[18];
-                    for (int a = 0; a < 3; a++) {
-                        for (int b = 0; b < 3; b++) {
-                            Jpr[6 * a + b] = -wp * c.R[3 * b + a];
-                            Jpr[6 * a + 3 + b] = wp * C_sk[3 * a + b];
+                    T *Hc = &Hcc[CBLK * fi];
+                    T *bc = &gc[CDOF * fi];
+                    if constexpr (CDOF == 6) {
+                        // Jr (3x3 in cols 3..5) = wr * (I + 0.5 * skew(er))
+                        T Jr[9];
+                        for (int k = 0; k < 9; k++) Jr[k] = wr * (T((k % 4 == 0) ? 1.0 : 0.0) + T(0.5) * E_sk[k]);
+                        // Jp_pr (3x6) = [-wp * R^T, wp * skew(center)]
+                        T Jpr[18];
+                        for (int a = 0; a < 3; a++) {
+                            for (int b = 0; b < 3; b++) {
+                                Jpr[6 * a + b] = -wp * c.R[3 * b + a];
+                                Jpr[6 * a + 3 + b] = wp * C_sk[3 * a + b];
+                            }
                         }
-                    }
-
-                    T *Hc = &Hcc[36 * fi];
-                    T *bc = &gc[6 * fi];
-                    // Rotation prior (cols 3..5)
-                    for (int a = 0; a < 3; a++) {
-                        T s = T(0.0);
-                        for (int r = 0; r < 3; r++) s += Jr[3 * r + a] * (wr * er[r]);
-                        bc[3 + a] -= s;
-                        for (int b = a; b < 3; b++) {
-                            T h = T(0.0);
-                            for (int r = 0; r < 3; r++) h += Jr[3 * r + a] * Jr[3 * r + b];
-                            Hc[6 * (3 + a) + (3 + b)] += h;
+                        // Rotation prior (cols 3..5)
+                        for (int a = 0; a < 3; a++) {
+                            T s = T(0.0);
+                            for (int r = 0; r < 3; r++) s += Jr[3 * r + a] * (wr * er[r]);
+                            bc[3 + a] -= s;
+                            for (int b = a; b < 3; b++) {
+                                T h = T(0.0);
+                                for (int r = 0; r < 3; r++) h += Jr[3 * r + a] * Jr[3 * r + b];
+                                Hc[6 * (3 + a) + (3 + b)] += h;
+                            }
                         }
-                    }
-                    // Position prior (cols 0..5)
-                    for (int a = 0; a < 6; a++) {
-                        T s = T(0.0);
-                        for (int r = 0; r < 3; r++) s += Jpr[6 * r + a] * (wp * ec[r]);
-                        bc[a] -= s;
-                        for (int b = a; b < 6; b++) {
-                            T h = T(0.0);
-                            for (int r = 0; r < 3; r++) h += Jpr[6 * r + a] * Jpr[6 * r + b];
-                            Hc[6 * a + b] += h;
+                        // Position prior (cols 0..5)
+                        for (int a = 0; a < 6; a++) {
+                            T s = T(0.0);
+                            for (int r = 0; r < 3; r++) s += Jpr[6 * r + a] * (wp * ec[r]);
+                            bc[a] -= s;
+                            for (int b = a; b < 6; b++) {
+                                T h = T(0.0);
+                                for (int r = 0; r < 3; r++) h += Jpr[6 * r + a] * Jpr[6 * r + b];
+                                Hc[6 * a + b] += h;
+                            }
+                        }
+                    } else {
+                        // 4-DoF: rotation prior on world yaw col 3 = Jr[:, 2] = wr * [0.5*er[1], -0.5*er[0], 1]
+                        const T jrz[3] = {wr * T(0.5) * E_sk[2], wr * T(0.5) * E_sk[5], wr};
+                        T sr = T(0.0), hr = T(0.0);
+                        for (int r = 0; r < 3; r++) {
+                            sr += jrz[r] * (wr * er[r]);
+                            hr += jrz[r] * jrz[r];
+                        }
+                        bc[3] -= sr;
+                        Hc[4 * 3 + 3] += hr;
+                        // Position prior (3x4): [-wp * R^T, wp * skew(center)[:, 2]]
+                        T Jpr[12];
+                        for (int a = 0; a < 3; a++) {
+                            for (int b = 0; b < 3; b++) Jpr[4 * a + b] = -wp * c.R[3 * b + a];
+                            Jpr[4 * a + 3] = wp * C_sk[3 * a + 2];
+                        }
+                        for (int a = 0; a < 4; a++) {
+                            T s = T(0.0);
+                            for (int r = 0; r < 3; r++) s += Jpr[4 * r + a] * (wp * ec[r]);
+                            bc[a] -= s;
+                            for (int b = a; b < 4; b++) {
+                                T h = T(0.0);
+                                for (int r = 0; r < 3; r++) h += Jpr[4 * r + a] * Jpr[4 * r + b];
+                                Hc[4 * a + b] += h;
+                            }
                         }
                     }
                 }
@@ -430,9 +467,9 @@ KGbaResult gba_solve(KGbaProblem &prob, const KGbaOptions &opt)
 
             // Fill lower triangles of Hcc
             for (int fi = 0; fi < nf; fi++) {
-                T *Hc = &Hcc[36 * fi];
-                for (int a = 0; a < 6; a++)
-                    for (int b = 0; b < a; b++) Hc[6 * a + b] = Hc[6 * b + a];
+                T *Hc = &Hcc[CBLK * fi];
+                for (int a = 0; a < CDOF; a++)
+                    for (int b = 0; b < a; b++) Hc[CDOF * a + b] = Hc[CDOF * b + a];
             }
             need_lin = false;
         }
@@ -448,15 +485,15 @@ KGbaResult gba_solve(KGbaProblem &prob, const KGbaOptions &opt)
             pt_ok[p] = sym3_inv(Hd, &Cinv[6 * p]) ? 1 : 0;
         }
 
-        // 2) Build damped Hcc_d, Schur RHS b_schur, and 6x6 Schur-Jacobi preconditioner D_schur
+        // 2) Build damped Hcc_d, Schur RHS b_schur, and CDOF x CDOF Schur-Jacobi preconditioner D_schur
         for (int fi = 0; fi < nf; fi++) {
-            const T *Hc = &Hcc[36 * fi];
-            T *Hd = &Hcc_d[36 * fi];
-            T *Ds = &D_schur[36 * fi];
-            for (int k = 0; k < 36; k++) Hd[k] = Hc[k];
-            for (int a = 0; a < 6; a++) Hd[6 * a + a] += lam * clamp_diag(Hc[6 * a + a]);
-            for (int k = 0; k < 36; k++) Ds[k] = Hd[k];
-            for (int a = 0; a < 6; a++) b_schur[6 * fi + a] = gc[6 * fi + a];
+            const T *Hc = &Hcc[CBLK * fi];
+            T *Hd = &Hcc_d[CBLK * fi];
+            T *Ds = &D_schur[CBLK * fi];
+            for (int k = 0; k < CBLK; k++) Hd[k] = Hc[k];
+            for (int a = 0; a < CDOF; a++) Hd[CDOF * a + a] += lam * clamp_diag(Hc[CDOF * a + a]);
+            for (int k = 0; k < CBLK; k++) Ds[k] = Hd[k];
+            for (int a = 0; a < CDOF; a++) b_schur[CDOF * fi + a] = gc[CDOF * fi + a];
         }
 
         for (int p = 0; p < np; p++) {
@@ -468,12 +505,12 @@ KGbaResult gba_solve(KGbaProblem &prob, const KGbaOptions &opt)
                 if (!obs_ok[oi]) continue;
                 const int fi = obs[oi].free_idx;
                 if (fi < 0) continue;
-                const T *Eo = &E[18 * oi];
-                T *bs = &b_schur[6 * fi];
-                T *Ds = &D_schur[36 * fi];
-                // tmp = Eo * Ci (6x3)
-                T EC[18];
-                for (int a = 0; a < 6; a++) {
+                const T *Eo = &E[EBLK * oi];
+                T *bs = &b_schur[CDOF * fi];
+                T *Ds = &D_schur[CBLK * fi];
+                // tmp = Eo * Ci (CDOF x 3)
+                T EC[EBLK];
+                for (int a = 0; a < CDOF; a++) {
                     const T e0 = Eo[3 * a], e1 = Eo[3 * a + 1], e2 = Eo[3 * a + 2];
                     bs[a] -= e0 * Cg[0] + e1 * Cg[1] + e2 * Cg[2];
                     EC[3 * a + 0] = e0 * Ci[0] + e1 * Ci[1] + e2 * Ci[2];
@@ -481,25 +518,25 @@ KGbaResult gba_solve(KGbaProblem &prob, const KGbaOptions &opt)
                     EC[3 * a + 2] = e0 * Ci[2] + e1 * Ci[4] + e2 * Ci[5];
                 }
                 // Ds -= EC * Eo^T (upper triangle)
-                for (int a = 0; a < 6; a++) {
-                    for (int b = a; b < 6; b++) {
-                        Ds[6 * a + b] -= EC[3 * a] * Eo[3 * b] + EC[3 * a + 1] * Eo[3 * b + 1] +
-                                         EC[3 * a + 2] * Eo[3 * b + 2];
+                for (int a = 0; a < CDOF; a++) {
+                    for (int b = a; b < CDOF; b++) {
+                        Ds[CDOF * a + b] -= EC[3 * a] * Eo[3 * b] + EC[3 * a + 1] * Eo[3 * b + 1] +
+                                            EC[3 * a + 2] * Eo[3 * b + 2];
                     }
                 }
             }
         }
 
-        // Factor 6x6 Schur-Jacobi blocks (fallback to damped Hcc_d block if indefinite)
+        // Factor CDOF x CDOF Schur-Jacobi blocks (fallback to damped Hcc_d block if indefinite)
         for (int fi = 0; fi < nf; fi++) {
-            T *Ds = &D_schur[36 * fi];
-            T tmp6[6], d6[6];
-            if (ldlt_factor(6, Ds, &D_invd[6 * fi], tmp6, d6) != 0) {
-                const T *Hd = &Hcc_d[36 * fi];
-                for (int k = 0; k < 36; k++) Ds[k] = Hd[k];
-                if (ldlt_factor(6, Ds, &D_invd[6 * fi], tmp6, d6) != 0) {
-                    for (int k = 0; k < 36; k++) Ds[k] = T(0.0);
-                    for (int a = 0; a < 6; a++) D_invd[6 * fi + a] = T(1.0) / clamp_diag(Hd[6 * a + a]);
+            T *Ds = &D_schur[CBLK * fi];
+            T tmpc[CDOF], dc_buf[CDOF];
+            if (ldlt_factor(CDOF, Ds, &D_invd[CDOF * fi], tmpc, dc_buf) != 0) {
+                const T *Hd = &Hcc_d[CBLK * fi];
+                for (int k = 0; k < CBLK; k++) Ds[k] = Hd[k];
+                if (ldlt_factor(CDOF, Ds, &D_invd[CDOF * fi], tmpc, dc_buf) != 0) {
+                    for (int k = 0; k < CBLK; k++) Ds[k] = T(0.0);
+                    for (int a = 0; a < CDOF; a++) D_invd[CDOF * fi + a] = T(1.0) / clamp_diag(Hd[CDOF * a + a]);
                 }
             }
         }
@@ -507,12 +544,12 @@ KGbaResult gba_solve(KGbaProblem &prob, const KGbaOptions &opt)
         // Matrix-free Schur matvec: y = (Hcc_d - E C^-1 E^T) x
         auto apply_S = [&](const std::vector<T> &x, std::vector<T> &y) {
             for (int fi = 0; fi < nf; fi++) {
-                const T *Hd = &Hcc_d[36 * fi];
-                const T *xi = &x[6 * fi];
-                T *yi = &y[6 * fi];
-                for (int a = 0; a < 6; a++) {
+                const T *Hd = &Hcc_d[CBLK * fi];
+                const T *xi = &x[CDOF * fi];
+                T *yi = &y[CDOF * fi];
+                for (int a = 0; a < CDOF; a++) {
                     T s = T(0.0);
-                    for (int b = 0; b < 6; b++) s += Hd[6 * a + b] * xi[b];
+                    for (int b = 0; b < CDOF; b++) s += Hd[CDOF * a + b] * xi[b];
                     yi[a] = s;
                 }
             }
@@ -523,9 +560,9 @@ KGbaResult gba_solve(KGbaProblem &prob, const KGbaOptions &opt)
                     if (!obs_ok[oi]) continue;
                     const int fi = obs[oi].free_idx;
                     if (fi < 0) continue;
-                    const T *Eo = &E[18 * oi];
-                    const T *xi = &x[6 * fi];
-                    for (int a = 0; a < 6; a++) {
+                    const T *Eo = &E[EBLK * oi];
+                    const T *xi = &x[CDOF * fi];
+                    for (int a = 0; a < CDOF; a++) {
                         const T xa = xi[a];
                         u[0] += Eo[3 * a + 0] * xa;
                         u[1] += Eo[3 * a + 1] * xa;
@@ -538,9 +575,9 @@ KGbaResult gba_solve(KGbaProblem &prob, const KGbaOptions &opt)
                     if (!obs_ok[oi]) continue;
                     const int fi = obs[oi].free_idx;
                     if (fi < 0) continue;
-                    const T *Eo = &E[18 * oi];
-                    T *yi = &y[6 * fi];
-                    for (int a = 0; a < 6; a++)
+                    const T *Eo = &E[EBLK * oi];
+                    T *yi = &y[CDOF * fi];
+                    for (int a = 0; a < CDOF; a++)
                         yi[a] -= Eo[3 * a] * v[0] + Eo[3 * a + 1] * v[1] + Eo[3 * a + 2] * v[2];
                 }
             }
@@ -548,14 +585,14 @@ KGbaResult gba_solve(KGbaProblem &prob, const KGbaOptions &opt)
 
         auto apply_M = [&](const std::vector<T> &r, std::vector<T> &z) {
             for (int fi = 0; fi < nf; fi++) {
-                T *zi = &z[6 * fi];
-                for (int a = 0; a < 6; a++) zi[a] = r[6 * fi + a];
-                ldlt_solve(6, &D_schur[36 * fi], &D_invd[6 * fi], zi);
+                T *zi = &z[CDOF * fi];
+                for (int a = 0; a < CDOF; a++) zi[a] = r[CDOF * fi + a];
+                ldlt_solve(CDOF, &D_schur[CBLK * fi], &D_invd[CDOF * fi], zi);
             }
         };
 
         // 3) Preconditioned Conjugate Gradient (double dot products for stability in float32)
-        const int ncam_dim = 6 * nf;
+        const int ncam_dim = CDOF * nf;
         std::fill(pcg_x.begin(), pcg_x.end(), T(0.0));
         pcg_r = b_schur;
         double b_norm2 = 0.0;
@@ -606,9 +643,9 @@ KGbaResult gba_solve(KGbaProblem &prob, const KGbaOptions &opt)
                 if (!obs_ok[oi]) continue;
                 const int fi = obs[oi].free_idx;
                 if (fi < 0) continue;
-                const T *Eo = &E[18 * oi];
-                const T *xi = &pcg_x[6 * fi];
-                for (int a = 0; a < 6; a++) {
+                const T *Eo = &E[EBLK * oi];
+                const T *xi = &pcg_x[CDOF * fi];
+                for (int a = 0; a < CDOF; a++) {
                     const T xa = xi[a];
                     rhs[0] -= Eo[3 * a + 0] * xa;
                     rhs[1] -= Eo[3 * a + 1] * xa;
@@ -621,11 +658,11 @@ KGbaResult gba_solve(KGbaProblem &prob, const KGbaOptions &opt)
         // Model decrease: 0.5 * (dx^T (g + lam * D * dx))
         double model_dec = 0.0;
         for (int fi = 0; fi < nf; fi++) {
-            const T *Hc = &Hcc[36 * fi];
-            for (int a = 0; a < 6; a++) {
-                const double x = (double)pcg_x[6 * fi + a];
-                const double d = (double)(lam * clamp_diag(Hc[6 * a + a]));
-                model_dec += x * ((double)gc[6 * fi + a] + d * x);
+            const T *Hc = &Hcc[CBLK * fi];
+            for (int a = 0; a < CDOF; a++) {
+                const double x = (double)pcg_x[CDOF * fi + a];
+                const double d = (double)(lam * clamp_diag(Hc[CDOF * a + a]));
+                model_dec += x * ((double)gc[CDOF * fi + a] + d * x);
             }
         }
         for (int p = 0; p < np; p++) {
@@ -645,14 +682,19 @@ KGbaResult gba_solve(KGbaProblem &prob, const KGbaOptions &opt)
         for (int i = 0; i < nc; i++) {
             const int fi = trial_cams[i].free_idx;
             if (fi < 0) continue;
-            const T *dx = &pcg_x[6 * fi];
-            for (int a = 0; a < 6; a++)
+            const T *dx = &pcg_x[CDOF * fi];
+            for (int a = 0; a < CDOF; a++)
                 if (!is_finite(dx[a])) finite_step = false;
             if (!finite_step) break;
             trial_cams[i].t[0] += dx[0];
             trial_cams[i].t[1] += dx[1];
             trial_cams[i].t[2] += dx[2];
-            rotate_right(trial_cams[i].R, dx + 3);
+            if constexpr (CDOF == 6) {
+                rotate_right(trial_cams[i].R, dx + 3);
+            } else {
+                const T dth[3] = {T(0.0), T(0.0), dx[3]};
+                rotate_right(trial_cams[i].R, dth);
+            }
         }
         for (int i = 0; i < 3 * np && finite_step; i++) {
             if (!is_finite(dx_p[i])) finite_step = false;
@@ -715,6 +757,13 @@ KGbaResult gba_solve(KGbaProblem &prob, const KGbaOptions &opt)
         }
     }
     return res;
+}
+
+template <class T>
+KGbaResult gba_solve(KGbaProblem &prob, const KGbaOptions &opt)
+{
+    if (opt.cam_dof == 4) return gba_solve_impl<T, 4>(prob, opt);
+    return gba_solve_impl<T, 6>(prob, opt);
 }
 
 template KGbaResult gba_solve<float>(KGbaProblem &, const KGbaOptions &);
