@@ -102,12 +102,12 @@ void System::loop_step(KeyFrame *kf)
         const auto &front = loop_pending_kfs_.front();
         if (cur_idx - front.first < p_.loop_min_kf_gap) break;
         if (kf->t - front.second->t < p_.loop_min_time_gap) break;
-        if (front.second && !front.second->bad) loop_mih_.add_keyframe(front.second);
+        if (front.second && !front.second->bad && !front.second->loop_skip) loop_mih_.add_keyframe(front.second);
         loop_pending_kfs_.pop_front();
     }
 
     // Search for loop candidates only if the MIH index has eligible old keyframes.
-    const bool do_search = !loop_mih_.empty() && cur_idx >= p_.loop_min_kf_gap &&
+    const bool do_search = !kf->loop_skip && !loop_mih_.empty() && cur_idx >= p_.loop_min_kf_gap &&
                            (p_.loop_every <= 1 || loop_cand_streak_ > 0 ||
                             ((cur_idx - p_.loop_min_kf_gap) % p_.loop_every == 0));
     if (do_search) {

@@ -84,6 +84,7 @@ public:
     long local_ba_for = -1, fixed_ba_for = -1, local_track_for = -1, fuse_for = -1;
     // visual-inertial state (vi.init, M3): world velocity (m/s), biases; valid after the alignment
     bool has_imu = false;
+    bool loop_skip = false;  // created shortly after a wheel-bridge bootstrap: kept out of loop search and the MIH index
     bool imu_break = false;  // do not link an IMU factor to the temporal predecessor (e.g. after relocalization)
     bool imu_gap = false;    // created right after a gap > vi.ba_max_dt (pending short-interval velocity init)
     bool imu_after_gap = false;  // first normal KF after an imu_gap KF (for optional local covariance relaxation)

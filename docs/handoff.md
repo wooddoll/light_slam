@@ -108,6 +108,7 @@
 | `tools/cidsims_to_asl.py` | CID-SIMS zip → ASL 변환 |
 | `tools/scale_track.py`, `depth_check.py`, `feat_overlap.py`, `desc_match.py`, `seq_stats.py`, `still_sharpness.py` | 진단·오프라인 분석(M1~M2) |
 | `tools/loop_check.py` | 루프 GT 오수락 집계(0.3 m / 5°) |
+| `tools/win_ate.py` | 20 s 창 SE3+스케일 정렬 ATE (`eval.py ate6`의 구간 길이 편향 보정) |
 | `tools/m6_summary.py`, `m7_profile.py`, `zupt_check.py`, `check_m0.py`, `orb_final_to_tum.py` | M6 시나리오 요약, M7 단계별 시간·연산 프로파일, ZUPT 진단, M0 자체 점검, ORB-SLAM3 결과 변환 |
 | `tests/test_m0`, `test_m1`, `test_m3` ~ `test_m7` | 단위 테스트 7개(`ctest`). `test_m3`는 사전적분, 정렬, `ImuCost`·`PosePriorCost` 야코비안(수치 미분 대조), EuRoC 실데이터 일관성(`LS_DATA` 필요). `test_m5`는 지도 저장·로드와 손상 파일 거부, `test_m7`은 자체 커널 |
 | `config/` | 공식 테스트 기준선 `uav_imu_mono.cfg` · `ugv_wheel_imu_mono.cfg` 및 센서 파생 `uav_imu_{stereo,mono_tof}.cfg` · `ugv_wheel_imu_{stereo,tof,lidar}.cfg`. 과거 마일스톤 기준선·상속 체인용 `m2_gftt.cfg`~`m7_{euroc,robot,robot_wheel}.cfg`, `seg_init.txt` |

@@ -769,7 +769,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                             wb_seed_valid_ = true;
                         } else {
                             const double base_m = (cam_c - wb_seed_Tcw_.center()).norm();
-                            if (base_m >= 0.08) {
+                            if (base_m >= p_.track_wheel_bridge_base) {
                                 KeyFrame tmp1, tmp2;
                                 tmp1.t = wb_seed_t_, tmp1.T_cw = wb_seed_Tcw_, tmp1.f = wb_seed_f_;
                                 tmp1.mps.assign(wb_seed_f_->size(), nullptr);
@@ -811,7 +811,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                                     ? std::sqrt(std::max(0.0, su2 / n_tri - (su / n_tri) * (su / n_tri) +
                                                               sv2 / n_tri - (sv / n_tri) * (sv / n_tri)))
                                     : 0.0;
-                                if (n_tri >= 65 && spread >= 40.0) {
+                                if (n_tri >= p_.track_wheel_bridge_tri && spread >= 40.0) {
                                     KeyFrame *kf1 = map_.new_keyframe();
                                     kf1->frame_id = cur_.id - 1;
                                     kf1->t = wb_seed_t_;
@@ -820,6 +820,8 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                                     kf1->lineage = ref_kf_ ? ref_kf_->lineage : 0;
                                     kf1->mps.assign(wb_seed_f_->size(), nullptr);
                                     kf1->imu_break = true;
+                                    kf1->loop_skip = p_.track_wheel_bridge_noloop_s > 0.0;
+                                    if (p_.track_wheel_bridge_noloop_s > 0.0) wb_noloop_until_ = cur_.t + p_.track_wheel_bridge_noloop_s;
                                     kf1->has_imu = true;
                                     kf1->ba = wb_ba_;
                                     kf1->bg = wb_bg_;

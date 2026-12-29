@@ -371,6 +371,9 @@ struct SystemParams {
     double wheel_rel_aniso_rot_k = 0.0;   // extra lateral sigma per rot_rad * max(dist, 0.25) when anisotropic
     bool track_wheel_pred = false;    // after vi.init: motion model = wheel-gyro dead reckoning
     double track_wheel_bridge_s = 0.0;  // > 0: slip-free wheel+gyro kinematic bridge duration in State::Lost (s)
+    double track_wheel_bridge_base = 0.08; // min wheel-metric baseline (m) between the two bootstrap frames
+    int track_wheel_bridge_tri = 65;       // min triangulated points of the wheel bridge bootstrap
+    double track_wheel_bridge_noloop_s = 0.0; // keyframes within this many seconds after a bootstrap skip loop closure (0 = off)
     double track_wheel_bridge_lap = 50.0; // min 4x4 Laplacian variance for sharp bootstrap frames in wheel bridge
     // M6: tracking failure recovery (state/cov output, health gate, 4-DoF PnP reloc, submap split/merge)
     bool out_state = false;
@@ -891,6 +894,7 @@ private:
     int n_wheel_bridge_ = 0;
     int n_wheel_bridge_reattach_ = 0;
     double wb_last_bridge_t_ = -1e18;
+    double wb_noloop_until_ = -1e18;
     long n_lidar_gated_zupt_ = 0;
     long n_lidar_gated_tilt_ = 0;
     SE3 svo_sharp_T_;
