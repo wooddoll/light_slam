@@ -44,6 +44,7 @@
   - EuRoC는 OpenVINS가 다시 추정한 `gt_openvins.csv`만 쓴다. 원본 `state_groundtruth_estimate0`는 쓰지 않는다.
   - 캘리브레이션과 GT 원본은 `~/Workspace/open_vins/config/<데이터셋>`과 `ov_data`에 있다. 읽기 전용.
 - **`docs/considerations.md`:** 별도 관리 주체가 쓰는 아이디어·리뷰 문서다. 개발 측은 만들거나 고치지 않는다. 새 버전이 오면(pull) 읽고, 적용할지 판단해 `docs/dev_plan.md`나 `docs/TODO.md`로 옮긴다. 이 문서는 갱신 때 초기화될 수 있으므로 판단 기록은 TODO에 남긴다.
+- **`docs/cid_tracking_lost.md`:** CID-SIMS 잔여 `tracking lost` 조사 기록(원인, 시험한 계열과 판정, 휠 브리지 A/B, 섭동·`async=1` 결과, 남은 과제). 이 문제의 상세는 `DONE.md`/`TODO.md`가 아니라 여기에 쌓는다.
 - **새 기능은 옵션으로, 기본 off:** 옵션을 끈 상태에서 기존 실행과 출력이 바이트 단위로 같아야 한다(6.4절). 채택이 정해지면 설정 파일(`config/*.cfg`)에 넣고, 코드 기본값은 대개 그대로 둔다.
 - **커밋·푸시:**
   - 단계가 끝날 때마다 묻지 않고 커밋하고 푸시한다. 반쯤 된 작업은 푸시하지 않는다.
