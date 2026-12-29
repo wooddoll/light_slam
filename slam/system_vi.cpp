@@ -129,9 +129,30 @@ void System::vi_step()
     o.ba_prior_sigma = p_.vi_init_ba_prior;
     o.estimate_ba = check && p_.vi_check_ba;
     o.map_refine = !check && p_.vi_init_map_ba > 0;
-    o.map_fix_ba = (p_.vi_init_map_ba == 2);
+    o.map_fix_ba = !check && (p_.vi_init_map_ba == 2);
+    o.map_hybrid = !check && (p_.vi_init_map_ba == 3);
     o.map_min_cond = p_.vi_init_map_ba_min_cond;
     o.map_ba_sigma = p_.vi_init_map_ba_sigma;
+    o.map_huber = p_.vi_init_map_huber;
+    if (check && p_.vi_check_map_ba > 0) {
+        o.check_map = true;
+        o.map_fix_ba = !p_.vi_check_ba;
+        // Median Local VI-BA biases over the check window as MAP prior center
+        std::vector<double> bax, bay, baz, bgx, bgy, bgz;
+        for (const KeyFrame *k : kfs) {
+            if (!k->has_imu) continue;
+            bax.push_back(k->ba.x()), bay.push_back(k->ba.y()), baz.push_back(k->ba.z());
+            bgx.push_back(k->bg.x()), bgy.push_back(k->bg.y()), bgz.push_back(k->bg.z());
+        }
+        auto med_v = [](std::vector<double> &v) {
+            if (v.empty()) return 0.0;
+            std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+            return v[v.size() / 2];
+        };
+        if (p_.vi_check_map_ba == 1 && !bax.empty()) o.ba0 = Vec3(med_v(bax), med_v(bay), med_v(baz));
+        else o.ba0 = Vec3::Zero();
+        o.bg0 = !bgx.empty() ? Vec3(med_v(bgx), med_v(bgy), med_v(bgz)) : gyro_bias_;
+    }
     if (stereo_on_) o.scale_known = true, o.scale0 = 1.0;  // the stereo map is metric
     bool used_static = false;
     if (!check && p_.vi_static && vi_static_end_ - vi_static_ref_ >= p_.vi_static_min_s &&
@@ -322,7 +343,9 @@ void System::vi_step()
         }
         const double prev_raw = vi_last_check_;
         const double prev_w = vi_last_wcheck_;
-        vi_last_check_ = r.status == 0 && dg < p_.vi_realign_grav ? r.scale : 0;
+        const bool sig_ra_ok = p_.vi_realign_max_sig <= 0.0 || (r.scale > 0.0 && r.scale_sig / r.scale <= p_.vi_realign_max_sig);
+        const bool ba_ra_ok = p_.vi_realign_max_ba <= 0.0 || r.ba.norm() <= p_.vi_realign_max_ba;
+        vi_last_check_ = (r.status == 0 && dg < p_.vi_realign_grav && sig_ra_ok && ba_ra_ok) ? r.scale : 0;
         double w_scale_chk = 0.0;
         int w_pairs_chk = 0;
         double w_sum_chk = 0.0;
@@ -387,10 +410,16 @@ void System::vi_step()
             return std::exp(d * std::log(s));
         };
         if (p_.vi_realign && realign_allowed && vi_reset_.empty() && p_.wheel_realign_mode == 2 && p_.wheel_enable && has_wheel_) {
+            const double w_geo = (vi_last_wcheck_ > 0.0 && prev_w > 0.0) ? std::sqrt(vi_last_wcheck_ * prev_w) : 0.0;
+            const bool w_min_ok = p_.vi_realign_both_min == 0 ? (vi_last_wcheck_ > 0.0 && std::abs(std::log(vi_last_wcheck_)) > p_.vi_realign_min)
+                                : p_.vi_realign_both_min == 1 ? (w_geo > 0.0 && std::abs(std::log(w_geo)) > p_.vi_realign_min)
+                                : (vi_last_wcheck_ > 0.0 && prev_w > 0.0 &&
+                                   std::abs(std::log(vi_last_wcheck_)) > p_.vi_realign_min &&
+                                   std::abs(std::log(prev_w)) > p_.vi_realign_min);
             if (vi_last_wcheck_ > 0.0 && prev_w > 0.0 &&
-                std::abs(std::log(vi_last_wcheck_ / prev_w)) < p_.vi_realign_agree &&
-                std::abs(std::log(vi_last_wcheck_)) > p_.vi_realign_min) {
-                const double lw = std::log(vi_last_wcheck_);
+                std::abs(std::log(vi_last_wcheck_ / prev_w)) < p_.vi_realign_agree && w_min_ok) {
+                const double w_use = p_.vi_realign_both_min > 0 ? w_geo : vi_last_wcheck_;
+                const double lw = std::log(w_use);
                 const double lv = vi_last_check_ > 0.0 ? std::log(vi_last_check_) : 0.0;
                 const bool same_sign = (vi_last_check_ > 0.0) && (lw * lv > 0.0);
                 // Allow when VI agrees within wheel.realign_agree, or both agree on a large (>= vi.realign_min) drift
@@ -399,22 +428,26 @@ void System::vi_step()
                                    (std::abs(lw) > std::abs(lv) && std::abs(lv) >= p_.vi_realign_min)));
                 if (!vi_ok) {
                     out_->event("vi wheel realign guarded at %.6f: w_scale %.4f vs vi %.4f\n",
-                                t_now, vi_last_wcheck_, vi_last_check_);
+                                t_now, w_use, vi_last_check_);
                 } else {
                     ViInitOptions ow = o;
-                    ow.scale_known = true, ow.scale0 = damp_scale(vi_last_wcheck_);
+                    ow.check_map = false;
+                    ow.scale_known = true, ow.scale0 = damp_scale(w_use);
                     ow.g_known = true, ow.G_known = Vec3::UnitZ();
                     const ViInitResult rw = vi_init_align(in, cam_.T_bc, imu, ow);
                     if (rw.status == 0) {
                         vi_apply(rw, kfs, "vi realign");
-                        vi_last_realign_ls_ = std::log(vi_last_wcheck_);
+                        vi_last_realign_ls_ = std::log(w_use);
                         vi_last_realign_t_ = t_now, vi_realign_count_++;
                         vi_last_check_ = 0, vi_prev_check_ = 0, vi_last_wcheck_ = 0, vi_nonpos_streak_ = 0;
                     }
                 }
             }
         } else if (p_.vi_realign && realign_allowed && vi_reset_.empty() && vi_last_check_ > 0 && prev_raw > 0 &&
-            std::abs(std::log(vi_last_check_ / prev_raw)) < p_.vi_realign_agree && std::abs(std::log(r.scale)) > p_.vi_realign_min) {
+            std::abs(std::log(vi_last_check_ / prev_raw)) < p_.vi_realign_agree &&
+            (p_.vi_realign_both_min == 0 ? std::abs(std::log(r.scale)) > p_.vi_realign_min
+             : p_.vi_realign_both_min == 1 ? std::abs(std::log(std::sqrt(vi_last_check_ * prev_raw))) > p_.vi_realign_min
+             : (std::abs(std::log(vi_last_check_)) > p_.vi_realign_min && std::abs(std::log(prev_raw)) > p_.vi_realign_min))) {
             bool wheel_ok = true;
             if (p_.wheel_realign_mode == 1 && p_.wheel_enable && has_wheel_) {
                 if (vi_last_wcheck_ <= 0.0 ||
@@ -427,9 +460,12 @@ void System::vi_step()
             }
             bool applied = false;
             auto apply_damped = [&](ViInitResult res) {
-                const double ls_raw = res.scale > 0.0 ? std::log(res.scale) : 0.0;
-                if (damp_on && res.scale > 0.0) {
-                    const double s_eff = damp_scale(res.scale);
+                const double target_s = (p_.vi_realign_both_min > 0 && res.scale > 0.0)
+                                            ? std::sqrt(res.scale * prev_raw)
+                                            : res.scale;
+                const double ls_raw = target_s > 0.0 ? std::log(target_s) : 0.0;
+                const double s_eff = (damp_on && target_s > 0.0) ? damp_scale(target_s) : target_s;
+                if (s_eff > 0.0 && res.scale > 0.0 && s_eff != res.scale) {
                     const double k = s_eff / res.scale;
                     res.scale = s_eff;
                     for (Vec3 &v : res.v) v *= k;
@@ -445,6 +481,7 @@ void System::vi_step()
                 // the check's scale follows the GT local scale, its gravity does not (3c): the
                 // re-alignment keeps the current world gravity (+z) and solves velocities and scale
                 ViInitOptions og = o;
+                og.check_map = false;
                 og.g_known = true, og.G_known = Vec3::UnitZ();
                 const ViInitResult rg = vi_init_align(in, cam_.T_bc, imu, og);
                 out_->event("vi realign keep gravity: status %d, scale %.4f (check %.4f)\n", rg.status, rg.scale, r.scale);

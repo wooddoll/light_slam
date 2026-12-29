@@ -431,13 +431,52 @@ EuRoC/UZH 고동적 opt-in 조합으로만 채택했다.
 - **긴 단일 사전적분 인자 지양:** 키프레임 삭제 후 연속 IMU 샘플 링크 복원(전체/회전만)은 모두 미채택이었다. 임시 KF를 모아도 촘촘한 IMU 체인을 유지한다.
 - **미채택/제외:** UGV에서 상시 `ba` 완화·`b20` timer15·`P2.2`(`ba`+중력 이월)·`P3`(`Σ_ba` 경계 가중치)는 재시험하지 않는다.
 
+### 12.4 2026-12-29 §13 5개 잔여 과제 정량 감사 · Huber MAP · 정규화 MAP `vi check` 채택
+
+- **Episode 분리 분석 도구 신규 추가 (`tools/cold_start_eval.py`, §13 #5 해소):**
+  - 모든 실행을 `ep=0`(cold-start)과 `ep>=1`(reset 후 새 지도)로 분리해 `aligned`, `qfail(≤5 KF)`, `delay_p50`, `|ls|_init`, `|ls|_seg`, `grav_init`, `realigns`, `BA_relax_p50`을 자동 집계하고, 매 `vi check`와 `vi realign`의 정확도·전후 개선(`helped/hurt/tie`)을 GT 대비 감사한다.
+  - 기존 기준선(`val_uav_m3` + `val_uav_m3_s34` 섭동 100회) 감사 결과: `ep=0`(`n=100`, 90 aligned) `|ls|_init p50/p90 = 1.54% / 4.86%`인 반면, `ep>=1`(`n=65`, 29 aligned)은 `2.65% / 16.95%`(`|ls|_seg p90 = 23.37%`)로 최악 10건(`10~42%`) 전원이 `rot_rms = 0.43~0.70°`·`cond ≥ 20` 구간에서 단일 시각 KF 구간 이상치에 L2 `vi.init_map_ba`가 끌려간 결과였다.
+  - 기존 비제약 선형 `vi.check_ba=1` 감사 결과: 저여기 호버 구간(`MH_01_easy` 등)에서 `ba ↔ G` 공선성으로 `gravity = 30.5~55.9°`, `|ba| = 5.5~8.1 m/s²`, `scale = 3.73` 폭주가 발생했고, 섭동 100회(`n=1,750`)에서 `|ba|>0.5 m/s²` 점검 55건의 `ck_dg p50 = 7.98°`(정상 `0.57°`의 14×)·오중력 경보(`GT<2°`, `ck_dg>5°`) 32건이 확인됐다.
+  - Local BA 고정 KF 스케일 구속(§13 #3) 계측: UAV Local VI-BA는 여기 시 이미 자체 스케일을 완화(`MH_03 -3.02%`, `V1_02 -2.33%`, `V2_01 -2.79%`)하고 있으며, UGV 장거리 복도는 단안 삼각측량 편향으로 `+12~22%` 표류해 무조건 해제(`vi.ba_fixed_max=1`)가 악화되는 구조임을 재확인했다.
+- **신규 opt-in 구현 (`slam/vi_init.{h,cpp}`, `slam/system*.{h,cpp}`, `tests/test_m3.cpp`, 전부 기본 `0`, `V1_01_easy`·`office1-4` off 시 100% 바이트 동일, `ctest 7/7`):**
+  - `vi.init_map_huber` (기본 `0`): `run_map_lm()`의 9-DoF 백색화 잔차에 Huber IRLS 손실 + 초기 스케일 고정 2% 스텝 비례 시각 위치 공분산 플로어(`(0.02·step_m)²`) 적용(`max_it=15`, `max_dlog=1.0`).
+  - `vi.init_map_ba=3` (하이브리드, 기본 `0`): `cond ≥ min_cond`는 `ba` 자유, `cond < min_cond`는 `ba=0` 고정 MAP 정밀화.
+  - `vi.check_map_ba` (`0|1|2`, 기본 `0`): `vi check`를 `(g=+z, s=1, ba=ba0, bg=bg0)` 출발 + QR 초기 속도 + 가우시안 사전(`σ_ba=0.15 m/s²`, `σ_bg=0.02 rad/s`, `1`=최근 Local VI-BA `kf->ba` 중앙값, `2`=0) + Huber/스텝 플로어 + 사후 Fisher 분산(`H^{-1}(is,is)`) 기반 정규화 MAP으로 대체.
+  - `vi.realign_max_sig`, `vi.realign_both_min` (`1|2`, 연속 2회 기하평균 감쇠), `vi.realign_max_ba` (모두 기본 `0`, opt-in 유지).
+- **UAV 전체 검증 (클린 16종 + 섭동 50회 `s1,s2`, `sys.async=0`, `build_snap/run_seq_cs1`):**
+
+| 스위트 / 지표 | `base` (`val_uav_m3`) | `hub` (`huber=3.0`) | **`cmap` (`huber=3.0 + check_map_ba=1`, 채택)** |
+|---|---:|---:|---:|
+| **UAV 16 클린** `rst` (EuRoC 11) | 6 (6) | **4 (4)** | **4 (4)** (`V2_03` 5→3) |
+| `cov` / `rpe1` gm (EuRoC 11) | 0.961 / 2.67% (2.91%) | **0.963 / 2.62% (2.76%)** | **0.963** / 2.67% (**2.84%**) |
+| `ate6` gm (EuRoC 11) / `se3` (EuRoC 11) | 0.0861 (0.0746) / 0.1185 (0.0978) | **0.0847 (0.0710)** / 0.1194 (**0.0949**) | **0.0854 (0.0719)** / 0.1203 (**0.0960**) |
+| Loop FA | 0 / 419 (0.0%) | **0 / 418 (0.0%)** | **0 / 417 (0.0%)** |
+| `vi check` 오중력 경보 (`>5° / >10°`) | 4 / 3 (1.6% / 1.2%) | 4 / 3 (1.6% / 1.2%) | **0 / 0 (0.0% / 0.0%)** |
+| `vi check` `\|log(ck/gt)\|` p90 / `>8%` | 3.80% / 4 (1.6%) | 3.94% / 5 (1.9%) | **3.23% (−15.0%) / 3 (1.2%)** |
+| `vi realign` scale 악화 / grav 악화 | 2 / 1 | 2 / 2 | **0 / 0** (grav `0.87→0.33°`) |
+| **UAV 섭동 50 (`s1,s2`)** 붕괴 / **`rst`** | 0 / 36 | 0 / 34 | **0 / 33 (−8.3%, `V2_03` 28→24)** |
+| `rpe1` gm / `rpe5` gm | 3.85% / 2.18% | **3.79%** / 2.13% | **3.80% / 2.12% (−2.8%)** |
+| **`ate6` gm / `ate6_se3` gm / `rev90` p50** | 0.0946 / 0.1233 / 0.165 m | 0.0923 / **0.1181** / 0.154 m | **0.0910 (−3.8%) / 0.1187 (−3.7%) / 0.152 m (−7.9%)** |
+| Loop FA (max rot err) | 0 / 1,928 (3.65°) | **0 / 2,013** (3.97°) | **0 / 1,981 (0.0%, max 2.85°)** |
+| `ep=0` `cond≥20` `\|ls\|_init` p50 | 1.51% | **1.19% (−21.2%)** | **1.19% (−21.2%)** |
+| `vi check` 오중력 경보 (`>5° / >10°`) | 15 / 11 (1.7% / 1.3%) | 16 / 10 (1.8% / 1.2%) | **0 / 0 (0.0% / 0.0%)** (`n=862`) |
+| `vi check` `\|log(ck/gt)\|` p90 / `>8%` | 4.84% / 33 (3.8%) | 4.84% / 34 (3.9%) | **3.91% (−19.2%) / 21 (2.4%, −36%)** |
+| `vi realign` post `\|ls\|` / grav p90 | 4.65% / 1.12° (8W/4L) | 4.22% / 1.14° (8W/4L) | **3.66% / 0.83° (11W/2L)** |
+
+  - **`config/uav_imu_mono.cfg` 채택 반영 (`vi.init_map_huber=3.0`, `vi.check_map_ba=1`):** UAV 66회(`16+50`) 전체에서 오중력 경보 **19→0건(0.0%, `n=1,111`)**, 리셋 **42→37건(−11.9%)**, Loop FA **0/2,398(0.0%)**, `V2_03` 클린 `ep>=1` `health scale drift 1.584` 리셋 완전 제거(`ate6 0.190→0.122 m`).
+  - **자식 프리셋 회귀 PASS:** `uav_imu_stereo.cfg`(`MH_01/05`, `V1_01`, `V2_03` 4/4 `rst 0`, 수치 동일, Loop FA `0/120`), `uav_imu_mono_tof.cfg`(`V1_01` 동일).
+- **UGV 21종 (`ugv_wheel_imu_mono.cfg`, `sys.async=0`) 및 저가속 비휠 로봇 (§13 #4) 검증:**
+  - *UGV 21종 (`ugv_base` vs `ugv_cmap` vs `ugv_cmap_geo`):* `ugv_cmap`은 `vi check` `|log(ck/gt)| p90 13.00→11.94%`, `>8% 25.9→22.7%` 개선 및 `cid_floor13_1` 리셋 `4→2`이나 20/21 동일·`cid_floor13_1` `ate6 0.273→0.559 m` 상충(`wheel.realign_mode=2`가 이미 휠 주도 재정렬 수행). `ugv_cmap_geo`(`realign_both_min=1`)는 OL14 `ate6 0.050→0.048 m`이나 `cid_apartment2_1` `scale 0.439`·FA `3→24` 악화 → **`ugv_wheel_imu_mono.cfg`는 현행 유지(신규 옵션 기본 `0`, `office1-4` 바이트 동일).**
+  - *저가속 비휠 로봇 (§13 #4, `wheel.enable=0`, `office1-4`/`home1-3`/`cafe1-2`):* `vi.init_guard=1`은 `office1-4`에서 `rst 0→1, cov 0.854→0.818, ate6 0.026→0.037 m` 악화를 재현. 반면 `vi.init_guard=0 + init_map_ba=1(min_cond=20) + huber=3.0 + check_map_ba=1`은 `office1-4` **`rst 0, rpe1 6.93→3.54% (−49%), ate6 0.026→0.016 m (−41%), scale 0.926→1.018`**, `home1-3` `rst 2→1, cov 0.801→0.902`, `cafe1-2` `ate6 0.164→0.159 m` 개선. 다만 평면 정속 주행의 관성 단독 스케일 가관측성 한계(`home1-3 scale 1.338`)상 지상 로봇은 휠 결합(`ugv_wheel_imu_mono.cfg`)이 근본 해법임이 확인됐다.
+
 ## 13. 남은 과제
 
-1. 짧은 창에서도 스케일이 수배 틀릴 수 있으며, realign을 모든 시점에 안전하게 적용하기 어렵다.
-2. 저여기 중력 check는 신뢰할 수 없고, 스케일도 로컬 창에 따라 잠깐 틀릴 수 있다.
-3. Local BA 고정 KF 스케일 구속은 무조건 해제하면 로봇이 악화한다.
-4. 초기화 가드는 EuRoC 고동적 드론에서 유효했지만 저가속 로봇으로 일반화되지 않는다.
-5. M7 섭동 집계에는 cold start와 reset 후 새 지도가 섞이므로 별도 episode 집계가 필요하다.
+1. ~~저여기 중력 check 신뢰성~~ → **해소 (2026-12-29, `vi.check_map_ba=1` + `vi.init_map_huber=3.0` 채택):** UAV 66회(`n=1,111` checks) 오중력 경보 `19→0건 (0.0%)`, `|log(ck/gt)| p90` −15~19%, `>8%` 아웃라이어 −35%.
+2. ~~M7 섭동 cold-start vs reset episode 분리 집계~~ → **해소 (2026-12-29):** [`tools/cold_start_eval.py`](../tools/cold_start_eval.py)로 `ep=0` vs `ep>=1` 및 `vi check`/`realign` GT 감사를 자동화.
+3. ~~저가속 로봇 초기화 가드 일반화~~ → **원인·해법 확정 (2026-12-29):** 하드 `vi.init_guard=1`은 저가속 평면 로봇에 구조적 부적합(`office1-4` 리셋 유발). 비휠 저가속은 `init_guard=0 + init_map_huber + check_map_ba`로 완화(`office1-4 ate6 −41%`), 휠 보유 UGV는 `init.sfm_wheel_*` + `wheel.init_robust=1` + `wheel.realign_mode=2`로 해결.
+4. **잔여 근본 한계 (단안-IMU 물리/관측 경계):**
+   - `ep>=1`(reset 직후 짧은 고동적 창, `rot_rms ≥ 0.4°`)의 잔여 스케일 tail(섭동 `|ls|_init p90 ~21%`, `ep=0`은 `p50 1.19~1.30% / p90 4.0~4.2%`로 안정화) 및 `vi realign` 드문 경계 오차(UGV 휠 미보유 시 `home1-3` 등).
+   - Local BA 고정 KF 스케일 구속은 여기 시 UAV에서 이미 점진 완화되나, 저여기/장거리 단안 복도에서는 삼각측량 편향 억제를 위해 유지가 필요함(`vi.ba_fixed_max=1` 기각 유지).
 
 ## 14. 재현 자료
 

@@ -159,6 +159,7 @@ struct SystemParams {
     double vi_check_window = 10;
     int vi_check_max_kfs = 30;    // evenly subsample vi.check_s window to at most this many keyframes (0 = no cap)
     bool vi_check_ba = true;      // the check estimates the accelerometer bias
+    int vi_check_map_ba = 0;      // 0=linear SVD, 1=MAP check centered on BA's (ba,bg), 2=MAP check centered on ba=0
     // health gate on the checks (M3 step 3c): a map whose IMU scale jumps between consecutive
     // checks (|log ratio| > vi_gate_jump, check gravity < vi_gate_grav) or turns non-positive is reset
     bool vi_ba = false;           // IMU factors in the local BA after the alignment (M3 step 4)
@@ -182,6 +183,9 @@ struct SystemParams {
     double vi_realign_damp = 1.0;     // damping exponent on log(scale) per vi realign in (0, 1] (1 = full step)
     double vi_realign_damp_rep = 1.0; // damping exponent for a realign repeating the previous one's direction (1 = same as vi.realign_damp)
     int vi_realign_damp_after = 0;    // apply vi.realign_damp only when vi_realign_count_ >= this (0 = from 1st realign)
+    double vi_realign_max_sig = 0.0;  // > 0: reject vi realign checks with scale_sig/scale > this
+    int vi_realign_both_min = 0;      // 1: require |log(sqrt(prev*cur))|>min & apply geo mean; 2: require both >min & apply geo mean
+    double vi_realign_max_ba = 0.0;   // > 0: reject vi realign checks with |ba| > this (m/s^2)
     // static start (M3 step 4c): while the init reference stays still in the image (median
     // track displacement < vi_static_px), the IMU mean gives gravity and gyro bias at the
     // reference keyframe; the alignment then solves only velocities and scale
@@ -205,9 +209,10 @@ struct SystemParams {
     double vi_ba_imu_huber = 0.0;              // > 0: Huber delta on 15-DoF IMU factors in local BA (0 = L2)
     int vi_ba_fixed_max = -1;                  // >= 0: cap fixed_kfs in local_ba when vi.ba is active
     double vi_init_ba_prior = 0.0;             // > 0: MAP prior sigma on ba in vi_init_align (when estimate_ba)
-    int vi_init_map_ba = 0;                    // 0=off, 1=MAP refine (v,g,log_s,ba,bg), 2=MAP refine ba=0 fixed
+    int vi_init_map_ba = 0;                    // 0=off, 1=MAP refine (v,g,log_s,ba,bg), 2=MAP refine ba=0 fixed, 3=hybrid (ba free if cond>=min_cond else fixed)
     double vi_init_map_ba_sigma = 0.15;
     double vi_init_map_ba_min_cond = 0.0;
+    double vi_init_map_huber = 0.0;            // > 0: Huber delta on 9-DoF whitened residual + 2% step floor in MAP refine
     bool vi_reset_carry = false;               // reset: carry the last VI-aligned generation's bg into the new map's vi_init (P2.1)
     double vi_reset_carry_max_s = 10.0;        // vi.reset_carry: max age of the carried bg (s)
     double vi_reset_carry_bg_sigma = 0.0;      // > 0: soft Gaussian prior sigma on carried bg (0 = hard fix bg_known=true)

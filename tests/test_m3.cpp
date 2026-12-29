@@ -363,6 +363,65 @@ void test_vi_align()
     const ViInitResult rg = vi_init_align(kfs, T_bc, imu, og);
     std::printf("vi_align synthetic, gravity known: status %d scale %.5f (3), ba err %.1e\n", rg.status, rg.scale, (rg.ba - kBa).norm());
     CHECK(rg.status == 0 && std::fabs(rg.scale - 3.0) < 3.0 * 0.002 && (rg.ba - kBa).norm() < 0.01);
+
+    // MAP vi_check on a 1.15x scale-drifted world (g=+z): recovers scale=1.15, g<0.5 deg, finite scale_sig
+    std::vector<ViInitKf> kfs_chk;
+    for (double t = 0.2; t <= 3.2 + 1e-9; t += 0.25) {
+        const SE3 T_wb(R_at(t), p_at(t)), T_wc = T_wb * T_bc;
+        SE3 T_dr(T_wc.R, T_wc.t / 1.15);
+        kfs_chk.push_back({t, T_dr.inv()});
+    }
+    ViInitOptions oc;
+    oc.check_map = true;
+    oc.ba0 = kBa * 0.5;
+    oc.bg0 = kBg;
+    oc.map_ba_sigma = 0.15;
+    oc.map_huber = 3.0;
+    const ViInitResult rc = vi_init_align(kfs_chk, T_bc, imu, oc);
+    const double gc_err = std::acos(std::min(1.0, rc.G.normalized().z())) * 180.0 / M_PI;
+    std::printf("vi_align check_map: status %d scale %.5f (1.15), sig %.4f, g %.3f deg, ba err %.3f\n",
+                rc.status, rc.scale, rc.scale_sig / std::max(1e-9, rc.scale), gc_err, (rc.ba - kBa).norm());
+    CHECK(rc.status == 0 && std::fabs(rc.scale - 1.15) < 0.015 && gc_err < 0.5 && rc.scale_sig > 0.0);
+
+    // MAP vi_check under stationary hover (zero motion): gravity stays <0.5 deg & scale_sig/scale >> 0.05 (no ba<->G blowup)
+    std::vector<ImuSample> imu_still;
+    const Mat3 R_st = so3_exp(Vec3(0.05, -0.04, 0.2));
+    for (double t = 0.0; t <= 3.5 + 1e-9; t += 0.005) {
+        ImuSample s;
+        s.t = t;
+        const Vec3 acc = R_st.transpose() * kG + kBa;
+        for (int k = 0; k < 3; k++) s.acc[k] = acc[k], s.gyr[k] = kBg[k];
+        imu_still.push_back(s);
+    }
+    std::vector<ViInitKf> kfs_still;
+    for (double t = 0.2; t <= 3.2 + 1e-9; t += 0.25) {
+        SE3 T_wc = SE3(R_st, Vec3(0.0, 0.0, 1.0)) * T_bc;
+        kfs_still.push_back({t, T_wc.inv()});
+    }
+    const ViInitResult rs = vi_init_align(kfs_still, T_bc, imu_still, oc);
+    const double gs_err = std::acos(std::min(1.0, rs.G.normalized().z())) * 180.0 / M_PI;
+    std::printf("vi_align check_map hover: status %d scale %.4f, rel_sig %.3f, g %.3f deg, |ba-ba0| %.4f\n",
+                rs.status, rs.scale, rs.scale_sig / std::max(1e-9, rs.scale), gs_err, (rs.ba - oc.ba0).norm());
+    CHECK(rs.status == 0 && gs_err < 0.5 && (rs.scale_sig / rs.scale) > 0.1 && (rs.ba - oc.ba0).norm() < 0.1);
+
+    // Huber MAP robustness: inject a visual position outlier on one KF and verify Huber strictly beats L2
+    std::vector<ViInitKf> kfs_out = kfs;
+    {
+        SE3 Twc = kfs_out[5].T_cw.inv();
+        Twc.t += Vec3(0.015, -0.015, 0.01);  // ~7 cm metric jump
+        kfs_out[5].T_cw = Twc.inv();
+    }
+    ViInitOptions ol2;
+    ol2.map_refine = true;
+    ol2.map_huber = 0.0;
+    ViInitOptions ohub = ol2;
+    ohub.map_huber = 3.0;
+    const ViInitResult rl2 = vi_init_align(kfs_out, T_bc, imu, ol2);
+    const ViInitResult rhub = vi_init_align(kfs_out, T_bc, imu, ohub);
+    std::printf("vi_align outlier: L2 scale=%.4f (err %.2f%%) vs Huber scale=%.4f (err %.2f%%)\n",
+                rl2.scale, std::abs(rl2.scale - 3.0) / 3.0 * 100.0,
+                rhub.scale, std::abs(rhub.scale - 3.0) / 3.0 * 100.0);
+    CHECK(rhub.status == 0 && std::abs(rhub.scale - 3.0) < std::abs(rl2.scale - 3.0));
 }
 
 // EuRoC V1_01: preintegration from the GT state (GT bias) over 0.5 s windows.

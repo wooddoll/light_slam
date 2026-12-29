@@ -174,6 +174,9 @@ void SystemParams::declare(Config *c)
     c->declare("vi.realign_damp_rep", "1.0", "vi.realign: damping exponent in (0, 1] for a realign that repeats the previous realign's direction (1.0 = no extra damping)");
     c->declare("vi.realign_damp", "1.0", "vi.realign: log-scale damping exponent in (0, 1]: s_eff = exp(damp * log(s)) (1.0 = full step)");
     c->declare("vi.realign_damp_after", "0", "vi.realign: apply vi.realign_damp only after N full-step realigns in the current map (0 = from 1st)");
+    c->declare("vi.realign_max_sig", "0", "vi.realign: >0 rejects checks with scale_sig/scale > this from triggering realign");
+    c->declare("vi.realign_both_min", "0", "vi.realign: 1 = require |log(sqrt(prev*cur))|>min & apply geo mean; 2 = require both checks >min & apply geo mean");
+    c->declare("vi.realign_max_ba", "0", "vi.realign: >0 rejects checks with |ba| > this (m/s^2) from triggering realign");
     c->declare("vi.static", "0", "vi.init: gravity and gyro bias from the IMU mean while the init reference stays still (1 = on)");
     c->declare("vi.static_px", "2.0", "vi.static: median track displacement from the init reference below this (px) = still (EuRoC at rest with motors on: ~1.4 px jitter)");
     c->declare("vi.static_min_s", "0.5", "vi.static: shortest still interval used");
@@ -199,9 +202,10 @@ void SystemParams::declare(Config *c)
     c->declare("vi.reset_carry_max_s", "10", "vi.reset_carry: max age of the carried bg (s)");
     c->declare("vi.reset_carry_bg_sigma", "0", "vi.reset_carry: soft Gaussian prior sigma on carried bg in rad/s (0 = hard fix bg_known=true)");
     c->declare("vi.init_ba_prior", "0", "M5: MAP prior sigma on ba in vi_init_align when estimate_ba is true (0 = off)");
-    c->declare("vi.init_map_ba", "0", "vi.init: ORB-SLAM3-style inertial-only MAP refinement (0=off, 1=v,g,s,ba,bg, 2=v,g,s,bg with ba=0)");
+    c->declare("vi.init_map_ba", "0", "vi.init: ORB-SLAM3-style inertial-only MAP refinement (0=off, 1=v,g,s,ba,bg, 2=v,g,s,bg with ba=0, 3=hybrid ba free if cond>=min_cond else ba=0)");
     c->declare("vi.init_map_ba_sigma", "0.15", "vi.init_map_ba: Gaussian prior sigma on ba (m/s^2)");
-    c->declare("vi.init_map_ba_min_cond", "0", "vi.init_map_ba: >0 only refine when linear cond >= this");
+    c->declare("vi.init_map_ba_min_cond", "0", "vi.init_map_ba: >0 only refine (or free ba in mode 3) when linear cond >= this");
+    c->declare("vi.init_map_huber", "0", "vi.init_map_ba / vi.check_map_ba: >0 Huber delta on 9-DoF whitened residual + 2% step visual floor");
     c->declare("vi.zupt", "0", "ZUPT: still camera (small KLT flow) blocks frame-count keyframes and puts a zero-velocity prior on still keyframes (needs vi.ba; 1 = on)");
     c->declare("vi.zupt_px", "0.3", "vi.zupt: median KLT flow per frame below this (px)");
     c->declare("vi.zupt_q", "0.5", "vi.zupt: flow quantile compared with vi.zupt_px (0.5 = median)");
@@ -234,6 +238,7 @@ void SystemParams::declare(Config *c)
     c->declare("vi.scale_prov_max_s", "60", "vi.scale_prov: the scale is confirmed after this long anyway (s)");
     c->declare("vi.scale_prov_kfs", "40", "vi.scale_prov: keyframes of the cumulative alignment (evenly subsampled)");
     c->declare("vi.check_ba", "1", "vi.check_s: estimate the accelerometer bias");
+    c->declare("vi.check_map_ba", "0", "vi.check_s: covariance-weighted MAP check (0=off/linear SVD, 1=prior centered at Local BA ba/bg, 2=prior centered at ba=0)");
     c->declare("track.vi_pred", "0", "after vi.init: frame pose predicted by IMU preintegration from the last frame's IMU state; 1 = it replaces the motion model (KLT start), 2 = only for the track.vi_prior_* prior (motion model unchanged)");
     c->declare("track.vi_prior_r", "0", "track.vi_pred: the prediction as a pose-only prior, rotation sigma (deg; 0 = no prior)");
     c->declare("track.vi_prior_weak", "0", "track.vi_prior_r > 0: 0 = prior on every pose-only solve; N > 0 = only when the solve without it keeps fewer than N inliers (weak frames; the prior-free poses keep the vi.check gate independent)");
@@ -844,6 +849,7 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_check_window = c.num("vi.check_window");
     p.vi_check_max_kfs = c.integer("vi.check_max_kfs");
     p.vi_check_ba = c.integer("vi.check_ba") != 0;
+    p.vi_check_map_ba = std::max(0, std::min(2, c.integer("vi.check_map_ba")));
     p.vi_ba = c.integer("vi.ba") != 0;
     p.vi_ba_max_dt = c.num("vi.ba_max_dt");
     p.vi_ba_temporal_kfs = std::max(0, c.integer("vi.ba_temporal_kfs"));
@@ -886,9 +892,10 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_ba_gyr_k = c.num("vi.ba_gyr_k");
     p.vi_ba_fixed_max = c.integer("vi.ba_fixed_max");
     p.vi_init_ba_prior = c.num("vi.init_ba_prior");
-    p.vi_init_map_ba = std::max(0, std::min(2, c.integer("vi.init_map_ba")));
+    p.vi_init_map_ba = std::max(0, std::min(3, c.integer("vi.init_map_ba")));
     p.vi_init_map_ba_sigma = std::max(0.01, c.num("vi.init_map_ba_sigma"));
     p.vi_init_map_ba_min_cond = std::max(0.0, c.num("vi.init_map_ba_min_cond"));
+    p.vi_init_map_huber = std::max(0.0, c.num("vi.init_map_huber"));
     p.vi_reset_carry = c.integer("vi.reset_carry") != 0;
     p.vi_reset_carry_max_s = c.num("vi.reset_carry_max_s");
     p.vi_reset_carry_bg_sigma = c.num("vi.reset_carry_bg_sigma");
@@ -921,6 +928,9 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_realign_damp = c.num("vi.realign_damp");
     p.vi_realign_damp_rep = c.num("vi.realign_damp_rep");
     p.vi_realign_damp_after = std::max(0, c.integer("vi.realign_damp_after"));
+    p.vi_realign_max_sig = std::max(0.0, c.num("vi.realign_max_sig"));
+    p.vi_realign_both_min = std::max(0, std::min(2, c.integer("vi.realign_both_min")));
+    p.vi_realign_max_ba = std::max(0.0, c.num("vi.realign_max_ba"));
     if (!(p.vi_realign_damp_rep > 0.0 && p.vi_realign_damp_rep <= 1.0))
         throw std::runtime_error("vi.realign_damp_rep must be in (0, 1]");
     if (!(p.vi_realign_damp > 0.0 && p.vi_realign_damp <= 1.0))

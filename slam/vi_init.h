@@ -43,8 +43,12 @@ struct ViInitOptions {
     double scale0 = 1.0;
     bool map_refine = false;      // ORB-SLAM3-style inertial-only MAP refinement over (v, g, log_s, ba, bg)
     bool map_fix_ba = false;      // when map_refine: keep ba=0 fixed (refine v, g, log_s, bg only)
-    double map_min_cond = 0.0;    // when map_refine: >0 only refine when linear cond >= map_min_cond
-    double map_ba_sigma = 0.15;   // Gaussian prior sigma on ba (m/s^2) in map_refine
+    bool map_hybrid = false;      // when map_refine: ba free if cond >= map_min_cond, else ba=0 fixed
+    double map_min_cond = 0.0;    // when map_refine: >0 only refine (or free ba if map_hybrid) when cond >= this
+    double map_ba_sigma = 0.15;   // Gaussian prior sigma on ba (m/s^2) in map_refine / check_map
+    double map_huber = 0.0;       // > 0: Huber delta on 9-DoF whitened residual + 2% step visual floor in MAP
+    bool check_map = false;       // MAP-based vi check starting from (g=+z, s=1, ba=ba0, bg=bg0)
+    Vec3 ba0 = Vec3::Zero();      // prior center for ba when check_map (from Local VI-BA)
     int map_iters = 6;
 };
 

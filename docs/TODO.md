@@ -12,7 +12,9 @@
 
 이미 구현·완료(`DONE.md`)됐으나 알려진 결함이 남아 있거나, 기대와 다르게 결과가 나와 구현 버그 점검 또는 개선이 필요한 항목이다.
 
-- [ ] **`[잔여 과제]` Cold-start / 재정렬 한계 ([`docs/cold_start.md` §13](cold_start.md)):** 초기·구간 스케일 오차(3~8%), 저여기 중력 check 신뢰성, Local BA 고정 KF 스케일 구속 해제 부작용, 저가속 로봇 초기화 가드 일반화, M7 섭동 cold-start vs reset episode 분리 집계.
+- [~] **`[개선 완료 · 잔여: ep>=1 고동적 리셋 직후 스케일 tail]` Cold-start / 재정렬 한계 ([`docs/cold_start.md` §12.4, §13](cold_start.md)):**
+  - **2026-12-29 해소 ([`config/uav_imu_mono.cfg`](../config/uav_imu_mono.cfg) 채택, [`docs/DONE.md`](DONE.md) 참조):** `tools/cold_start_eval.py`(`ep=0` vs `ep>=1` 분리 + `vi check`/`realign` GT 감사) 구축, `vi.init_map_huber=3.0` + `vi.check_map_ba=1` 채택으로 UAV 66회(`16+50`) 오중력 경보 **`19→0건 (0.0%, n=1,111)`**, 리셋 **`42→37 (−11.9%)`**, Loop FA **`0/2,398 (0.0%)`**, 섭동 50회 `ate6 −3.8%`·`se3 −3.7%`·`rev90 −7.9%`·`vi check p90 −19.2%` 달성(자식 `uav_imu_stereo` 회귀 0, `ugv_wheel_imu_mono` 현행 유지·바이트 동일). 저가속 비휠 로봇(§13 #4) 및 Local BA 고정 KF 구속(§13 #3) 원인·경계 확정.
+  - **잔여:** `ep>=1`(reset 직후 `rot_rms≥0.4°` 짧은 창) 잔여 스케일 tail(`|ls|_init p90 ~21%`; `ep=0`은 `p50 1.2~1.3% / p90 4.0~4.2%`).
 - [ ] **`[개선 여지]` Sparse Stereo 잔여 과제 (`stereo.enable=1`):**
   - **`stereo_klt_gate()`와 `stereo_depth()` 중복 제거:** *(2026-12-29 `st_pyr_r_` frame-id 캐시 및 `ba_ms` Pass-2 분해 `(Jt, Jp)` 역치환 캐시 완료 → [`DONE.md`](DONE.md).)* 잔여: `method=epi`일 때 gate `epi` 옵션, KF 미채택 프레임 `stereo_depth()` 호출 비율 점검.
   - **추가 알고리즘/회귀 점검:** `stereo.method=epi` 레벨 `2→1→0` 3단 탐색 · 에피폴라 스텝 축소, `st_c3_v203.p` 섭동 seed 2~4(15회) 및 `o4_s1` 연속 구간 드리프트 점검, `feat_det` 다운샘플 또는 격자 FAST 경로 검토. *(순수 DSP 언롤·SIMD/NEON 항목은 [`dev_plan.md`](dev_plan.md) 5.2절로 이관.)*

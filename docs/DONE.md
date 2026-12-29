@@ -7,6 +7,19 @@
 
 ## M7 후속 완료 과제 (2026-12-13 ~ 2026-12-29)
 
+### Cold-start / 재정렬 한계 개선 · `tools/cold_start_eval.py` · Huber MAP & 정규화 MAP `vi check` UAV 채택 (2026-12-29)
+- [x] **신규 분석 도구 — `tools/cold_start_eval.py` (`docs/cold_start.md` §13 #5 해소):**
+  - `ep=0`(cold-start) vs `ep>=1`(post-reset 새 지도) 분리 집계(`aligned`, `qfail`, `delay_p50`, `|ls|_init`, `|ls|_seg`, `grav_init`, `realigns`, `BA_relax_p50`) 및 모든 `vi check`/`vi realign`의 GT 대비 감사(`|log(ck/gt)|`, 오중력 경보율, `helped/hurt/tie`).
+  - 기준선 섭동 100회 감사에서 `ep>=1` 최악 10건(`10~42%`)이 모두 `cond≥20, rot_rms=0.43~0.70°`에서 L2 `vi.init_map_ba` 이상치 끌림임을, 비제약 `vi.check_ba=1`이 저여기 호버 구간에서 `gravity 30~56°`·`|ba|>0.5 m/s²` 폭주(오중력 경보 32건)를 유발함을 규명.
+- [x] **채택 — `config/uav_imu_mono.cfg`에 `vi.init_map_huber=3.0` + `vi.check_map_ba=1` 공식 채택 (`build_snap/run_seq_cs1`, `ctest 7/7`, 신규 옵션 기본 `0`, off 시 `V1_01_easy`/`office1-4` 100% 바이트 동일):**
+  - *구현 (`slam/vi_init.{h,cpp}`, `slam/system*.{h,cpp}`, `tests/test_m3.cpp` 단위 테스트 3종 추가):* `run_map_lm()`에 Huber IRLS + 초기 스케일 고정 2% 스텝 비례 시각 공분산 플로어(`vi.init_map_huber`) 및 가우시안 사전(`σ_ba=0.15 m/s²`, `σ_bg=0.02 rad/s`)·사후 Fisher 분산 기반 정규화 MAP `vi check`(`vi.check_map_ba=1|2`) 구현. 추가 opt-in(`vi.init_map_ba=3`, `vi.realign_max_sig`, `vi.realign_both_min`, `vi.realign_max_ba`)은 기본 `0` 유지.
+  - *UAV 16 클린 (`sys.async=0`, `val_uav_m3` → `uav16_cmap`):* **`rst 6→4`**(`V2_03 5→3`, `health scale drift 1.584` 리셋 제거), `cov 0.961→0.963`, EuRoC 11 **`ate6 0.0746→0.0719 m (−3.6%)`**, `rpe1 2.91→2.84%`, `se3 0.0978→0.0960 m`, Loop FA **`0/417 (0.0%)`**, **`vi check` 오중력 경보 `4/3 → 0/0 (0.0%)`**, `|log(ck/gt)| p90 3.80→3.23% (−15.0%)`, `vi realign` 악화 **`2→0`**.
+  - *UAV 섭동 50회 (`s1,s2`, `sys.async=0`, `pert_m3` → `pert_cmap`):* 붕괴 **`0→0`**, **`rst 36→33 (−8.3%, V2_03 28→24)`**, `rpe1 3.85→3.80%`, `rpe5 2.18→2.12%`, **`ate6 0.0946→0.0910 m (−3.8%)`**, **`ate6_se3 0.1233→0.1187 m (−3.7%)`**, **`rev90 0.165→0.152 m (−7.9%)`**, Loop FA **`0/1,981 (0.0%, max rot 3.65→2.85°)`**, `ep=0 cond≥20 |ls|_init p50 1.51→1.19% (−21.2%)`, **`vi check` 오중력 경보 `15/11 → 0/0 (0.0%, n=862)`**, `|log(ck/gt)| p90 4.84→3.91% (−19.2%)`, `>8% 33→21 (−36%)`, `vi realign` post `|ls| 4.65→3.66%` / grav `8W/4L → 11W/2L` (`p90 1.12→0.83°`).
+  - *자식 프리셋 회귀 PASS:* `uav_imu_stereo.cfg`(`MH_01/05`, `V1_01`, `V2_03` 4/4 `rst 0`, 지표 동일, Loop FA `0/120`), `uav_imu_mono_tof.cfg`(`V1_01` 동일).
+- [x] **UGV 21종 및 저가속 비휠 로봇 (§13 #4) 판정 (`docs/cold_start.md` §12.4):**
+  - *UGV 21종 (`ugv_wheel_imu_mono.cfg`, `sys.async=0`):* `ugv_cmap`은 `vi check` `>8% 25.9→22.7%`·`cid_floor13_1 rst 4→2`이나 20/21 동일·`floor13_1 ate6 0.273→0.559 m`, `ugv_cmap_geo`(`realign_both_min=1`)는 OL14 `ate6 −4.0%`이나 `apt2_1 scale 0.439`·FA `3→24` 악화 → **`ugv_wheel_imu_mono.cfg` 현행 유지(신규 옵션 기본 `0`, `office1-4` 바이트 동일).**
+  - *저가속 비휠 로봇 (`wheel.enable=0`, `office1-4`/`home1-3`/`cafe1-2`):* `vi.init_guard=1`은 `office1-4 rst 0→1, ate6 0.026→0.037 m` 악화 재현; 반면 `init_guard=0 + init_map_ba=1(min_cond=20) + huber=3.0 + check_map_ba=1`은 `office1-4 rpe1 −49%, ate6 −41%, scale 0.926→1.018`, `home1-3 rst 2→1`.
+
 ### 아키텍처·속도 도약 (`ba_kernel` 분해 역치환 캐시 · 4-DoF GBA · 스테레오 피라미드 캐시 · 기각 옵션 3종 버그 감사) (2026-12-29)
 - [x] **채택 (무손실 내장) — `ba_kernel.cpp` Pass-2 `backsub_apply` 분해 야코비안 `(Jt, Jp)` 캐시 (`build_snap/run_seq_p8`, `ctest 7/7`, 100% 바이트 동일):**
   - *설계 및 수치 발견:* `use_bblk`(`!dogleg && pd==3 && 0<n_pf<=32`) Pass 1에서 `vis()`/`huber_sqrt_w()`/`Hpp`/`inv3_spd()` 결과를 재사용해 Pass-2 재선형화를 제거. 초기 외적 캐시(`bs_V = W·Hi` 및 `bs_W = Jt^T Jp`)는 저시차 포인트에서 조건수가 제곱되어 float32 상쇄 오차(`rel=0.6%, ed=6.25 cm` on `home1-3`)를 유발했으나, **동일 메모리(`72 B/obs`, `18 FMA/obs`)에 분해된 `(Jt 2×6, Jp 2×3)`와 `bs_Hi`(6 float/pt)를 저장**해 기존과 동일한 `u = Jt·dc` → `b -= Jp^T·u` → `dp = Hi·b` 순서로 계산하면 상쇄 오차가 0이 되며 **비트 단위 완전 일치**를 달성함.
