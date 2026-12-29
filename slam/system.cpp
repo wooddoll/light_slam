@@ -594,6 +594,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     } else {
         // with relocalization on, re-acquiring after a loss needs the stricter inlier count too
         const int need = p_.reloc_kfs > 0 ? p_.reloc_min_inliers : p_.min_inliers;
+        const double cks = p_.track_coast_th_scale;
         if (p_.track_vi_coast_s > 0 && pred_ok_ && cur_.t - fr_t_ <= p_.track_vi_coast_s && last_kf_ && !last_kf_->bad) {
             std::vector<MapPoint *> pts;
             std::vector<KeyFrame *> kfs = last_kf_->best_covis(15);
@@ -603,7 +604,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                     for (MapPoint *p : k->mps)
                         if (p && !p->bad) pts.push_back(p);
             if (!pts.empty()) {
-                tracked = track_projection(pred_prior_.T_cw, pts, {4.0, 8.0});
+                tracked = track_projection(pred_prior_.T_cw, pts, {4.0 * cks, 8.0 * cks});
                 out_->value("cst_kp", (double)cur_.f->desc.rows);
                 out_->value("cst_pts", (double)pts.size());
                 out_->value("cst_n", (double)proj_n_);
@@ -623,7 +624,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                         !(p_.wheel_slip_w > 0.0 && (mdw > p_.wheel_slip_w || sdw > 0.5 * std::max(0.2, p_.wheel_slip_w)))) {
                         const SE3 T_wb_w(fr_Rwb_ * dRw, fr_p_ + fr_Rwb_ * dpw);
                         const SE3 T_cw_w = (T_wb_w * cam_.T_bc).inv();
-                        if (track_projection(T_cw_w, pts, {4.0, 8.0})) {
+                        if (track_projection(T_cw_w, pts, {4.0 * cks, 8.0 * cks})) {
                             const bool lm_ok = track_local_map();
                             const bool cond_ok = !lm_ok && n_inliers_ >= p_.track_coast_min_inl &&
                                                  coast_wheel_gate_ok(cur_.T_cw, fr_t_, SE3(fr_Rwb_, fr_p_), fr_bg_);
@@ -636,7 +637,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                     if (!wheel_predict(&T_wheel, true)) {
                         out_->value("coast_wheel", -1.0);
                     } else if ((out_->value("cst_dpw", (T_wheel.center() - pred_prior_.T_cw.center()).norm()), true) &&
-                               track_projection(T_wheel, pts, {4.0, 8.0}) && (out_->value("cst_nw", (double)proj_n_), out_->value("cst_inlw", (double)proj_inl_), true) &&
+                               track_projection(T_wheel, pts, {4.0 * cks, 8.0 * cks}) && (out_->value("cst_nw", (double)proj_n_), out_->value("cst_inlw", (double)proj_inl_), true) &&
                                (track_local_map(), out_->value("cst_lmw", (double)n_inliers_), n_inliers_ >= need)) {
                         tracked = true;
                         out_->value("coast_wheel", 1.0);

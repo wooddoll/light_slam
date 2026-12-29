@@ -237,6 +237,7 @@ void SystemParams::declare(Config *c)
     c->declare("track.vi_prior_weak", "0", "track.vi_prior_r > 0: 0 = prior on every pose-only solve; N > 0 = only when the solve without it keeps fewer than N inliers (weak frames; the prior-free poses keep the vi.check gate independent)");
     c->declare("track.vi_prior_p", "0.02", "track.vi_pred prior: camera-centre sigma (m)");
     c->declare("track.vi_coast_s", "0", "lost after vi.init: propagate IMU pose up to S seconds for local-map projection recovery (0 = off)");
+    c->declare("track.coast_th_scale", "1.0", "lost after vi.init: multiplier on the coast projection search radii {4, 8} px (>= 1; 1 = unchanged)");
     c->declare("track.coast_wheel", "0", "lost after vi.init: also try a wheel+gyro pose projection inside the track.vi_coast_s window (1 = on)");
     c->declare("track.vi_motion_map", "0", "after vi.init: track_motion_map uses IMU predicted pose when KLT fails (1 = on)");
     c->declare("track.vi_bg", "0", "gyro prediction uses the IMU BA / alignment gyro bias of the newest keyframe (needs vi.init; 1 = on)");
@@ -246,6 +247,7 @@ void SystemParams::declare(Config *c)
     c->declare("img.eq", "0", "brightness normalization before detection and KLT: 0 none, 1 per-frame equalizeHist, 2 one-pass lagged LUT (vio_test HISTLAG_S4E: 4x4-subsampled histogram, EMA)");
     c->declare("img.eq_ema", "0.5", "img.eq 2: histogram EMA weight of the previous frames");
     c->declare("kf.sync_mps", "0", "after local mapping, the new keyframe's map points (new, fused, BA outliers removed) become the frame's matches, so KLT tracks them (0 = off, 1 = on, 2 = on without inflating klt_seed_n_)");
+    c->declare("klt.accept_min", "0", "min KLT inliers for klt_track to return a KLT pose (0 = track.min_inliers); lower values let klt.fallback keep a weak KLT pose");
     c->declare("klt.fallback", "0", "keyframe frame tracking fails although the KLT pose held (>= klt.min inliers): keep the KLT pose, no keyframe (1 = on)");
     c->declare("klt.carry", "1", "keep KLT tracks the ORB keyframe frame did not re-match, if they fit its pose (1 = on)");
     c->declare("klt.predict", "1", "KLT initial flow from the motion-model pose (1 = on)");
@@ -790,6 +792,9 @@ SystemParams SystemParams::from(const Config &c)
     p.track_vi_prior_p = c.num("track.vi_prior_p");
     p.track_vi_prior_weak = c.integer("track.vi_prior_weak");
     p.track_vi_coast_s = c.num("track.vi_coast_s");
+    p.track_coast_th_scale = c.num("track.coast_th_scale");
+    if (!(p.track_coast_th_scale >= 1.0 && p.track_coast_th_scale <= 8.0))
+        throw std::runtime_error("track.coast_th_scale must be in [1, 8]");
     p.track_coast_wheel = c.integer("track.coast_wheel") != 0;
     if (p.track_coast_wheel && p.track_vi_coast_s <= 0.0)
         throw std::runtime_error("track.coast_wheel needs track.vi_coast_s > 0");
@@ -915,6 +920,7 @@ SystemParams SystemParams::from(const Config &c)
     p.fuse_asym = c.integer("fuse.asym") != 0;
     p.fuse_min_cos = c.num("fuse.min_cos");
     p.klt_fallback_min = c.integer("klt.fallback_min");
+    p.klt_accept_min = std::max(0, c.integer("klt.accept_min"));
     p.klt_blur_dps = c.num("klt.blur_dps");
     p.klt_seed_local = c.integer("klt.seed_local") != 0;
     p.klt_motion_map = c.integer("klt.motion_map") != 0;

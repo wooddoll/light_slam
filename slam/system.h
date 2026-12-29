@@ -68,6 +68,7 @@ struct SystemParams {
     bool klt_motion_map = false;  // KLT lost, last frame without descriptors: search its map points around the motion-model pose
     bool klt_fallback = false;    // keyframe frame fails but the KLT pose held: keep it as a KLT frame
     int klt_fallback_min = 0;     // klt.fallback inlier floor (0: klt.min)
+    int klt_accept_min = 0;       // min KLT inliers to hand a KLT pose on (0: track.min_inliers)
     double klt_blur_dps = 0;      // keyframe due but the gyro rate is above this: defer it (0: off)
     double klt_seed_radius = 1.0; // keyframe frame re-find radius factor
     int fuse_max_targets = 0;     // 0: no cap on fuse target keyframes
@@ -93,6 +94,7 @@ struct SystemParams {
     double track_vi_prior_p = 0;  // camera-centre sigma (m)
     int track_vi_prior_weak = 0;  // prior only when the prior-free solve keeps fewer inliers (0: always)
     double track_vi_coast_s = 0;  // lost: propagate IMU pose up to this many seconds for local-map projection recovery (0 = off)
+    double track_coast_th_scale = 1.0;  // lost: scale of the coast projection search radii {4, 8} px (1 = unchanged)
     bool track_coast_wheel = false;  // lost: also project with a wheel+gyro predicted pose inside the coast window
     bool track_vi_motion_map = false;  // KLT failed: track_motion_map uses IMU predicted pose instead of constant velocity
     bool klt_gain = false;        // KLT exposure gain compensation

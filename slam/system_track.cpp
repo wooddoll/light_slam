@@ -411,7 +411,7 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
         }
         std::fprintf(stderr, "\n");
     }
-    if (inl < p_.min_inliers) return 0;
+    if (inl < (p_.klt_accept_min > 0 ? p_.klt_accept_min : p_.min_inliers)) return 0;
     bool decay_due = false;
     if (p_.klt_decay_drop > 0.0 && klt_inl_prev2_ >= p_.klt_min && klt_inl_prev1_ >= p_.klt_min &&
         last_flow_p90_ >= p_.klt_decay_flow_px) {

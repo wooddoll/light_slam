@@ -28,6 +28,11 @@
   - `uav_imu_mono.cfg` (`V1_01_easy` 스모크): `rst 0, cov 0.9302, rpe1 1.060%, ate6 0.0133 m, sd90 0.8%`.
 
 ### UGV / CID-SIMS 대변위 KLT 완화 · `vi realign` 감쇠 · `winhi21` 채택 (2026-12-27 ~ 2026-12-28)
+- [x] **코스트 투영 반경 · KLT 수락 하한 추가 A/B (CID-SIMS 9종, `sys.async=0`, 기준 `rst 32`, `rpe1 5.37%`, `ate6 0.132 m`, FA `4/637`; 신규 옵션 `track.coast_th_scale`, `klt.accept_min` 기본 off, 기본값 `traj.txt`/`kf_traj.txt` 기준과 바이트 동일, `ctest 7/7`) — 채택 안 없음**
+  - *`track.coast_th_scale`(코스트 투영 반경 `{4,8}`×배율, 휠 예측 오차가 병목인지 검증):* `2/3/4` `rst 35/34/35`, `rpe1 5.08/4.92/4.98%`, FA `6/6/12`, `ate6 0.127/0.131/0.135`. `3+coast_min_inl=20` `rst 35`, FA `7`; `3+coast_wheel=1` `rst 35`, FA `22`, `ate6 0.178`. `rpe1`만 개선, `rst`·FA 악화 → 예측 오차는 병목이 아님.
+  - *`klt.fallback_min=10/15/20/30`(+`keep_fallback`) 코드 변경 없이:* 전부 동일(`rst 31`, `rpe1 5.29%`, FA `9/627`). 원인: `klt_track`이 KLT 인라이어 `<track.min_inliers(30)`이면 폴백 이전에 `return 0`.
+  - *`klt.accept_min=N`(+`fallback=1, fallback_min=N`; 하한을 낮춰 폴백 도달 허용):* `10` `rst 35`, `ate6 0.225`, FA `13/684`; `15` `rst 39`, `rpe1 4.98%`, `ate6 0.211`, FA `10/684`; `20` `rst 33`, `ate6 0.204`, FA `17/688`; `25` `rst 33`, `ate6 0.170`, FA `9/622`; `15`(폴백 없이) `rst 35`, `ate6 0.210`, FA `8/709`; `15+keep_fallback` `15`와 동일. 저품질 KLT 포즈가 오히려 리셋·드리프트·오검출을 늘림(`floor13_1 ate6 0.27→0.80`).
+  - *판정:* 변종 전부 `rst`·`ate6`·FA 중 하나 이상 악화 → 옵션 기본 off 유지. 한계: 단일 실행, 후보가 없어 UGV 23종·`sys.async=1` 반복은 생략.
 - [x] **남은 방향 3종 CID-SIMS 9종 전체 재검증 (`c633e48` 빌드, `sys.async=0`, 기준 `rst 32`, `cov 0.900`, `rpe1 5.37%`, `rpe5 3.37%`, `ate6 0.132 m`, FA `4/637`; `ctest 7/7`) — 채택안 없음, 기본값 불변:**
   - *배경:* 선제 KF(`klt.decay_drop`)·블러 직접법(`track.svo_*`, `track.coast_min_inl`)·서브맵(`submap.reloc_unaligned/merge_fuse`)은 `c633e48`에서 이미 구현되어 CID 3종·단일 값으로만 시험된 상태였음. 이번에는 9종 전체와 `tools/loop_check.py` FA로 재측정(평균은 9종 산술평균).
   - *`track.coast_min_inl`(블러 구간 휠+자이로 게이트 복구):* `15` `rst 32`, `ate6 0.145`, FA `15/847`; `20` `rst 33`, `ate6 0.154`, FA `16/828`(`apt1_3 ate6 0.18→0.26`, `apt2_1 0.10→0.23`); `25` `rst 32`, `ate6 0.146`, FA `12/861`; `20+track.vi_coast_s=1.0` `20`과 동일; `20+track.coast_wheel=1` `rst 34`, `ate6 0.193`, FA `25/781`(`apt1_3 ate6 0.60`). 리셋 감소는 `floor13_1 4→3`, `apt2_1 7→6` 정도이고 `apt1_1 0→1`, `apt1_2 5→6~7`이 상쇄. `rpe1`은 `5.37→5.2~5.3%`로 소폭 개선되나 `ate6`·FA 악화.
