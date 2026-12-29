@@ -235,6 +235,18 @@ DSP 위 FreeRTOS 환경에서 전경(High, 30 Hz, IDM)과 Local BA/Pose Graph(Mi
   - `gba_kernel`은 불변 `KGbaProblem`과 `pt` 정렬 flat `obs`를 가정하므로 LM 반복 중간에 새 KF/관측을 끼워 넣으면 `cost`/trust region/`D_schur` 전처리기가 깨지고 동기화 비용이 커진다.
   - 대신: ① 루프 수락 시 **`pg_.add_loop_edge()` + `pg_.optimize()` + `map → odom`은 즉시 실행**해 실시간 일관성 지연 `0` 유지, ② GBA 발동만 짧은 대기 창(`debounce_s` `1~2 s`, 무한 연기 방지 상한 `max_wait_s` `3 s` 또는 루프 수 상한)만큼 지연하며 연속 루프의 `(kf, inliers)`를 `pending_gba_loops_`에 누적 후 **1회 GBA에 전량 투입**(현재 코드가 마지막 KF 1개 `inliers`만 넣는 한계도 동시 해소), ③ `gba_running_` 중 도착한 루프도 버리지 않고 `pending_gba_loops_`에 모아 `gba_dirty_ = true`로 세워 둔 뒤 Commit 직후 1회 추가 실행한다.
 
+### 2.14 후속 확장 과제: 2D LiDAR 저속 게이트 · ToF/RGB-D 깊이 주입 · `kf.decouple` 근본 수정 (2026-12-30)
+`TODO.md` 잔여 항목 중 시스템 확장·성능 도약에 해당하는 3개 과제의 설계 방향을 고정한다.
+
+- **2D LiDAR `lidar2d.ba` 저속 구간 게이트 (`office1-2/4/5` 잔여 열화 해소):**
+  - `lidar2d.zupt_gate=1` + `max_tilt_dps=15` 채택 후 OpenLORIS 14 전체 평균은 `mono`를 역전(`ate6 0.0826 vs 0.0940 m`)했으나, `office1-2/4/5` 저속 주행 구간에서 `lidar2d.ba`가 미세 ICP 오차로 단안 대비 소폭 열화된다.
+  - 연속 스캔/KF 간 **최소 이동 거리 게이트(`lidar2d.ba_min_step_m`) 및 ICP 정보량(최소 고유값 `min_eig_xy`) 하한**을 적용해 저속·저변위 스텝의 과도한 `RelPoseCost` 구속을 억제한다.
+- **ToF / RGB-D 능동 깊이 주입 (`hw.depth=tof|rgbd`):**
+  - `Features::depth` 공통 인터페이스를 Sparse Stereo와 그대로 공유한다. `T_cam_tof` 기반 근거리(`0.3~3.5 m`) 깊이 투영으로 **1-KF 미터 초기화(`initialize_stereo` 경로 재사용), 즉시 3D 점 생성, BA 깊이/가상시차 잔차**를 연결하며, 원거리·유리 반사·무효 깊이 픽셀은 기존 단안 삼각측량으로 자동 폴백한다. 구현 후 `uav_imu_mono_tof.cfg` · `ugv_wheel_imu_tof.cfg` 실측/모의 검증을 수행한다.
+- **`kf.decouple` 근본 수정 (Local BA 자유 KF 창 크기 기반 동적 KF 삽입):**
+  - 기존 `kf.decouple=1`은 `UZH forward_7`에서 KF 빈도가 `17→7/s`로 줄며 Local BA 자유 KF가 `15→5`로 축소돼 `sdrift90 73%` 붕괴를 유발했다.
+  - 단순 시간(`kf.dc_max_s`)·비율 조건 대신 **현재 Local BA 공시 자유 KF 수(`n_free < ba.max_free` 임계) 및 기선/시차 하한**을 KF 승격 조건에 직접 연동해, 정적·저속 구간에서는 BA 부하를 30~50% 절감하면서도 고속 구간에서는 Local BA 창을 꽉 채워 붕괴를 원천 차단한다.
+
 ---
 
 ## 3. 단계별 개발 마일스톤 (M0 ~ M7)

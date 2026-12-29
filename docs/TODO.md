@@ -15,8 +15,6 @@
 - [~] **`[개선 완료 · 잔여: ep>=1 고동적 리셋 직후 스케일 tail]` Cold-start / 재정렬 한계 ([`docs/cold_start.md` §12.4, §13](cold_start.md)):**
   - **2026-12-29 해소 ([`config/uav_imu_mono.cfg`](../config/uav_imu_mono.cfg) 채택, [`docs/DONE.md`](DONE.md) 참조):** `tools/cold_start_eval.py`(`ep=0` vs `ep>=1` 분리 + `vi check`/`realign` GT 감사) 구축, `vi.init_map_huber=3.0` + `vi.check_map_ba=1` 채택으로 UAV 66회(`16+50`) 오중력 경보 **`19→0건 (0.0%, n=1,111)`**, 리셋 **`42→37 (−11.9%)`**, Loop FA **`0/2,398 (0.0%)`**, 섭동 50회 `ate6 −3.8%`·`se3 −3.7%`·`rev90 −7.9%`·`vi check p90 −19.2%` 달성(자식 `uav_imu_stereo` 회귀 0, `ugv_wheel_imu_mono` 현행 유지·바이트 동일). 저가속 비휠 로봇(§13 #4) 및 Local BA 고정 KF 구속(§13 #3) 원인·경계 확정.
   - **잔여:** `ep>=1`(reset 직후 `rot_rms≥0.4°` 짧은 창) 잔여 스케일 tail(`|ls|_init p90 ~21%`; `ep=0`은 `p50 1.2~1.3% / p90 4.0~4.2%`).
-- [x] **`[2026-12-29 완료 → DONE.md]` Sparse Stereo 잔여 과제 (`stereo.enable=1`):**
-  - KF 미채택 `stereo_depth()` 실제 낭비 `0.00~0.15%`(섭동 `0.81%`) 확인(지연 불필요 종결); `stereo.klt_gate=2`(`epi` 게이트, `f7` 게이트 4.60×↓·`klt p99 −51%`·`ate6 −45%`)·`3`(`fb_levels/max_iters` 연동), `stereo.epi_levels=3`(`2→1→0` 3단, `ugv_wheel_imu_stereo.cfg` 채택 — OL14 `rst 0, ate6 −3.6%, rev90 −4.9%, FA 0/24`), `stereo.epi_step`, `feat_kernel` `gftt.fast`(자체 FAST-9+Shi-Tomasi)·`gftt.det_ds=2`(2× 다운샘플+원본 4×4 스냅, `ops_feat_det −53.6%`, OL14 `feat_s −42.6%`) 구현·검증 완료; `V2_03` 섭동 `s1~s4` 20회 + UAV 16 전체 비교로 `uav_imu_stereo.cfg` 기본 `klt+c3` 유지(`rst 1`, UZH 5/5 무리셋, FA `0/498`) 및 DSP opt-in 레시피 갱신. *(순수 DSP 언롤·SIMD/NEON 항목은 [`dev_plan.md`](dev_plan.md) 5.2절로 이관.)*
 - [~] **`[개선 완료 · 잔여: office1-2/4/5 lidar2d.ba 저속 구간 튜닝]` `lidar2d.enable=1` 정지 노이즈 · 바닥/문턱 피치 게이트:**
   - **2026-12-29 해결 ([`config/ugv_wheel_imu_lidar.cfg`](../config/ugv_wheel_imu_lidar.cfg) 채택, [`docs/DONE.md`](DONE.md) 참조):** `lidar2d.zupt_gate=1` + `lidar2d.max_tilt_dps=15` 구현·채택으로 OpenLORIS 14종 `rst 0`, Loop FA `0/15 (0.0%)`, `mean_ate6 0.0971→0.0826 m (−14.9%; BASE_mono 0.0940 m 대비 −12.1% 역전)`, `sim3 sdrift90 6.22→3.97% (−36.2%)` 달성(`home1-3` `rpe1 15.81→12.12%, ate6 0.247→0.140 m, sc 1.173→1.051`, `home1-1` `0.196→0.132 m`).
   - **잔여:** `office1-2`(`rpe1 9.17%, ate6 0.047 m`)·`office1-4`(`6.06%, 0.033 m`)·`office1-5`(`5.43%, 0.032 m`)의 저속 주행 구간 `lidar2d.ba` 잔여 열화(소형 스텝 `lidar2d_ba` 최소 이동 거리 게이트 검토).
@@ -34,7 +32,6 @@
   - **잔여 과제:** ① 실스레드 `vi realign`/초기화 타이밍 비결정성(`office1-4` 일부 회차 `scale 0.859~0.898`, `home1-3` 1/3 회차 리셋), ② `cid_apartment1_3` 잔여 리셋(`15→17`, 15건 동일 시점 + 2건 `vi realign`/`ba reject streak`). *(참고: `Map` 무잠금 구조로 단순 2-slot KF 큐는 데이터 레이스를 유발하므로, 도입 시 스냅샷/코피 분리 선행 필요.)*
 - [ ] **`[미해결]` CID-SIMS 잔여 `tracking lost` (`sys.async=0` 9종 `rst 32`, `cov 0.900`, `ate6 0.132 m`, FA `4/637`):** 조사 기록 전체는 [`cid_tracking_lost.md`](cid_tracking_lost.md). 채택 1건(`winhi21`) 외 모든 변종 기각, 기본값 불변. 유망 후보 `track.wheel_bridge_par=4.0`은 FA `+16%`·`async=1` 열세로 opt-in 보류.
   - **남은 과제:** ① 부트스트랩 직후 FA 군집 원인 분석·억제, ② 부트스트랩 점 BA 가중 반영, ③ `par 4.0`의 UGV 23종 `async=1` 5회 이상 확증, ④ 트랙 고갈 자체를 줄이는 새 접근 ([`cid_tracking_lost.md`](cid_tracking_lost.md) §7).
-- [x] **`[2026-12-29 감사 완료 → DONE.md]` 이론과 어긋난 기각 옵션 원인 점검:** `klt.pred_distort`(버그 없음), `front.grav_brief`(`max_off=border-1` 수정 + mode `2` opt-in), `ba.point=invdepth`(`ba.inv_host_fix` opt-in; 3.5–5.5× 속도 열위 확인).
 
 ---
 
@@ -45,8 +42,6 @@
   - `Features::depth` 공통 인터페이스 재사용, `T_cam_tof` 기반 근거리(`0.3~3.5 m`) 1프레임 미터 초기화·삼각측량·BA 깊이/가상시차 잔차 연결(원거리/유리 반사 단안 폴백). 구현 완료 후 `uav_imu_mono_tof.cfg` · `ugv_wheel_imu_tof.cfg` 실측/모의 검증 수행.
 - [ ] **3D LiDAR ICP 외부 상대 포즈 Factor (`hw.lidar=3d`) 및 2D LiDAR Tightly-Coupled 확장(선택):**
   - 6×6 Hessian 정보 행렬 `Λ` 기반 `RelPoseCost` 확장; 필요 시 2D LiDAR 대표 에지 100~150점 `point-to-line` 잔차의 `ba_kernel.cpp` 직접 통합(256 KB IDM 내).
-- [x] **Full Global BA (`gba_kernel`) 4-DoF 경량화 (`dev_plan.md` 2.8절, 2026-12-29 → [`DONE.md`](DONE.md)):**
-  - `loop.gba_dof=4` opt-in 구현(카메라 블록 6×6→4×4 −55.6%, `E` −33.3%, UGV 21종 GBA 2.00× 고속; CID-SIMS 일부 FA/리셋 상충으로 기본 `6` 유지). *(FreeRTOS 실기 DDR Low-priority 태스크 연동은 [`dev_plan.md`](dev_plan.md) 5.2절로 이관.)*
 
 ---
 

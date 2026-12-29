@@ -190,6 +190,7 @@
 | `4.2.33` | `klt.carry` | `1` | `1` / `1` / `1` | `기본(인프라)` | ORB KF에서 재매칭 안 된 KLT 트랙 중 포즈에 부합하는 트랙 유지 (`1`=on; `gftt` 미사용) | `slam/system_track.cpp`: `System::klt_seed` | **M2 §5.1**: ORB+KLT 브리지(`front.klt=1`) 경로에서 혼재된 결과로 `front.klt`와 함께 사실상 비사용. |
 | `4.2.34` | `klt.predict` | `1` | `1` / `1` / `1` | `채택(M7)` | 모션 모델 포즈로부터 KLT 초기 픽셀 흐름 예측 (`1`=on) | `slam/system_track.cpp`: `System::klt_track` | M2부터 코드 기본 `1`로 채택되어 고속 회전 시 KLT 탐색 반경 부담 경감. |
 | `4.2.34.1` | ↳ `klt.pred_distort` | `0` | `0` / `0` / `0` | `기각` | `klt.predict` 시 KB4/어안 왜곡 재투영으로 초기 LK 흐름 계산 (`1`=on) | `slam/system_track.cpp`: `System::klt_track` | **M3 §16.2** (로봇 16): ATE4 0.177→0.201 m, RPE1 7.98→8.38% 악화로 기각. **2026-12-29 감사**: `camera.cpp` KB4/RADTAN 왜곡 투영 수식·좌표계 정상(버그 없음) 확인. |
+| `4.2.34.2` | ↳ `klt.pred_fast_lvl` | `-1` | `-1` / `-1` / `-1` | `채택(Stereo)` | `klt.predict` 활성 시 `max_level=fl, fb_levels=0` 1차 고속 추적 후 미스 점만 풀 피라미드 폴백 (`-1`=off) | `slam/system_track.cpp`: `System::klt_track` | **2026-12-30:** `1` 채택(`uav_imu_stereo.cfg`·`ugv_wheel_imu_stereo.cfg`) — EuRoC `klt 2.10×↓`·`rst 0`, UZH `2.51×↓`, OpenLORIS 14 `klt 2.04×↓`·`se3 −6.3%`·FA `0/31`. |
 | `4.2.35` | `klt.revive` | `0` | `0` / `0` / `0` | `opt-in` | KLT 추적 중 탈락한 `last-KF` 랜드마크 중 예측 투영이 화면 안인 점을 `last-KF → cur` KLT로 부활 (`1`=on) | `slam/system_track.cpp`: `klt_seed`, `klt_track` | `4b57c16`: 부활률 24–80%, KF −5~−14%, `V1_03` p50 115.7→31.3 ms(3.7×↑), `office1-4` cov 0.83→0.99·`ate6` −41%(단 `cid_office_3` mono 스케일 표류). 기본 `0` opt-in 유지. |
 
 ---
@@ -349,6 +350,7 @@
 |---|---|---|---|---|---|---|---|
 | `4.7.1` | `vi.init` | `0` | **`1`** / **`1`** / **`1`** | `채택(M7)` | 시각-관성 정렬: `vi.init_s`초 후 맵을 중력 정렬 및 미터 스케일 복원 (`1`=on) | `slam/system.cpp`: `finish`, `reset`, `track`; `slam/system_init.cpp`: `initialize_sfm`; `slam/system_async.cpp`: `run_kf_backend` | **M3 §5**: EuRoC 9/11에서 Sim3 스케일 0.91~1.09, 중력 1~2° 정렬 달성(`m3_euroc.cfg` 채택). |
 | `4.7.1.1` | ↳ `vi.init_s` | `4` | `4` / `4` / `4` | `기본(인프라)` | `vi.init` 수행 전 최소 맵 경과 시간 (s, 첫 KF~현재) | `slam/system.cpp`: `track`; `slam/system_reloc.cpp`: `try_merge_submaps`, `try_reloc_prev`, `try_reloc_submap`; `slam/system_vi.cpp`: `vi_step` | 가속도 여기(excitation) 확보를 위한 기본 4초 대기 창. |
+| `4.7.1.1.1` | &nbsp;&nbsp;&nbsp;&nbsp;↳ `vi.stereo_init_s` | `0` | `0` / `0` / `0` | `opt-in` | `stereo_on_`일 때 단축 `vi.init_s` 창 (s, 메트릭 스케일 기지; `0`=`vi.init_s` 사용) | `slam/system_vi.cpp`: `System::vi_step` | **2026-12-30:** `1.5`는 `V2_03 o4_s1`(`c3`) `rst 6→1 (−83%)`, `home1-3 cov 0.95→0.98`이나 저속 `office1-*` `se3` 트레이드오프로 기본 `0` opt-in 유지. |
 | `4.7.1.2` | ↳ `vi.min_kfs` | `10` | `10` / `10` / `10` | `기본(인프라)` | `vi.init` 수행에 필요한 최소 키프레임 수 | `slam/system_vi.cpp`: `System::vi_step` | 관성 정렬 선형시스템 과소결정 방지를 위한 최소 KF 하한 `10`. |
 | `4.7.1.3` | ↳ `vi.max_g_ratio_err` | `0.1` | `0.1` / `0.1` / `0.1` | `기본(인프라)` | 비제약 정렬의 `\|G\| / 9.81`이 `1 ± tol` 이내일 때만 수락 | `slam/system_vi.cpp`: `vi_step`; `slam/vi_init.cpp`: `vi_init_align` | 초기 정렬 중력 크기 건전성 검사 기본값 `0.1`. |
 | `4.7.1.4` | ↳ `vi.init_guard` | `0` | `0` / `0` / `0` | `opt-in` | `vi.init` 시 유효 IMU 이동 스팬 ≥ `vi.init_s` 및 조건수(`vi.init_max_cond`) 요구 (`1`=on) | `slam/system_vi.cpp`: `System::vi_step` | **M7 §8.6**: `init.multi`의 `MH_05` 퇴화 0.5 s 정렬 차단(`ate6` 0.813→0.265 m), `init.sfm=1`과 조합 시 EuRoC 최고 성능. `office1-4` 편향으로 고동적 VIO opt-in. |
@@ -520,6 +522,8 @@
 | `4.9.1.9.2` | &nbsp;&nbsp;&nbsp;&nbsp;↳ `stereo.klt_gate_id` | `0.15` | `0.15` / `0.15` / `0.15` | `기본(인프라)` | `stereo.klt_gate`: 허용 최대 상대 역깊이 불일치 `\|1/Zs - 1/Zp\|/(1/Zp)` | `slam/system_stereo.cpp`: `stereo_klt_gate` | `stereo.klt_gate` 하위 파라미터. |
 | `4.9.1.10` | ↳ `stereo.epi_levels` | `2` | `2` / `2` / `2` | `채택(UGV stereo)` | `stereo.method=epi` coarse-to-fine 피라미드 단수 (`2`=`1→0` 기본, `3`=`2→1→0` + top-2 피크 전달) | `slam/system_stereo.cpp`: `epi_match_batch`, `stereo_depth`, `stereo_klt_gate` | **2026-12-29:** EuRoC/UZH `st_s −18~−41%` + `MH_05`/`V2_03`/`f10` 정확도 대폭 개선; OpenLORIS 14 `rst 0, cov 0.956, ate6 −3.6%, rev90 −4.9%, FA 0/24`로 **`ugv_wheel_imu_stereo.cfg` 채택**. |
 | `4.9.1.11` | ↳ `stereo.epi_step` | `1.0` | `1.0` / `1.0` / `1.0` | `opt-in` | `stereo.method=epi` 최상단 피라미드 에피폴라 탐색 스텝 폭 (px, `1.0`=기본, `1.5` 등 축소) | `slam/system_stereo.cpp`: `epi_match_batch` | **2026-12-29:** `1.5`는 `epi_levels=3`과 병용 시 `V2_03`/`MH_05` 추가 −12% 단축, 기본 `1.0` 유지. |
+| `4.9.1.12` | ↳ `stereo.epi_dy_calib` | `0` | `0` / `0` / `0` | `채택(Stereo)` | 온라인 에피폴라 정렬 보정 (`0`=off, `1`=중앙값 px 오프셋, `2`=2-DoF Pitch/Roll `R_rl` Huber GN + BA 반영) | `slam/system_stereo.cpp`: `stereo_depth` | **2026-12-30:** `2`는 `V2_03` 외참 오차 `(+0.221°,+0.021°)` 검출·`epi_px 1.847→0.170 px (10.9×↓)`, 정상 리그 `applied=0` 무개입 → **`uav_imu_stereo.cfg` 채택**(`ugv_wheel_imu_stereo.cfg`는 `1`). |
+| `4.9.1.13` | ↳ `stereo.lost_bridge_s` | `0` | `0` / `0` / `0` | `opt-in` | `State::Lost` 시 단기 IMU 코스트 창(`<= s`) 내 첫 선명 스테레오 프레임으로 1-KF 메트릭 브리지 (`0`=off) | `slam/system.cpp`: `track` | **2026-12-30:** `0.8`은 FA `0`·`ek_o3s4 rst 4→3`이나 1 s 이상 암전 연쇄 리셋은 미해소 → 기본 `0` opt-in 유지. |
 
 ---
 

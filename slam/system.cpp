@@ -698,6 +698,42 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
             if (!tracked && p_.reloc_kfs > 0) tracked = relocalize();
             if (!tracked && p_.reloc_lost && (p_.reloc_lost != 2 || vi_done_fg()) && (int)map_.n_keyframes() >= p_.reloc_prev_min_kfs) tracked = try_reloc_lost(&img);
         }
+        // Stereo 1-frame IMU bridge (stereo.lost_bridge_s): on the first sharp frame within the short
+        // IMU coast window, compute single-frame stereo depth and spawn a metric KF anchored by IMU.
+        if (!tracked && stereo_on_ && p_.stereo_lost_bridge_s > 0.0 && vi_done_ && !bg_pending_ && pred_ok_ &&
+            lost_count_ >= 2 && cur_.t > fr_t_ && (cur_.t - fr_t_) <= p_.stereo_lost_bridge_s &&
+            (cur_.t - st_last_bridge_t_) >= 2.0 && cur_.f && (int)cur_.f->size() >= 100 && !right_img_.empty()) {
+            std::shared_ptr<Features> nf;
+            const Features *fp = cur_.f.get();
+            if (cur_.f->depth.empty()) {
+                nf = std::make_shared<Features>(*cur_.f);
+                stereo_depth(nf.get(), img);
+                fp = nf.get();
+            }
+            int n_st = 0;
+            double su = 0.0, sv = 0.0, su2 = 0.0, sv2 = 0.0;
+            for (size_t i = 0; i < fp->size(); i++) {
+                if (!fp->has_depth((int)i)) continue;
+                const double u = fp->kps[i].pt.x, v = fp->kps[i].pt.y;
+                su += u, sv += v, su2 += u * u, sv2 += v * v;
+                n_st++;
+            }
+            const double spread = n_st > 1 ? std::sqrt(std::max(0.0, su2 / n_st - (su / n_st) * (su / n_st)) +
+                                                       std::max(0.0, sv2 / n_st - (sv / n_st) * (sv / n_st))) : 0.0;
+            if (n_st >= std::max(80, p_.stereo_init_min) && spread >= 60.0) {
+                if (nf) cur_.f = nf;
+                cur_.T_cw = pred_prior_.T_cw;
+                cur_.reset_matches();
+                n_inliers_ = p_.stereo_new_max > 0 ? std::min(n_st, p_.stereo_new_max) : n_st;
+                tracked = true;
+                coast_rec = true;
+                st_last_bridge_t_ = cur_.t;
+                n_st_bridge_++;
+                out_->event("stereo lost bridge at %.6f: gap %.2fs n_st %d spread %.1f\n",
+                            cur_.t, cur_.t - fr_t_, n_st, spread);
+                out_->value("track_path", 9);
+            }
+        }
         // UGV slip-free wheel+gyro kinematic bridge (track.wheel_bridge_s):
         // Avoids resetting the VI metric map during prolonged close-wall blur / blank-wall turns.
         if (!tracked && p_.track_wheel_bridge_s > 0.0 && wb_active_ && p_.wheel_enable && has_wheel_ && vi_done_ && cur_.t > wb_t0_) {
@@ -1570,6 +1606,7 @@ void System::reset(const std::string &reason)
     wb_active_ = false;
     wb_seed_valid_ = false;
     wb_last_bridge_t_ = -1e18;
+    st_last_bridge_t_ = -1e18;
     st_pyr_r_frame_id_ = -1;
     st_pyr_r_levels_ = -1;
     lost_count_ = 0;
@@ -1735,6 +1772,8 @@ void System::finish()
     if (p_.stereo_klt_gate > 0 && stereo_on_)
         out_->event("stereo klt gate: %ld checked, %ld dropped, %ld ransac_recoveries\n",
                     n_st_gate_checked_, n_st_gate_dropped_, n_st_gate_ransac_);
+    if (p_.stereo_lost_bridge_s > 0.0 && stereo_on_)
+        out_->event("stereo lost bridge: %d bridged\n", n_st_bridge_);
     if (p_.track_wheel_bridge_s > 0.0)
         out_->event("wheel bridge: %d bootstrapped, %d reattached\n", n_wheel_bridge_, n_wheel_bridge_reattach_);
     if (p_.lidar2d_enable && has_lidar2d_)

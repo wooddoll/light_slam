@@ -165,7 +165,32 @@ int System::klt_track(const std::vector<cv::Mat> &pyr, bool lost)
         for (int i = 0; i < np_k; i++) k0[i] = {klt_pts_[i].x, klt_pts_[i].y}, k1[i] = {p1[i].x, p1[i].y};
         st.assign(np_k, 0);
         st2.assign(np_k, 1);
-        kern::klt_track_fb(klt_own_pyr_, klt_cur_own_pyr_, k0.data(), k1.data(), st.data(), np_k, flags != 0, ko, (float)p_.klt_fb, fbl);
+        if (p_.klt_pred_fast_lvl >= 0 && flags != 0 && !lost && p_.klt_pred_fast_lvl < ko.max_level) {
+            kern::KltOptions kf = ko;
+            kf.max_level = p_.klt_pred_fast_lvl;
+            kern::klt_track_fb(klt_own_pyr_, klt_cur_own_pyr_, k0.data(), k1.data(), st.data(), np_k, true, kf, (float)p_.klt_fb, 0);
+            std::vector<int> miss;
+            std::vector<kern::KltPt> m0, m1;
+            for (int i = 0; i < np_k; i++) {
+                if (!st[i]) {
+                    miss.push_back(i);
+                    m0.push_back(k0[i]);
+                    m1.push_back({p1[i].x, p1[i].y});
+                }
+            }
+            if (!miss.empty()) {
+                std::vector<uint8_t> ms(miss.size(), 0);
+                kern::klt_track_fb(klt_own_pyr_, klt_cur_own_pyr_, m0.data(), m1.data(), ms.data(), (int)miss.size(), true, ko, (float)p_.klt_fb, fbl);
+                for (size_t j = 0; j < miss.size(); j++) {
+                    if (ms[j]) {
+                        st[miss[j]] = 1;
+                        k1[miss[j]] = m1[j];
+                    }
+                }
+            }
+        } else {
+            kern::klt_track_fb(klt_own_pyr_, klt_cur_own_pyr_, k0.data(), k1.data(), st.data(), np_k, flags != 0, ko, (float)p_.klt_fb, fbl);
+        }
         if (p_.klt_retry_min > 0 && ko.win < p_.klt_own_win_hi) {
             int n_raw = 0;
             for (int i = 0; i < np_k; i++) n_raw += st[i] != 0;

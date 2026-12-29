@@ -5,7 +5,22 @@
 
 ---
 
-## M7 후속 완료 과제 (2026-12-13 ~ 2026-12-29)
+## M7 후속 완료 과제 (2026-12-13 ~ 2026-12-30)
+
+### Sparse Stereo 고도화 A1~A5 검증 · `a1r2_fl1` UAV 채택 · `klt.pred_fast_lvl=1` UGV 채택 (2026-12-30)
+- [x] **구현 및 바이트 동일성 (`slam/system_stereo.cpp`, `system_track.cpp`, `system_vi.cpp`, `system.cpp`, `system.h`, `system_params.cpp`, `ctest 7/7`):**
+  - **A2 `vi.stereo_init_s`**(기본 `0`, `stereo_on_` 단축 중력 초기화 창), **A3 `stereo.lost_bridge_s`**(기본 `0`, 1-KF 스테레오 IMU 브리지), **A4 `klt.pred_fast_lvl`**(기본 `-1`, `klt.predict` 활성 시 `max_level=fl, fb_levels=0` 고속 추적 후 미스 점만 풀 피라미드 폴백), **A5 `stereo.epi_dy_calib=2`**(2D KLT 대응점 기반 2-DoF Pitch/Roll `R_rl` Huber Gauss-Newton 온라인 보정 + `set_stereo` BA 반영).
+  - 기본값(`off`)에서 `e67ceaa` 대비 `V1_01_easy`(`uav_imu_stereo`)·`office1-4`(`ugv_wheel_imu_stereo`) **100% 바이트 동일 (`traj=True, kf_traj=True`)**. 타깃 A/B 26런 전체 루프 FA **`0/1,060 (0.0%)`**.
+- [x] **채택 — `config/uav_imu_stereo.cfg`에 `a1r2_fl1` 공식 채택 (`epi5 + epi_levels=3 + epi_dy_calib=2 + epi_klt(w21,j4,fb1) + ba_max_depth_b=0 + klt_gate=2 + klt.pred_fast_lvl=1`):**
+  - *핵심 발견:* **A1**(`epi_klt=1`에서 불필요한 `ba_max_depth_b=30` 절단 해제) + **A5**(`epi_dy_calib=2`가 `V2_03` 외참 오차 `(+0.221°,+0.021°)` 검출·`epi_px 1.847→0.170 px (10.9×↓)`, 정상 리그 `applied=0` 무개입) + **A4**(`klt.pred_fast_lvl=1`) 결합으로 전 벤치마크에서 기존 `klt+c3` 완승:
+  - **EuRoC 11 (`sys.async=0`, vs `c3`):** **`rst 1→0 (11/11 무리셋!)`**, `col 0(max 3.3%)`, **`cov 0.9745→0.9817`**, `rpe1 2.022→2.016%`, **`rpe5 1.259→1.222%`**, **`ate6 0.0440→0.0425 m`**, **`se3 0.0505→0.0488 m`**, **`rev90 0.0943→0.0835 m (−11.5%)`**, **`st 461.9→134.2 s (3.44×↓)`**, **`klt 442.6→211.2 s (2.10×↓)`**, **`ba 500.4→383.2 s (−23.4%)`**.
+  - **UZH-FPV 5 (`sys.async=0`, vs `c3`):** `rst 0→1`, `col 0(max 1.7%)`, `cov 0.9979`, **`rpe1 1.902→1.773% (−6.8%)`**, **`rpe5 1.510→1.429% (−5.4%)`**, **`ate6 0.0773→0.0705 m (−8.8%)`**, **`se3 0.1389→0.1084 m (−22.0%)`**, **`st 256.2→84.4 s (3.04×↓)`**, **`klt 320.1→127.5 s (2.51×↓)`**, **`ba 438.3→270.8 s (−38.2%)`**. **UAV 16 Loop FA `0/415 (0.0%)`**.
+  - **`V2_03` 섭동 20회 (`o0~o4 × s1~s4, drop=0.05`, vs `c3`):** **`rst 27→21 (−22.2%, zero_rst 3→8/20)`**, `col 0(max 2.76%)`, **`rpe1 1.959→1.891%`**, **`ate6 0.1022→0.0759 m (−25.7%)`**, **`se3 0.1031→0.0765 m (−25.8%)`**, **`rev90 0.2276→0.1664 m (−26.9%)`**, **`st 1,710.4→465.1 s (3.68×↓)`**, **`klt 635.0→328.6 s (1.93×↓)`**, **Loop FA `0/1,552 (0.0%, max 0.135 m)`**.
+- [x] **채택 — `config/ugv_wheel_imu_stereo.cfg`에 `klt.pred_fast_lvl=1` 공식 채택 (OpenLORIS 14 전체, `ol14_e3 → ol14_fl1`):**
+  - `rst` **`0→0`**, **`rpe1 6.161→6.110%`**, **`rpe5 2.766→2.741%`**, `ate6 0.0282 m`, **`se3 0.0474→0.0444 m (−6.3%)`**, `max_sd90(excl cafe1-2) 7.49→6.91%`, **`klt_s 253.0→123.8 s (2.04×↓)`**, **Loop FA `0/31 (0.0%, max rot 2.00°)`**.
+- [x] **opt-in 유지 판정 (기본 `0`):**
+  - **A2 `vi.stereo_init_s=1.5`:** `V2_03 o4_s1`(`c3`) `rst 6→1 (−83%), cov 0.85→0.94, FA 0/81`, `home1-3 cov 0.95→0.98, ate6 0.158→0.151 m` 유망하나 OpenLORIS 저속 `office1-*`에서 `se3 0.0444→0.0528 m` 소폭 트레이드오프로 opt-in 유지.
+  - **A3 `stereo.lost_bridge_s=0.8`:** 정상 발동·FA `0`, `ek_o3s4 rst 4→3`이나 1 s 이상 암전 연쇄 리셋은 미해소 → opt-in 유지. *(A5 `mode=3` 3-DoF yaw 자유도는 비가관측으로 `V2_03 sc 1.071` 편향 확인 후 제거.)*
 
 ### Sparse Stereo 잔여 과제 일괄 해소 · `stereo.epi_levels=3` UGV 채택 · `klt_gate=2` / `feat_kernel` 고속화 (2026-12-29)
 - [x] **KF 미채택 프레임 `stereo_depth()` 호출 비율 계측 (종결 — 지연 불필요 확정):**

@@ -33,10 +33,13 @@ void System::vi_step()
     }
     const double t_now = bg_ctx_ ? bg_kf_t_ : cur_.t;
     const bool check = vi_done_;
-    if (!check && (int)all.size() < p_.vi_min_kfs) return;
+    const bool st_fast_init = !check && stereo_on_ && p_.vi_stereo_init_s > 0.0;
+    const double init_s_eff = st_fast_init ? p_.vi_stereo_init_s : p_.vi_init_s;
+    const int min_kfs_eff = st_fast_init ? std::min(p_.vi_min_kfs, 5) : p_.vi_min_kfs;
+    if (!check && (int)all.size() < min_kfs_eff) return;
     const bool sig_mode = !check && p_.vi_init_sig > 0;
     const double map_age = t_now - all.front()->t;
-    if (!check && !p_.vi_init_excite && !sig_mode && map_age < p_.vi_init_s) return;
+    if (!check && !p_.vi_init_excite && !sig_mode && map_age < init_s_eff) return;
     if (check && (p_.vi_check_s <= 0 || t_now < vi_next_check_)) return;
     std::vector<KeyFrame *> kfs;
     const double check_from = !check ? 0.0
@@ -62,13 +65,13 @@ void System::vi_step()
             kfs.swap(sub);
         }
     }
-    if ((int)kfs.size() < p_.vi_min_kfs) return;
+    if ((int)kfs.size() < min_kfs_eff) return;
     const double eff_span = kfs.back()->t - kfs.front()->t;
-    if (!check && p_.vi_init_guard && eff_span < p_.vi_init_s) return;
+    if (!check && p_.vi_init_guard && eff_span < init_s_eff) return;
     if (sig_mode && eff_span < p_.vi_init_sig_min_s) return;
     // vi.init_excite only opens an early attempt; from vi.init_s of map age on the default path runs
     // (no excitation gate, no rejection), so a never-excited or always-rejected window cannot stall
-    const bool early = !check && !sig_mode && p_.vi_init_excite && map_age < p_.vi_init_s;
+    const bool early = !check && !sig_mode && p_.vi_init_excite && map_age < init_s_eff;
     if (early && eff_span < p_.vi_init_excite_min_s) return;
     double ex_acc = 0.0, ex_par = 0.0;
     if (early) {

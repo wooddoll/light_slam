@@ -149,6 +149,7 @@ void SystemParams::declare(Config *c)
     c->declare("klt.seed_radius", "1.0", "radius factor of the keyframe frame's re-find of the KLT map points (search_local th)");
     c->declare("vi.init", "0", "visual-inertial alignment (M3): rotate the map to gravity and scale it to metres after vi.init_s seconds (1 = on)");
     c->declare("vi.init_s", "4", "vi.init: map age (s, first keyframe to now) before the alignment");
+    c->declare("vi.stereo_init_s", "0", "vi.init: >0 shorter map age (s) when stereo_on_ (metric scale already known; 0 = use vi.init_s)");
     c->declare("vi.min_kfs", "10", "vi.init: keyframes needed");
     c->declare("vi.max_g_ratio_err", "0.1", "vi.init: accept when the unconstrained |G| / 9.81 is within 1 +- this");
     c->declare("vi.check_s", "0", "after the alignment: log the alignment of the recent keyframes every this many s (0 = off; diagnosis, nothing applied)");
@@ -264,6 +265,7 @@ void SystemParams::declare(Config *c)
     c->declare("klt.fallback", "0", "keyframe frame tracking fails although the KLT pose held (>= klt.min inliers): keep the KLT pose, no keyframe (1 = on)");
     c->declare("klt.carry", "1", "keep KLT tracks the ORB keyframe frame did not re-match, if they fit its pose (1 = on)");
     c->declare("klt.predict", "1", "KLT initial flow from the motion-model pose (1 = on)");
+    c->declare("klt.pred_fast_lvl", "-1", "when klt.predict active: fast KLT max_level with fb_levels=0 and full-pyramid fallback on misses (-1 = off)");
     c->declare("klt.pred_distort", "0", "klt.predict: re-distort projected points for the initial LK flow (1 = on; fixes fisheye/KB4)");
     c->declare("klt.revive", "0", "revive dropped last-KF landmark points via last-KF -> cur KLT using predicted pose (1 = on)");
     c->declare("klt.obs_prefer", "0", "KLT+BRIEF fusion: on KLT-due KF frames (gftt.keep_tracks=0), replace BRIEF keypoint pos with KLT subpixel pos for the same MapPoint when within this distance in px (0 = off)");
@@ -436,7 +438,7 @@ void SystemParams::declare(Config *c)
     c->declare("stereo.epi_klt_fb", "0", "stereo.epi_klt: level-0 backward FB check threshold in px (0 = off)");
     c->declare("stereo.ba_max_depth_b", "0", "stereo.ba: max depth / baseline for right kpr residual (0 = no extra cutoff)");
     c->declare("stereo.ba_weight_depth_b", "0", "stereo.ba: >0 soft-weight right kpr residual by min(1, (K*b)/z) (0 = uniform)");
-    c->declare("stereo.epi_dy_calib", "0", "stereo.method=epi: calibrate median perpendicular epipolar offset online (1 = on)");
+    c->declare("stereo.epi_dy_calib", "0", "stereo.method=epi: calibrate epipolar misalignment online (0=off, 1=median px shift, 2=2-DoF R_rl pitch/roll GN)");
     c->declare("stereo.klt_init_tp", "0", "stereo.method=klt: seed KLT from tracked MPs (1 = <=4px ml=0, 2 = +cell depth ml=1; fallback ml=3)");
     c->declare("stereo.new_bal", "0", "create_stereo_points: 0 = nearest first, 1 = 8x6 grid round-robin, 2 = 8x6 grid depth-balanced");
     c->declare("stereo.ba", "1", "stereo: right-camera residual in the own-kernel local BA and pose-only (1 = on)");
@@ -445,6 +447,7 @@ void SystemParams::declare(Config *c)
     c->declare("stereo.klt_gate", "0", "stereo: check cam1 depth on suspect KLT points (0=off, 1=4-lvl KLT, 2=1D epi ZNCC, 3=KLT with stereo.fb_levels/max_iters)");
     c->declare("stereo.klt_gate_px", "4.0", "stereo.klt_gate: 2D residual vs predicted pose Tp (px) above which a point is depth-checked");
     c->declare("stereo.klt_gate_id", "0.15", "stereo.klt_gate: max relative inverse-depth mismatch |1/Zs - 1/Zp|/(1/Zp) before rejecting");
+    c->declare("stereo.lost_bridge_s", "0", "stereo: >0 max IMU coast gap (s) to bridge State::Lost with a single sharp stereo keyframe");
     c->declare("lidar2d.enable", "0", "2D LiDAR fusion (dev_plan 2.7): 10 Hz point-to-line ICP + weak-frame prior + metric init scale (1 = on)");
     c->declare("lidar2d.file", "", "lidar2d: path to .l2d binary file (empty = auto-lookup data/openloris_lidar/<seq>.l2d)");
     c->declare("lidar2d.rate_hz", "10.0", "lidar2d: target scan rate after downsampling (Hz)");
@@ -462,6 +465,7 @@ void SystemParams::declare(Config *c)
     // --- Declarative hardware & feature dependency rules ---
     c->requires("stereo.enable", "hw.camera", "auto|stereo");
     c->requires("stereo.klt_gate", "stereo.enable");
+    c->requires("stereo.lost_bridge_s", "stereo.enable");
     c->requires("lidar2d.enable", "hw.lidar", "2d");
     c->requires("vi.init", "hw.imu", "auto|1");
     c->requires("vi.ba", "vi.init");
@@ -788,6 +792,7 @@ SystemParams SystemParams::from(const Config &c)
     p.stereo_klt_gate = c.integer("stereo.klt_gate");
     p.stereo_klt_gate_px = c.num("stereo.klt_gate_px");
     p.stereo_klt_gate_id = c.num("stereo.klt_gate_id");
+    p.stereo_lost_bridge_s = std::max(0.0, c.num("stereo.lost_bridge_s"));
     p.lidar2d_enable = c.integer("lidar2d.enable") != 0;
     p.lidar2d_file = c.str("lidar2d.file");
     p.lidar2d_rate_hz = std::max(0.5, c.num("lidar2d.rate_hz"));
@@ -810,6 +815,7 @@ SystemParams SystemParams::from(const Config &c)
     p.klt_kf_ratio = c.num("klt.kf_ratio");
     p.klt_min = c.integer("klt.min");
     p.klt_predict = c.integer("klt.predict") != 0;
+    p.klt_pred_fast_lvl = c.integer("klt.pred_fast_lvl");
     p.klt_pred_distort = c.integer("klt.pred_distort") != 0;
     p.klt_revive = c.integer("klt.revive");
     p.klt_carry = c.integer("klt.carry") != 0;
@@ -847,6 +853,7 @@ SystemParams SystemParams::from(const Config &c)
     p.track_vi_motion_map = c.integer("track.vi_motion_map") != 0;
     p.vi_init = c.integer("vi.init") != 0;
     p.vi_init_s = c.num("vi.init_s");
+    p.vi_stereo_init_s = std::max(0.0, c.num("vi.stereo_init_s"));
     p.vi_min_kfs = c.integer("vi.min_kfs");
     p.vi_max_g_ratio_err = c.num("vi.max_g_ratio_err");
     p.vi_check_s = c.num("vi.check_s");

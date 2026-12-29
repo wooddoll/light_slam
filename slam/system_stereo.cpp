@@ -422,31 +422,119 @@ void System::stereo_depth(Features *f, const cv::Mat &left, const Frame *hint_fr
             if (p_.klt_photo == "mean_norm") co.photo = kern::KltPhoto::MeanNorm;
             else if (p_.klt_photo == "affine") co.photo = kern::KltPhoto::Affine;
             kern::klt_track_fb(*pl_pyr, st_pyr_r_, cl.data(), cr.data(), cst.data(), mc, true, co, 1.0f, 0);
-            std::vector<float> px_v, py_v;
-            px_v.reserve(mc);
-            py_v.reserve(mc);
-            for (int j = 0; j < mc; j++) {
-                if (!cst[j]) continue;
-                const int k = cidx[j];
-                const float dx = cr[j].x - kr[k].pt.x, dy = cr[j].y - kr[k].pt.y;
-                if (dx * dx + dy * dy > 16.0f) continue;
-                const Vec2 nrm(-tans[k].y(), tans[k].x());
-                const float proj = dx * (float)nrm.x() + dy * (float)nrm.y();
-                px_v.push_back(proj * (float)nrm.x());
-                py_v.push_back(proj * (float)nrm.y());
-            }
-            if ((int)px_v.size() >= 16) {
-                std::nth_element(px_v.begin(), px_v.begin() + px_v.size() / 2, px_v.end());
-                std::nth_element(py_v.begin(), py_v.begin() + py_v.size() / 2, py_v.end());
-                const float mx = px_v[px_v.size() / 2], my = py_v[py_v.size() / 2];
-                const float mag = std::hypot(mx, my);
-                if (mag >= 0.25f && mag <= 4.0f) {
-                    epi_ox_ = mx;
-                    epi_oy_ = my;
-                    run_epi_pass(epi_ox_, epi_oy_, &ids, &kr, nullptr);
+            if (p_.stereo_epi_dy_calib >= 2) {
+                // Online 2-DoF (pitch/roll) or 3-DoF R_rl rotation calibration from 2D KLT stereo pairs
+                std::vector<int> ok_i;
+                std::vector<cv::KeyPoint> ok_kr;
+                ok_i.reserve(mc);
+                ok_kr.reserve(mc);
+                for (int j = 0; j < mc; j++) {
+                    if (!cst[j]) continue;
+                    const int k = cidx[j];
+                    const float dx = cr[j].x - kr[k].pt.x, dy = cr[j].y - kr[k].pt.y;
+                    if (dx * dx + dy * dy > 16.0f) continue;
+                    if (cr[j].x < 0 || cr[j].y < 0 || cr[j].x >= cam1_.width || cr[j].y >= cam1_.height) continue;
+                    ok_i.push_back(ids[k]);
+                    ok_kr.emplace_back(cv::Point2f(cr[j].x, cr[j].y), 1.0f, -1.0f, 0.0f, 0);
                 }
-                epi_perp_ready_ = true;
-                if (out_) out_->event("stereo epi_dy_calib: n=%zu offset=(%+.3f,%+.3f) px\n", px_v.size(), (double)epi_ox_, (double)epi_oy_);
+                if ((int)ok_i.size() >= 20) {
+                    const std::vector<Vec2> ok_ru = cam1_.undistort(ok_kr);
+                    const int n_ok = (int)ok_i.size();
+                    std::vector<Vec3> r1(n_ok), r2(n_ok);
+                    for (int j = 0; j < n_ok; j++) {
+                        const Vec2 x1 = cam_.normalize(f->kpu[ok_i[j]]);
+                        const Vec2 x2 = cam1_.normalize(ok_ru[j]);
+                        r1[j] = Vec3(x1.x(), x1.y(), 1.0);
+                        r2[j] = Vec3(x2.x(), x2.y(), 1.0);
+                    }
+                    const double f_avg = 0.5 * (cam1_.fx + cam1_.fy);
+                    const Vec3 &t_rl = T_rl_.t;
+                    auto med_epi_px = [&](const Mat3 &R) -> double {
+                        std::vector<double> errs;
+                        errs.reserve(n_ok);
+                        for (int j = 0; j < n_ok; j++) {
+                            const Vec3 l = t_rl.cross(R * r1[j]);
+                            const double nl = std::hypot(l.x(), l.y());
+                            if (nl > 1e-9) errs.push_back(std::abs(r2[j].dot(l)) / nl * f_avg);
+                        }
+                        if (errs.empty()) return 1e9;
+                        std::nth_element(errs.begin(), errs.begin() + errs.size() / 2, errs.end());
+                        return errs[errs.size() / 2];
+                    };
+                    const double e0_px = med_epi_px(T_rl_.R);
+                    Mat3 R_cur = T_rl_.R;
+                    const double hub = 1.5 / f_avg;
+                    constexpr double reg_y = 1e6;  // lock yaw (unobservable from epipolar line alone)
+                    for (int it = 0; it < 8; it++) {
+                        Mat3 H = Mat3::Zero();
+                        Vec3 g = Vec3::Zero();
+                        for (int j = 0; j < n_ok; j++) {
+                            const Vec3 u1 = R_cur * r1[j];
+                            const Vec3 l = t_rl.cross(u1);
+                            const double nl = std::hypot(l.x(), l.y());
+                            if (nl <= 1e-9) continue;
+                            const double res = r2[j].dot(l) / nl;
+                            const Vec3 J = u1.cross(r2[j].cross(t_rl)) / nl;
+                            const double ar = std::abs(res);
+                            const double w = ar > hub ? (hub / ar) : 1.0;
+                            H += w * (J * J.transpose());
+                            g += w * res * J;
+                        }
+                        H(0, 0) += 1e-6;
+                        H(1, 1) += reg_y;
+                        H(2, 2) += 1e-6;
+                        const Vec3 dw = -H.ldlt().solve(g);
+                        if (!dw.allFinite()) break;
+                        const double dn = dw.norm();
+                        if (dn > 0.05) break;
+                        if (dn > 1e-12) R_cur = Eigen::AngleAxisd(dn, dw / dn).toRotationMatrix() * R_cur;
+                        if (dn < 1e-6) break;
+                    }
+                    const double e1_px = med_epi_px(R_cur);
+                    const Eigen::AngleAxisd aa(R_cur * T_rl_.R.transpose());
+                    const Vec3 dth = (aa.axis() * aa.angle()) * (180.0 / M_PI);
+                    const double ang_deg = std::abs(aa.angle()) * (180.0 / M_PI);
+                    bool applied = false;
+                    if (ang_deg >= 0.03 && ang_deg <= 2.0 && e1_px < e0_px * 0.85 && (e0_px - e1_px) >= 0.15) {
+                        T_rl_.R = R_cur;
+                        set_stereo(stereo_on_ && p_.stereo_ba, T_rl_);
+                        epi_ox_ = 0.0f;
+                        epi_oy_ = 0.0f;
+                        run_epi_pass(0.0f, 0.0f, &ids, &kr, nullptr);
+                        applied = true;
+                    }
+                    epi_perp_ready_ = true;
+                    if (out_)
+                        out_->event("stereo epi_dy_calib R_rl: n=%d dth=(%+.3f,%+.3f,%+.3f) deg epi_px %.3f->%.3f applied=%d\n",
+                                    n_ok, dth.x(), dth.y(), dth.z(), e0_px, e1_px, (int)applied);
+                }
+            } else {
+                std::vector<float> px_v, py_v;
+                px_v.reserve(mc);
+                py_v.reserve(mc);
+                for (int j = 0; j < mc; j++) {
+                    if (!cst[j]) continue;
+                    const int k = cidx[j];
+                    const float dx = cr[j].x - kr[k].pt.x, dy = cr[j].y - kr[k].pt.y;
+                    if (dx * dx + dy * dy > 16.0f) continue;
+                    const Vec2 nrm(-tans[k].y(), tans[k].x());
+                    const float proj = dx * (float)nrm.x() + dy * (float)nrm.y();
+                    px_v.push_back(proj * (float)nrm.x());
+                    py_v.push_back(proj * (float)nrm.y());
+                }
+                if ((int)px_v.size() >= 16) {
+                    std::nth_element(px_v.begin(), px_v.begin() + px_v.size() / 2, px_v.end());
+                    std::nth_element(py_v.begin(), py_v.begin() + py_v.size() / 2, py_v.end());
+                    const float mx = px_v[px_v.size() / 2], my = py_v[py_v.size() / 2];
+                    const float mag = std::hypot(mx, my);
+                    if (mag >= 0.25f && mag <= 4.0f) {
+                        epi_ox_ = mx;
+                        epi_oy_ = my;
+                        run_epi_pass(epi_ox_, epi_oy_, &ids, &kr, nullptr);
+                    }
+                    epi_perp_ready_ = true;
+                    if (out_) out_->event("stereo epi_dy_calib: n=%zu offset=(%+.3f,%+.3f) px\n", px_v.size(), (double)epi_ox_, (double)epi_oy_);
+                }
             }
         }
         if (count_ops) kern::g_ops[kern::PH_KLT_TRACK].other += ops;

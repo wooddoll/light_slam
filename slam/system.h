@@ -110,6 +110,7 @@ struct SystemParams {
     bool klt_seed_local = false;  // seeded re-find fails: search the local map at the KLT pose
     bool klt_carry = true;        // keep KLT tracks the ORB frame did not re-match (if they fit its pose)
     bool klt_predict = true;      // initial flow from the motion-model pose
+    int klt_pred_fast_lvl = -1;   // >=0: fast KLT pass at this max_level + fb_levels=0 when klt.predict active, full fallback on miss (-1 = off)
     bool klt_pred_distort = false;  // klt.predict: re-distort projected points for the initial LK flow (fisheye/KB4)
     int klt_revive = 0;             // revive dropped last-KF landmarks via last-KF -> cur KLT (0 = off, 1 = on)
     double klt_obs_prefer = 0.0;    // KLT+BRIEF fusion: on klt==1 frames, prefer KLT subpixel obs for same MP within px (0 = off)
@@ -153,6 +154,7 @@ struct SystemParams {
     // the map is rotated to gravity and scaled to metres ("frame change at <t>" in events.log)
     bool vi_init = false;
     double vi_init_s = 4.0;
+    double vi_stereo_init_s = 0.0;  // >0: shorter vi.init_s window when stereo_on_ (scale already known = 1.0)
     int vi_min_kfs = 10;
     double vi_max_g_ratio_err = 0.1;
     double vi_check_s = 0;        // log the alignment of the last vi_check_window s every vi_check_s (0 = off)
@@ -439,6 +441,7 @@ struct SystemParams {
     int stereo_klt_gate = 0;          // 1: stereo depth check on suspect KLT points + 3D-3D Kabsch RANSAC fallback
     double stereo_klt_gate_px = 4.0;  // 2D residual vs predicted pose Tp above which a point is checked in cam1 (px)
     double stereo_klt_gate_id = 0.15; // max relative inverse-depth discrepancy |1/Zs - 1/Zp| / (1/Zp) before rejecting
+    double stereo_lost_bridge_s = 0.0; // >0: max IMU coast gap (s) for 1-KF stereo bridge recovery in State::Lost
     // 2D LiDAR heterogeneous fusion (dev_plan 2.7: 30 Hz camera + 10 Hz 2D LiDAR)
     bool lidar2d_enable = false;
     std::string lidar2d_file;
@@ -511,6 +514,8 @@ private:
     cv::Mat right_img_;
     float epi_ox_ = 0.0f, epi_oy_ = 0.0f;
     bool epi_perp_ready_ = false;
+    double st_last_bridge_t_ = -1e18;
+    int n_st_bridge_ = 0;
     int proj_n_ = 0, proj_inl_ = 0;  // last track_projection: search_local matches, pose inliers (diagnostics)
     bool track_motion();
     bool track_projection(const SE3 &T, std::vector<MapPoint *> pts, std::initializer_list<double> ths);  // pose T + projection search of pts
