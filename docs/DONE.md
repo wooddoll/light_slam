@@ -19,6 +19,8 @@
 - [x] **UGV 21종 및 저가속 비휠 로봇 (§13 #4) 판정 (`docs/cold_start.md` §12.4):**
   - *UGV 21종 (`ugv_wheel_imu_mono.cfg`, `sys.async=0`):* `ugv_cmap`은 `vi check` `>8% 25.9→22.7%`·`cid_floor13_1 rst 4→2`이나 20/21 동일·`floor13_1 ate6 0.273→0.559 m`, `ugv_cmap_geo`(`realign_both_min=1`)는 OL14 `ate6 −4.0%`이나 `apt2_1 scale 0.439`·FA `3→24` 악화 → **`ugv_wheel_imu_mono.cfg` 현행 유지(신규 옵션 기본 `0`, `office1-4` 바이트 동일).**
   - *저가속 비휠 로봇 (`wheel.enable=0`, `office1-4`/`home1-3`/`cafe1-2`):* `vi.init_guard=1`은 `office1-4 rst 0→1, ate6 0.026→0.037 m` 악화 재현; 반면 `init_guard=0 + init_map_ba=1(min_cond=20) + huber=3.0 + check_map_ba=1`은 `office1-4 rpe1 −49%, ate6 −41%, scale 0.926→1.018`, `home1-3 rst 2→1`.
+- [x] **Rolling-Start 단기 벤치마크 구축 (`tools/rolling_start_bench.py`) & 호버 `vi realign` 폭주 수정 (`config/uav_imu_mono.cfg`에 `vi.realign_max_sig=0.06` 채택):**
+  - UAV 8종 + UGV 8종 × 25초 컷 82슬라이스(`offset 0..75 s`)에서 `vi.check_map_ba=1` 호버 구간 비가관측 해(`rel_sig 5.97, scale 6.57`)가 `vi.realign`으로 통과해 `MH_01_easy t=15s`를 폭파(`932.6%`)하는 버그를 적발. `vi.realign_max_sig=0.06` 채택 + low-obs 로깅으로 **`|ls|_e 932.6% → 1.07%, se3 0.0005 m (STRICT PASS)`** 복구(기존 UAV 66회 유효 재정렬 23/23건 전원 `rel_sig ≤ 0.0506`, 클린·자식 스테레오·UGV 100% 바이트 동일). UGV rolling 단기 후보 3종(`wheel.realign_agree_both`, `vi.init_bg_huber_deg`, `wheel.init_min_m`)은 상충/악화로 기각 후 코드 정리.
 
 ### 아키텍처·속도 도약 (`ba_kernel` 분해 역치환 캐시 · 4-DoF GBA · 스테레오 피라미드 캐시 · 기각 옵션 3종 버그 감사) (2026-12-29)
 - [x] **채택 (무손실 내장) — `ba_kernel.cpp` Pass-2 `backsub_apply` 분해 야코비안 `(Jt, Jp)` 캐시 (`build_snap/run_seq_p8`, `ctest 7/7`, 100% 바이트 동일):**

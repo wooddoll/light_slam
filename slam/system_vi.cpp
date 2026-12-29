@@ -345,6 +345,9 @@ void System::vi_step()
         const double prev_w = vi_last_wcheck_;
         const bool sig_ra_ok = p_.vi_realign_max_sig <= 0.0 || (r.scale > 0.0 && r.scale_sig / r.scale <= p_.vi_realign_max_sig);
         const bool ba_ra_ok = p_.vi_realign_max_ba <= 0.0 || r.ba.norm() <= p_.vi_realign_max_ba;
+        if (r.status == 0 && !sig_ra_ok)
+            out_->event("vi realign low-obs ignored at %.6f (scale %.4f, rel_sig %.4f > %.4f)\n",
+                        t_now, r.scale, r.scale > 0.0 ? r.scale_sig / r.scale : 1e9, p_.vi_realign_max_sig);
         vi_last_check_ = (r.status == 0 && dg < p_.vi_realign_grav && sig_ra_ok && ba_ra_ok) ? r.scale : 0;
         double w_scale_chk = 0.0;
         int w_pairs_chk = 0;
