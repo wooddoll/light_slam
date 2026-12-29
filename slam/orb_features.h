@@ -40,6 +40,7 @@ struct GfttParams {
     bool kb4_patch = false;          // rectified-pin-hole BRIEF sampling for KB4 fisheye
     bool use_harris = false;         // feat_kernel=own: Harris (no sqrt) instead of Shi-Tomasi
     int blur_size = 5;               // feat_kernel=own: BRIEF pre-blur size (5 | 3 | 0)
+    int det_ds = 0;                  // feat_kernel=own: 2x downsampled detection (0=off, 1=oct0, 2=all)
 };
 
 // Scale pyramid factors shared by extraction, matching and optimization.

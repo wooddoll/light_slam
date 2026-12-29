@@ -129,7 +129,8 @@ void SystemParams::declare(Config *c)
     c->declare("gftt.quality", "0.01", "gftt: relative minimum eigenvalue");
     c->declare("gftt.score", "shitomasi", "gftt (feat_kernel=own): corner score: shitomasi (default) | harris (no sqrt)");
     c->declare("gftt.blur", "5", "gftt (feat_kernel=own): BRIEF pre-blur kernel size: 5 (default) | 3 | 0 (none)");
-    c->declare("gftt.fast", "0", "gftt: > 0 = FAST threshold; corners are FAST candidates ranked by the Shi-Tomasi score (no full-image eigenvalue pass)");
+    c->declare("gftt.fast", "0", "gftt: > 0 = FAST-9 threshold; corners are FAST candidates ranked by Shi-Tomasi score (no full-image eigenvalue pass)");
+    c->declare("gftt.det_ds", "0", "gftt (feat_kernel=own): 2x downsampled Shi-Tomasi detection + full-res 3x3 peak snap (0=off, 1=oct0, 2=all)");
     c->declare("gftt.grid_valid_roi", "0", "fraction of new GFTT corners selected with adaptive per-cell caps in an 8x6 grid over the KB4 valid-circle bounding box (0..1; own kernel)");
     c->declare("gftt.kb4_patch", "0", "sample own-kernel BRIEF pattern on a rectified pinhole patch for KB4 fisheye (1 = on)");
     c->declare("front.klt", "0", "KLT bridge: ORB only on keyframe frames, map point KLT tracks between (1 = on)");
@@ -422,6 +423,8 @@ void SystemParams::declare(Config *c)
     c->declare("stereo.skip_lost", "0", "stereo: skip stereo_depth while State::Lost (1 = on)");
     c->declare("stereo.method", "klt", "stereo: depth matcher: klt (default) | epi (1D epipolar ZNCC)");
     c->declare("stereo.epi_win", "7", "stereo.method=epi: odd patch size (5 or 7)");
+    c->declare("stereo.epi_levels", "2", "stereo.method=epi: coarse-to-fine levels: 2 (1->0, default) | 3 (2->1->0)");
+    c->declare("stereo.epi_step", "1.0", "stereo.method=epi: coarse epipolar search step in px at coarsest level");
     c->declare("stereo.epi_zncc", "0.70", "stereo.method=epi: minimum ZNCC score");
     c->declare("stereo.epi_margin", "0.05", "stereo.method=epi: min ZNCC margin vs non-adjacent 2nd peak");
     c->declare("stereo.epi_min_z", "0.3", "stereo.method=epi: minimum depth (m) for epipolar disparity range");
@@ -439,7 +442,7 @@ void SystemParams::declare(Config *c)
     c->declare("stereo.ba", "1", "stereo: right-camera residual in the own-kernel local BA and pose-only (1 = on)");
     c->declare("stereo.init_min", "80", "stereo: keypoints with depth needed for the one-keyframe initialization");
     c->declare("stereo.new_max", "0", "stereo: points created from depth per keyframe, nearest first (0 = all)");
-    c->declare("stereo.klt_gate", "0", "stereo: check cam1 depth on suspect KLT points (filter outliers; 3D-3D Kabsch RANSAC if majority disagree; 1 = on)");
+    c->declare("stereo.klt_gate", "0", "stereo: check cam1 depth on suspect KLT points (0=off, 1=4-lvl KLT, 2=1D epi ZNCC, 3=KLT with stereo.fb_levels/max_iters)");
     c->declare("stereo.klt_gate_px", "4.0", "stereo.klt_gate: 2D residual vs predicted pose Tp (px) above which a point is depth-checked");
     c->declare("stereo.klt_gate_id", "0.15", "stereo.klt_gate: max relative inverse-depth mismatch |1/Zs - 1/Zp|/(1/Zp) before rejecting");
     c->declare("lidar2d.enable", "0", "2D LiDAR fusion (dev_plan 2.7): 10 Hz point-to-line ICP + weak-frame prior + metric init scale (1 = on)");
@@ -480,7 +483,6 @@ void SystemParams::declare(Config *c)
     c->ignored_when("ba.model_stop", "ba.kernel", "ceres", "own BA kernel only");
     c->ignored_when("ba.max_ops", "ba.kernel", "ceres", "own BA kernel only");
     c->ignored_when("ba.cull_sigma", "ba.kernel", "ceres", "own BA kernel only");
-    c->ignored_when("gftt.fast", "front.feat_kernel", "own", "OpenCV GFTT only");
     c->ignored_when("front.grav_brief", "front.feat_kernel", "opencv", "own feat_kernel only");
     c->ignored_when("kf.min_frames", "front.detector", "gftt", "GFTT+KLT uses klt.kf_ratio / kf.max_frames");
     c->ignored_when("kf.min_baseline", "front.detector", "gftt", "GFTT+KLT uses klt.kf_ratio / kf.max_frames");
@@ -764,6 +766,8 @@ SystemParams SystemParams::from(const Config &c)
     if (p.stereo_method != "klt" && p.stereo_method != "epi")
         throw std::runtime_error("stereo.method: klt | epi");
     p.stereo_epi_win = c.integer("stereo.epi_win");
+    p.stereo_epi_levels = std::max(2, std::min(3, c.integer("stereo.epi_levels")));
+    p.stereo_epi_step = std::max(0.5, c.num("stereo.epi_step"));
     p.stereo_epi_zncc = c.num("stereo.epi_zncc");
     p.stereo_epi_margin = c.num("stereo.epi_margin");
     p.stereo_epi_min_z = c.num("stereo.epi_min_z");
@@ -992,6 +996,7 @@ SystemParams SystemParams::from(const Config &c)
     if (p.gftt_p.blur_size != 5 && p.gftt_p.blur_size != 3 && p.gftt_p.blur_size != 0)
         throw std::runtime_error("gftt.blur: 5 | 3 | 0");
     p.gftt_p.fast = c.integer("gftt.fast");
+    p.gftt_p.det_ds = std::max(0, c.integer("gftt.det_ds"));
     p.gftt_p.grid_valid_roi = std::clamp(c.num("gftt.grid_valid_roi"), 0.0, 1.0);
     p.gftt_p.kb4_patch = c.integer("gftt.kb4_patch") != 0;
     p.gftt_keep = c.integer("gftt.keep_tracks") != 0;

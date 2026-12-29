@@ -7,6 +7,25 @@
 
 ## M7 후속 완료 과제 (2026-12-13 ~ 2026-12-29)
 
+### Sparse Stereo 잔여 과제 일괄 해소 · `stereo.epi_levels=3` UGV 채택 · `klt_gate=2` / `feat_kernel` 고속화 (2026-12-29)
+- [x] **KF 미채택 프레임 `stereo_depth()` 호출 비율 계측 (종결 — 지연 불필요 확정):**
+  - 실제 KF 생성(`lm_ms > 0 || ba_ms > 0`) 기준 분리 집계: `baopt_eur_c3`(EuRoC 11) `nonkf 159/7,310(2.2%)` 중 `149`건이 `NotInit` 필수 호출 → 실제 낭비 **`10건(0.14%)`**; `dc_e5_b30dy`(UAV 16) 실제 낭비 **`17/11,697(0.15%)`**; `dc_ol_b30dy`(OpenLORIS 14) **`0/3,379(0.00%)`**; `st_c3_v203.p`(섭동 5회) **`45/5,571(0.81%)`**. 추적 중 `pose_only()`가 `f->kpr` 우안 잔차를 직접 사용하므로 현행 호출 위치 유지.
+- [x] **구현 및 바이트 동일성 (`slam/system_stereo.cpp`, `slam/kernel/feat_kernel.{h,cpp}`, `slam/orb_features.{h,cpp}`, `slam/system.{h}`, `slam/system_params.cpp`, `tests/test_m7.cpp` #8b 추가, `ctest 7/7`):**
+  - `stereo.klt_gate=2`(`epi` 1D ZNCC 게이트, `epi_ox_/oy_` 및 `st_pyr_r_` 공유)·`3`(KLT 게이트에 `stereo.fb_levels`/`stereo.max_iters` 연동), `stereo.epi_levels=3`(`2→1→0` 3단 coarse-to-fine + top-2 피크 전달), `stereo.epi_step`(최상단 스텝 폭), `feat_kernel` 자체 `FAST-9 + Shi-Tomasi`(`gftt.fast > 0`을 `own` 커널 지원으로 확장) 및 2× 다운샘플+원본 4×4 피크 스냅(`gftt.det_ds=1|2`).
+  - 기본값(`epi_levels=2, epi_step=1.0, klt_gate=1, fast=0, det_ds=0`)에서 `d5897ec` 대비 `V2_03 o4_s1` `traj.txt`/`kf_traj.txt` **100% 바이트 동일 (`traj=True, kf_traj=True`)**.
+- [x] **`stereo.klt_gate=2` (`epi` 게이트) & `stereo.epi_levels=3` A/B 검증:**
+  - *`UZH indoor_forward_7` (`epi5` DSP 모드, 186k점 검사):* `klt_gate=1`(4레벨 KLT) `klt_s 50.74 s(p99 63.2 ms, 게이트 오버헤드 +26.40 s)` → `klt_gate=3` `40.99 s(−37%)` → **`klt_gate=2` `30.08 s(p99 31.2 ms −51%, 게이트 오버헤드 +5.74 s = 4.60×↓)`**, **`ate6 0.077→0.042 m (−45%)`**, `se3 0.088→0.046 m (−48%)`, `rev90 0.181→0.102 m`.
+  - *`stereo.epi_levels=3` (`2→1→0`):* `MH_05` `rpe1 14.75→3.75%/2.92%(step=1.5), ate6 1.460→0.124/0.118 m, st_s −33%~−41%`; `V2_03` `nst 411→473 (+15%), ate6 0.132→0.041/0.038 m, st_s −18%~−28%`; `UZH f10` `rpe1 2.52→2.07%, rpe5 2.37→1.74%, se3 0.162→0.120 m, st p99 −28%`.
+- [x] **채택 — `config/ugv_wheel_imu_stereo.cfg`에 `stereo.epi_levels=3` 공식 채택 (OpenLORIS 14 전체, `sys.async=0`, `ol14_base → ol14_e3`):**
+  - `rst` **`0→0`** (14/14 무리셋), `cov 0.9274→0.9560`, `rpe1 6.119→6.161%`, **`rpe5 2.815→2.766%`**, **`ate6 0.0274→0.0264 m (−3.6%)`**, **`rev90 0.0900→0.0856 m (−4.9%)`**, **`scale [0.963,1.023]→[0.963,1.015]`**, **Loop FA `0/19 → 0/24 (0.0%, max rot 3.06→2.29°)`**.
+- [x] **`feat_kernel` 고속화 검증 (`gftt.det_ds=2` 최우수 opt-in, `gftt.fast=15/20` opt-in):**
+  - `V1_02` 300프레임 `f32c`: `ops_feat_det` `16.53 M` → `fast20 7.63 M (−53.8%)` / **`det_ds=2 7.67 M (−53.6%, feat_ms p50 13.26→7.01 ms)`**.
+  - **OpenLORIS 14 (`ol14_e3_ds2`):** `rst 0`, **Loop FA `0/15 (0.0%, max 0.216 m / 1.53°)`**, `rpe5 2.815→2.703%`, **`se3 0.0466→0.0429 m (−7.9%)`**, **`feat_s 100.7→57.8 s (−42.6%, 1.74×↓)`**(`home1-3` `27.39→7.98 s` **3.43×↓**, `frame_ms p50 16.32→7.80 ms`), 단 `rev90 0.090→0.116 m` 상충으로 기본 `0` opt-in 유지.
+- [x] **`V2_03` 섭동 `s1~s4` 20회 + UAV 16 전체 회귀 (`st_v203_p20`, `st_uav16_val`, `sys.async=0`):**
+  - *`o4_s1` 과거 드리프트 규명:* 구 `st_c3_v203.p/o4_s1`은 `t=1413394956.7` 무리셋 통과 후 yaw 드리프트로 `loop reject yaw=87`(수락 `13`건) 발생.
+  - *`V2_03` 섭동 20회 (`o0~o4 × s1~s4`, `drop=0.05`):* 현행 `c3` (`rst=27, zero_rst=3/20, col=0, ate6=0.1022 m, rev90=0.2276 m, st=1,710.4 s, klt=635.0 s, FA 0/1,920`) vs **`ekdy_e3kg2`** (`epi5+dy+b30+ek_w21_j4f1+epi_levels=3+klt_gate=2`: **`rst=23, zero_rst=7/20, col=0, rpe5 0.985→0.931%, ate6 0.1022→0.0652 m (−36.2%), se3 −33.9%, rev90 −35.5%, st 568.2 s (3.01×↓), klt 500.8 s (−21.1%), FA 0/1,902 (0.0%, max 0.142 m)`**).
+  - *UAV 16 클린 전체 (`EuRoC 11 + UZH-FPV 5`):* 현행 `uav_imu_stereo.cfg`(`c3`)가 **EuRoC 11 `rst=1, col=0, ate6=0.0440 m, se3=0.0505 m` · UZH-FPV 5 `rst=0 (5/5), col=0, rpe1=1.902%, ate6=0.0773 m` · Loop FA `0/498 (0.0%, max 0.135 m)`**로 최강(`ekdy_e3kg2`는 `st 2.1~2.8×↓`이나 클린 `rst 1→3`, `1/415 FA 0.328 m`). **`uav_imu_stereo.cfg` 기본 `klt+c3` 유지 확정**, 주석 DSP opt-in 레시피를 `epi_levels=3, klt_gate=2, det_ds=2` 기반으로 갱신(`dsp_e3kg2_ds2` UZH 5종 `st 6.81×↓, klt 2.89×↓, feat −27%, FA 0/404`).
+
 ### Cold-start / 재정렬 한계 개선 · `tools/cold_start_eval.py` · Huber MAP & 정규화 MAP `vi check` UAV 채택 (2026-12-29)
 - [x] **신규 분석 도구 — `tools/cold_start_eval.py` (`docs/cold_start.md` §13 #5 해소):**
   - `ep=0`(cold-start) vs `ep>=1`(post-reset 새 지도) 분리 집계(`aligned`, `qfail`, `delay_p50`, `|ls|_init`, `|ls|_seg`, `grav_init`, `realigns`, `BA_relax_p50`) 및 모든 `vi check`/`vi realign`의 GT 대비 감사(`|log(ck/gt)|`, 오중력 경보율, `helped/hurt/tie`).

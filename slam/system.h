@@ -417,6 +417,8 @@ struct SystemParams {
     bool stereo_skip_lost = false;    // skip stereo_depth in State::Lost (reloc does not use depth)
     std::string stereo_method = "klt"; // klt (default) | epi (1D epipolar coarse-to-fine ZNCC)
     int stereo_epi_win = 7;            // odd patch width (5 or 7) for epi matcher
+    int stereo_epi_levels = 2;         // coarse-to-fine levels for epi matcher: 2 (1->0, default) | 3 (2->1->0)
+    double stereo_epi_step = 1.0;      // coarse epipolar search step in px at coarsest level (default 1.0)
     double stereo_epi_zncc = 0.70;     // min ZNCC score [0..1]
     double stereo_epi_margin = 0.05;   // min gap between best and non-adjacent 2nd peak
     double stereo_epi_min_z = 0.3;     // min depth (m) for 1D epipolar search range

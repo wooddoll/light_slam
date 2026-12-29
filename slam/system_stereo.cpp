@@ -143,6 +143,205 @@ inline void eval_polyline(const Vec2 kn[4], float s, float *x, float *y)
     *x = (float)((1.0 - t) * kn[seg].x() + t * kn[seg + 1].x());
     *y = (float)((1.0 - t) * kn[seg].y() + t * kn[seg + 1].y());
 }
+
+void epi_match_batch(const PinholeCamera &cam0, const PinholeCamera &cam1, const SE3 &T_rl, const kern::KltPyr &pl_pyr,
+                     const kern::KltPyr &pr_pyr, const Features &f, const int *query_ids, int n_query, float ox, float oy,
+                     int win_in, int epi_levels, double step_px, float min_var, float zncc_th, float margin_th, double rho_min,
+                     double rho_max, int refine, unsigned long long *ops_ptr, std::vector<int> *out_ids,
+                     std::vector<cv::KeyPoint> *out_kr, std::vector<Vec2> *out_tan)
+{
+    out_ids->clear();
+    out_kr->clear();
+    if (out_tan) out_tan->clear();
+    const int win = std::max(5, std::min(9, win_in | 1));
+    const int half = win / 2;
+    const int np = win * win;
+    const float min_var_r = std::min(min_var, 1.0f);  // right camera can be 0.4x darker (e.g. V2_03)
+    const bool use_3lvl = (epi_levels >= 3 && pl_pyr.n_levels >= 3 && pr_pyr.n_levels >= 3);
+    const kern::KltLevel L0 = pl_pyr.level(0), L1 = pl_pyr.level(1);
+    const kern::KltLevel R0 = pr_pyr.level(0), R1 = pr_pyr.level(1);
+    const kern::KltLevel L2 = use_3lvl ? pl_pyr.level(2) : L1;
+    const kern::KltLevel R2 = use_3lvl ? pr_pyr.level(2) : R1;
+    float ref_buf[81], ref_norm[81];
+
+    for (int q = 0; q < n_query; q++) {
+        const int i = query_ids ? query_ids[q] : q;
+        const float x0 = f.kps[i].pt.x, y0 = f.kps[i].pt.y;
+        const float x0_1 = (x0 + 0.5f) * 0.5f - 0.5f, y0_1 = (y0 + 0.5f) * 0.5f - 0.5f;
+
+        if (!use_3lvl) {
+            float inv_n1 = 0.0f;
+            if (!sample_zncc_patch(L1, x0_1, y0_1, half, ref_buf, &inv_n1, min_var)) continue;
+            for (int k = 0; k < np; k++) ref_norm[k] = ref_buf[k] * inv_n1;
+            if (ops_ptr) *ops_ptr += (unsigned long long)np * 9ULL;
+        }
+
+        const Vec2 xn = cam0.normalize(f.kpu[i]);
+        const Vec3 r_rot = T_rl.R * Vec3(xn.x(), xn.y(), 1.0);
+        Vec2 kn[4];
+        bool kn_ok = true;
+        for (int s = 0; s < 4; s++) {
+            const double rho = rho_min + (rho_max - rho_min) * (double)s / 3.0;
+            const Vec3 Xr = r_rot + rho * T_rl.t;
+            if (Xr.z() <= 1e-4) {
+                kn_ok = false;
+                break;
+            }
+            kn[s] = cam1.project_distorted(Xr);
+            if (!std::isfinite(kn[s].x()) || !std::isfinite(kn[s].y())) {
+                kn_ok = false;
+                break;
+            }
+            kn[s].x() += ox;
+            kn[s].y() += oy;
+        }
+        if (!kn_ok) continue;
+        double len0 = 0.0;
+        for (int s = 0; s < 3; s++) len0 += (kn[s + 1] - kn[s]).norm();
+        if (len0 < 1.0) continue;
+
+        float s_center = 0.0f;
+        if (use_3lvl) {
+            const float x0_2 = (x0 + 0.5f) * 0.25f - 0.5f, y0_2 = (y0 + 0.5f) * 0.25f - 0.5f;
+            float inv_n2 = 0.0f;
+            if (!sample_zncc_patch(L2, x0_2, y0_2, half, ref_buf, &inv_n2, min_var)) continue;
+            for (int k = 0; k < np; k++) ref_norm[k] = ref_buf[k] * inv_n2;
+            if (ops_ptr) *ops_ptr += (unsigned long long)np * 9ULL;
+
+            const int n_steps2 = std::max(4, std::min(64, (int)std::ceil(len0 * (0.25 / step_px))));
+            const float inv_ns2 = 1.0f / (float)n_steps2;
+            float scores2[65];
+            int k1 = -1;
+            float z1 = -2.0f;
+            for (int k = 0; k <= n_steps2; k++) {
+                float px0, py0;
+                eval_polyline(kn, (float)k * inv_ns2, &px0, &py0);
+                const float z = eval_zncc_at(R2, (px0 + 0.5f) * 0.25f - 0.5f, (py0 + 0.5f) * 0.25f - 0.5f, half, ref_norm, min_var_r, ops_ptr);
+                scores2[k] = z;
+                if (z > z1) z1 = z, k1 = k;
+            }
+            if (k1 < 0 || z1 < zncc_th - 0.20f) continue;
+            int k2 = -1;
+            float z2 = -2.0f;
+            for (int k = 0; k <= n_steps2; k++)
+                if (std::abs(k - k1) >= 2 && scores2[k] > z2) z2 = scores2[k], k2 = k;
+
+            float inv_n1 = 0.0f;
+            if (!sample_zncc_patch(L1, x0_1, y0_1, half, ref_buf, &inv_n1, min_var)) continue;
+            for (int k = 0; k < np; k++) ref_norm[k] = ref_buf[k] * inv_n1;
+            if (ops_ptr) *ops_ptr += (unsigned long long)np * 9ULL;
+
+            const float ds1 = 2.0f / (float)std::max(1.0, len0);
+            const int r1 = std::max(2, std::min(4, (int)std::ceil(2.0 * step_px)));
+            auto refine_l1 = [&](float s0, float *out_s, float *out_z) {
+                float bz = -2.0f, bs = s0;
+                for (int j = -r1; j <= r1; j++) {
+                    const float s = s0 + (float)j * ds1;
+                    if (s < 0.0f || s > 1.0f) continue;
+                    float px0, py0;
+                    eval_polyline(kn, s, &px0, &py0);
+                    const float z = eval_zncc_at(R1, (px0 + 0.5f) * 0.5f - 0.5f, (py0 + 0.5f) * 0.5f - 0.5f, half, ref_norm, min_var_r, ops_ptr);
+                    if (z > bz) bz = z, bs = s;
+                }
+                *out_s = bs;
+                *out_z = bz;
+            };
+            float s_b1 = 0.0f, z_b1 = -2.0f;
+            refine_l1((float)k1 * inv_ns2, &s_b1, &z_b1);
+            float s_b2 = -1.0f, z_b2 = -2.0f;
+            if (k2 >= 0 && z2 >= zncc_th - 0.20f) {
+                refine_l1((float)k2 * inv_ns2, &s_b2, &z_b2);
+                if (z_b2 > z_b1) {
+                    std::swap(s_b1, s_b2);
+                    std::swap(z_b1, z_b2);
+                }
+            }
+            if (z_b1 < zncc_th - 0.10f) continue;
+            if (z_b2 > -1.0f && std::abs(s_b1 - s_b2) >= 2.5f * ds1 && (z_b1 - z_b2) < margin_th) continue;
+            s_center = s_b1;
+        } else {
+            const int n_steps = (step_px == 1.0) ? std::max(4, std::min(96, (int)std::ceil(len0 * 0.5)))
+                                                 : std::max(4, std::min(96, (int)std::ceil(len0 * (0.5 / step_px))));
+            const float inv_ns = 1.0f / (float)n_steps;
+            float scores[97];
+            int best_k = -1;
+            float best_z = -2.0f;
+            for (int k = 0; k <= n_steps; k++) {
+                float px0, py0;
+                eval_polyline(kn, (float)k * inv_ns, &px0, &py0);
+                const float z = eval_zncc_at(R1, (px0 + 0.5f) * 0.5f - 0.5f, (py0 + 0.5f) * 0.5f - 0.5f, half, ref_norm, min_var_r, ops_ptr);
+                scores[k] = z;
+                if (z > best_z) best_z = z, best_k = k;
+            }
+            if (best_k < 0 || best_z < zncc_th - 0.10f) continue;
+            const int sep = (step_px == 1.0) ? 3 : std::max(2, (int)std::lround(3.0 / step_px));
+            float second_z = -2.0f;
+            for (int k = 0; k <= n_steps; k++)
+                if (std::abs(k - best_k) >= sep && scores[k] > second_z) second_z = scores[k];
+            if (best_z - second_z < margin_th) continue;
+            s_center = (float)best_k * inv_ns;
+        }
+
+        // Fine 1D ZNCC at level 0 around best coarse position (+- r0 px, 1 px step + parabolic subpixel)
+        float inv_n0 = 0.0f;
+        if (!sample_zncc_patch(L0, x0, y0, half, ref_buf, &inv_n0, min_var)) continue;
+        for (int k = 0; k < np; k++) ref_norm[k] = ref_buf[k] * inv_n0;
+        if (ops_ptr) *ops_ptr += (unsigned long long)np * 9ULL;
+
+        const float ds0 = 1.0f / (float)std::max(1.0, len0);  // ~1 px in level 0
+        const int r0 = (!use_3lvl && step_px > 1.0) ? std::min(6, (int)std::ceil(2.0 * step_px + 1.0)) : 3;
+        const int n_fine = 2 * r0 + 1;
+        float fz[13];
+        int fbest = -1;
+        float fbest_z = -2.0f;
+        for (int j = 0; j < n_fine; j++) {
+            const float s = s_center + (float)(j - r0) * ds0;
+            float px0, py0;
+            eval_polyline(kn, s, &px0, &py0);
+            fz[j] = eval_zncc_at(R0, px0, py0, half, ref_norm, min_var_r, ops_ptr);
+            if (fz[j] > fbest_z) fbest_z = fz[j], fbest = j;
+        }
+        if (fbest < 0 || fbest_z < zncc_th) continue;
+        float sub = 0.0f;
+        if (fbest > 0 && fbest < n_fine - 1) {
+            const float zm = fz[fbest - 1], zc = fz[fbest], zp = fz[fbest + 1];
+            if (zm > -1.0f && zp > -1.0f) {
+                const float denom = zm - 2.0f * zc + zp;
+                if (denom < -1e-4f) sub = std::max(-0.5f, std::min(0.5f, 0.5f * (zm - zp) / denom));
+            }
+        }
+        float s_final = s_center + ((float)(fbest - r0) + sub) * ds0;
+        if (refine > 0) {
+            constexpr int kSub = 5;
+            const float dsub = 0.25f * ds0;
+            float sz[kSub];
+            int sb = 2;
+            float sbz = -2.0f;
+            for (int j = 0; j < kSub; j++) {
+                float px0, py0;
+                eval_polyline(kn, s_final + (float)(j - 2) * dsub, &px0, &py0);
+                sz[j] = eval_zncc_at(R0, px0, py0, half, ref_norm, min_var_r, ops_ptr);
+                if (sz[j] > sbz) sbz = sz[j], sb = j;
+            }
+            float sub2 = 0.0f;
+            if (sb > 0 && sb < kSub - 1 && sz[sb - 1] > -1.0f && sz[sb + 1] > -1.0f) {
+                const float denom = sz[sb - 1] - 2.0f * sz[sb] + sz[sb + 1];
+                if (denom < -1e-4f) sub2 = std::max(-0.5f, std::min(0.5f, 0.5f * (sz[sb - 1] - sz[sb + 1]) / denom));
+            }
+            if (sbz >= zncc_th) s_final += ((float)(sb - 2) + sub2) * dsub;
+        }
+        float rx, ry;
+        eval_polyline(kn, s_final, &rx, &ry);
+        if (rx < 0 || ry < 0 || rx >= cam1.width || ry >= cam1.height) continue;
+        out_ids->push_back(q);
+        out_kr->emplace_back(cv::Point2f(rx, ry), 1.0f, -1.0f, 0.0f, f.kps[i].octave);
+        if (out_tan) {
+            Vec2 tan = kn[3] - kn[0];
+            const double tn = tan.norm();
+            out_tan->push_back(tn > 1e-6 ? (tan / tn) : Vec2(1.0, 0.0));
+        }
+    }
+}
 }  // namespace
 
 void System::ensure_stereo_pyr_r(int ml, bool count_ops)
@@ -167,7 +366,7 @@ void System::stereo_depth(Features *f, const cv::Mat &left, const Frame *hint_fr
     if (n == 0 || right_img_.empty() || right_img_.size() != left.size()) return;
     const bool count_ops = (p_.ba.kernel == "f32c" || p_.pose_kernel == "f32c");
     const bool use_epi = (p_.stereo_method == "epi");
-    const int ml = use_epi ? 1 : std::min(p_.stereo_levels - 1, kern::kKltMaxLevels - 1);
+    const int ml = use_epi ? (p_.stereo_epi_levels >= 3 ? 2 : 1) : std::min(p_.stereo_levels - 1, kern::kKltMaxLevels - 1);
     const kern::KltPyr *pl_pyr = &st_pyr_l_;
     if (p_.klt && p_.klt_kernel == "own" && !klt_cur_own_pyr_.empty() && klt_cur_own_pyr_.n_levels >= ml + 1 &&
         klt_cur_own_pyr_.w[0] == left.cols && klt_cur_own_pyr_.h[0] == left.rows) {
@@ -182,137 +381,20 @@ void System::stereo_depth(Features *f, const cv::Mat &left, const Frame *hint_fr
     const double zmax = p_.stereo_max_depth_b * stereo_b_;
 
     if (use_epi) {
-        const int win = std::max(5, std::min(9, p_.stereo_epi_win | 1));
-        const int half = win / 2;
-        const int np = win * win;
         const float min_var = (float)p_.stereo_epi_min_var;
-        const float min_var_r = std::min(min_var, 1.0f);  // right camera can be 0.4x darker (e.g. V2_03)
         const float zncc_th = (float)p_.stereo_epi_zncc;
         const float margin_th = (float)p_.stereo_epi_margin;
         const double zmin_epi = std::max(p_.stereo_min_depth, p_.stereo_epi_min_z);
         const double rho_min = 1.0 / std::max(zmin_epi + 1e-3, zmax);
         const double rho_max = 1.0 / zmin_epi;
-        const kern::KltLevel L0 = pl_pyr->level(0), L1 = pl_pyr->level(1);
-        const kern::KltLevel R0 = st_pyr_r_.level(0), R1 = st_pyr_r_.level(1);
-        float ref_buf[81], ref_norm[81];
         unsigned long long ops = 0;
         unsigned long long *ops_ptr = count_ops ? &ops : nullptr;
 
         auto run_epi_pass = [&](float ox, float oy, std::vector<int> *out_ids, std::vector<cv::KeyPoint> *out_kr,
                                 std::vector<Vec2> *out_tan) {
-            out_ids->clear();
-            out_kr->clear();
-            if (out_tan) out_tan->clear();
-            for (int i = 0; i < n; i++) {
-                const float x0 = f->kps[i].pt.x, y0 = f->kps[i].pt.y;
-                const float x0_1 = (x0 + 0.5f) * 0.5f - 0.5f, y0_1 = (y0 + 0.5f) * 0.5f - 0.5f;
-                float inv_n1 = 0.0f;
-                if (!sample_zncc_patch(L1, x0_1, y0_1, half, ref_buf, &inv_n1, min_var)) continue;
-                for (int k = 0; k < np; k++) ref_norm[k] = ref_buf[k] * inv_n1;
-                if (ops_ptr) *ops_ptr += (unsigned long long)np * 9ULL;
-
-                const Vec2 xn = cam_.normalize(f->kpu[i]);
-                const Vec3 r_rot = T_rl_.R * Vec3(xn.x(), xn.y(), 1.0);
-                Vec2 kn[4];
-                bool kn_ok = true;
-                for (int s = 0; s < 4; s++) {
-                    const double rho = rho_min + (rho_max - rho_min) * (double)s / 3.0;
-                    const Vec3 Xr = r_rot + rho * T_rl_.t;
-                    if (Xr.z() <= 1e-4) {
-                        kn_ok = false;
-                        break;
-                    }
-                    kn[s] = cam1_.project_distorted(Xr);
-                    if (!std::isfinite(kn[s].x()) || !std::isfinite(kn[s].y())) {
-                        kn_ok = false;
-                        break;
-                    }
-                    kn[s].x() += ox;
-                    kn[s].y() += oy;
-                }
-                if (!kn_ok) continue;
-                double len0 = 0.0;
-                for (int s = 0; s < 3; s++) len0 += (kn[s + 1] - kn[s]).norm();
-                if (len0 < 1.0) continue;
-                const int n_steps = std::max(4, std::min(96, (int)std::ceil(len0 * 0.5)));  // 1 px at level 1
-                const float inv_ns = 1.0f / (float)n_steps;
-
-                // Coarse 1D ZNCC along level-1 epipolar polyline
-                float scores[97];
-                int best_k = -1;
-                float best_z = -2.0f;
-                for (int k = 0; k <= n_steps; k++) {
-                    float px0, py0;
-                    eval_polyline(kn, (float)k * inv_ns, &px0, &py0);
-                    const float z = eval_zncc_at(R1, (px0 + 0.5f) * 0.5f - 0.5f, (py0 + 0.5f) * 0.5f - 0.5f, half, ref_norm, min_var_r, ops_ptr);
-                    scores[k] = z;
-                    if (z > best_z) best_z = z, best_k = k;
-                }
-                if (best_k < 0 || best_z < zncc_th - 0.10f) continue;
-                float second_z = -2.0f;
-                for (int k = 0; k <= n_steps; k++)
-                    if (std::abs(k - best_k) >= 3 && scores[k] > second_z) second_z = scores[k];
-                if (best_z - second_z < margin_th) continue;
-
-                // Fine 1D ZNCC at level 0 around best coarse position (+- 3 px, 1 px step + parabolic subpixel)
-                float inv_n0 = 0.0f;
-                if (!sample_zncc_patch(L0, x0, y0, half, ref_buf, &inv_n0, min_var)) continue;
-                for (int k = 0; k < np; k++) ref_norm[k] = ref_buf[k] * inv_n0;
-                if (ops_ptr) *ops_ptr += (unsigned long long)np * 9ULL;
-
-                const float s_center = (float)best_k * inv_ns;
-                const float ds0 = 1.0f / (float)std::max(1.0, len0);  // ~1 px in level 0
-                constexpr int kFine = 7;  // [-3..+3] px
-                float fz[kFine];
-                int fbest = -1;
-                float fbest_z = -2.0f;
-                for (int j = 0; j < kFine; j++) {
-                    const float s = s_center + (float)(j - 3) * ds0;
-                    float px0, py0;
-                    eval_polyline(kn, s, &px0, &py0);
-                    fz[j] = eval_zncc_at(R0, px0, py0, half, ref_norm, min_var_r, ops_ptr);
-                    if (fz[j] > fbest_z) fbest_z = fz[j], fbest = j;
-                }
-                if (fbest < 0 || fbest_z < zncc_th) continue;
-                float sub = 0.0f;
-                if (fbest > 0 && fbest < kFine - 1) {
-                    const float zm = fz[fbest - 1], zc = fz[fbest], zp = fz[fbest + 1];
-                    if (zm > -1.0f && zp > -1.0f) {
-                        const float denom = zm - 2.0f * zc + zp;
-                        if (denom < -1e-4f) sub = std::max(-0.5f, std::min(0.5f, 0.5f * (zm - zp) / denom));
-                    }
-                }
-                float s_final = s_center + ((float)(fbest - 3) + sub) * ds0;
-                if (p_.stereo_epi_refine > 0) {
-                    constexpr int kSub = 5;
-                    const float dsub = 0.25f * ds0;
-                    float sz[kSub];
-                    int sb = 2;
-                    float sbz = -2.0f;
-                    for (int j = 0; j < kSub; j++) {
-                        float px0, py0;
-                        eval_polyline(kn, s_final + (float)(j - 2) * dsub, &px0, &py0);
-                        sz[j] = eval_zncc_at(R0, px0, py0, half, ref_norm, min_var_r, ops_ptr);
-                        if (sz[j] > sbz) sbz = sz[j], sb = j;
-                    }
-                    float sub2 = 0.0f;
-                    if (sb > 0 && sb < kSub - 1 && sz[sb - 1] > -1.0f && sz[sb + 1] > -1.0f) {
-                        const float denom = sz[sb - 1] - 2.0f * sz[sb] + sz[sb + 1];
-                        if (denom < -1e-4f) sub2 = std::max(-0.5f, std::min(0.5f, 0.5f * (sz[sb - 1] - sz[sb + 1]) / denom));
-                    }
-                    if (sbz >= zncc_th) s_final += ((float)(sb - 2) + sub2) * dsub;
-                }
-                float rx, ry;
-                eval_polyline(kn, s_final, &rx, &ry);
-                if (rx < 0 || ry < 0 || rx >= cam1_.width || ry >= cam1_.height) continue;
-                out_ids->push_back(i);
-                out_kr->emplace_back(cv::Point2f(rx, ry), 1.0f, -1.0f, 0.0f, f->kps[i].octave);
-                if (out_tan) {
-                    Vec2 tan = kn[3] - kn[0];
-                    const double tn = tan.norm();
-                    out_tan->push_back(tn > 1e-6 ? (tan / tn) : Vec2(1.0, 0.0));
-                }
-            }
+            epi_match_batch(cam_, cam1_, T_rl_, *pl_pyr, st_pyr_r_, *f, nullptr, n, ox, oy, p_.stereo_epi_win,
+                            p_.stereo_epi_levels, p_.stereo_epi_step, min_var, zncc_th, margin_th, rho_min, rho_max,
+                            p_.stereo_epi_refine, ops_ptr, out_ids, out_kr, out_tan);
         };
 
         std::vector<Vec2> tans;
@@ -685,49 +767,62 @@ bool System::stereo_klt_gate(const SE3 &Tp, SE3 *T_out)
     const int m = (int)check_ids.size();
     n_st_gate_checked_ += m;
     const bool count_ops = (p_.ba.kernel == "f32c" || p_.pose_kernel == "f32c");
-    const int ml = std::min(p_.stereo_levels - 1, kern::kKltMaxLevels - 1);
+    const bool gate_epi = (p_.stereo_klt_gate == 2);
+    const int ml = gate_epi ? (p_.stereo_epi_levels >= 3 ? 2 : 1) : std::min(p_.stereo_levels - 1, kern::kKltMaxLevels - 1);
     const kern::KltPyr *pl_pyr = &klt_cur_own_pyr_;
-    if (p_.klt_kernel != "own" || klt_cur_own_pyr_.empty()) {
+    if (p_.klt_kernel != "own" || klt_cur_own_pyr_.empty() || klt_cur_own_pyr_.n_levels < ml + 1) {
         kern::klt_build_pyr(klt_cur_img_.data, klt_cur_img_.cols, klt_cur_img_.rows, (int)klt_cur_img_.step, ml, &st_pyr_l_, count_ops);
         pl_pyr = &st_pyr_l_;
     }
     ensure_stereo_pyr_r(ml, count_ops);
 
-    kern::KltOptions ko;
-    ko.win = p_.stereo_win;
-    ko.max_level = ml;
-    ko.max_iters = 20;
-    ko.count_ops = count_ops;
-    if (p_.klt_photo == "mean_norm") ko.photo = kern::KltPhoto::MeanNorm;
-    else if (p_.klt_photo == "affine") ko.photo = kern::KltPhoto::Affine;
-
-    std::vector<kern::KltPt> pl(m), pr(m);
-    for (int k = 0; k < m; k++) {
-        const int i = check_ids[k];
-        pl[k] = {cf.kps[i].pt.x, cf.kps[i].pt.y};
-        pr[k] = pl[k];
-        if (!majority_bad) {
-            const Vec3 Xr = T_rl_ * (Tp * cur_.mps[i]->X);
-            if (Xr.z() > 1e-3) {
-                const Vec2 ur = cam1_.project_distorted(Xr);
-                if (ur.x() >= 0 && ur.y() >= 0 && ur.x() < cam1_.width && ur.y() < cam1_.height)
-                    pr[k] = {(float)ur.x(), (float)ur.y()};
-            }
-        }
-    }
-    std::vector<uint8_t> st(m, 0);
-    kern::klt_track_fb(*pl_pyr, st_pyr_r_, pl.data(), pr.data(), st.data(), m, !majority_bad, ko, (float)p_.stereo_fb_px);
-
+    const double zmax = p_.stereo_max_depth_b * stereo_b_;
     std::vector<int> matched_k;
     std::vector<cv::KeyPoint> kr;
-    for (int k = 0; k < m; k++) {
-        if (!st[k]) continue;
-        if (pr[k].x < 0 || pr[k].y < 0 || pr[k].x >= cam1_.width || pr[k].y >= cam1_.height) continue;
-        matched_k.push_back(k);
-        kr.emplace_back(cv::Point2f(pr[k].x, pr[k].y), 1.0f, -1.0f, 0.0f, 0);
+    if (gate_epi) {
+        const double zmin_epi = std::max(p_.stereo_min_depth, p_.stereo_epi_min_z);
+        const double rho_min = 1.0 / std::max(zmin_epi + 1e-3, zmax);
+        const double rho_max = 1.0 / zmin_epi;
+        unsigned long long ops = 0;
+        epi_match_batch(cam_, cam1_, T_rl_, *pl_pyr, st_pyr_r_, cf, check_ids.data(), m, epi_ox_, epi_oy_, p_.stereo_epi_win,
+                        p_.stereo_epi_levels, p_.stereo_epi_step, (float)p_.stereo_epi_min_var, (float)p_.stereo_epi_zncc,
+                        (float)p_.stereo_epi_margin, rho_min, rho_max, 0, count_ops ? &ops : nullptr, &matched_k, &kr, nullptr);
+        if (count_ops) kern::g_ops[kern::PH_KLT_TRACK].other += ops;
+    } else {
+        kern::KltOptions ko;
+        ko.win = p_.stereo_win;
+        ko.max_level = ml;
+        ko.max_iters = (p_.stereo_klt_gate == 3) ? p_.stereo_max_iters : 20;
+        ko.count_ops = count_ops;
+        if (p_.klt_photo == "mean_norm") ko.photo = kern::KltPhoto::MeanNorm;
+        else if (p_.klt_photo == "affine") ko.photo = kern::KltPhoto::Affine;
+
+        std::vector<kern::KltPt> pl(m), pr(m);
+        for (int k = 0; k < m; k++) {
+            const int i = check_ids[k];
+            pl[k] = {cf.kps[i].pt.x, cf.kps[i].pt.y};
+            pr[k] = pl[k];
+            if (!majority_bad) {
+                const Vec3 Xr = T_rl_ * (Tp * cur_.mps[i]->X);
+                if (Xr.z() > 1e-3) {
+                    const Vec2 ur = cam1_.project_distorted(Xr);
+                    if (ur.x() >= 0 && ur.y() >= 0 && ur.x() < cam1_.width && ur.y() < cam1_.height)
+                        pr[k] = {(float)ur.x(), (float)ur.y()};
+                }
+            }
+        }
+        std::vector<uint8_t> st(m, 0);
+        const int fb_lvls = (p_.stereo_klt_gate == 3) ? p_.stereo_fb_levels : -1;
+        kern::klt_track_fb(*pl_pyr, st_pyr_r_, pl.data(), pr.data(), st.data(), m, !majority_bad, ko, (float)p_.stereo_fb_px, fb_lvls);
+
+        for (int k = 0; k < m; k++) {
+            if (!st[k]) continue;
+            if (pr[k].x < 0 || pr[k].y < 0 || pr[k].x >= cam1_.width || pr[k].y >= cam1_.height) continue;
+            matched_k.push_back(k);
+            kr.emplace_back(cv::Point2f(pr[k].x, pr[k].y), 1.0f, -1.0f, 0.0f, 0);
+        }
     }
     const std::vector<Vec2> ru = cam1_.undistort(kr);
-    const double zmax = p_.stereo_max_depth_b * stereo_b_;
     const SE3 I;
     std::vector<Vec3> Xc_st(m, Vec3::Zero());
     std::vector<uint8_t> has_st(m, 0);

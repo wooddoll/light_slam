@@ -242,6 +242,236 @@ struct Cand {
     int16_t x, y;
 };
 
+// Shi-Tomasi lambda_min (or Harris) at a single pixel (x, y) using 3x3 Sobel + 3x3 box sum.
+// Requires x in [2, w-3], y in [2, h-3].
+inline float corner_score_at(const uint8_t *im, int stride, int x, int y, bool use_harris)
+{
+    float sxx = 0.0f, sxy = 0.0f, syy = 0.0f;
+    for (int dy = -1; dy <= 1; dy++) {
+        const uint8_t *rm = im + (size_t)(y + dy - 1) * stride;
+        const uint8_t *rc = im + (size_t)(y + dy) * stride;
+        const uint8_t *rp = im + (size_t)(y + dy + 1) * stride;
+        for (int dx = -1; dx <= 1; dx++) {
+            const int u = x + dx;
+            const float gx = (float)(rm[u + 1] + 2 * rc[u + 1] + rp[u + 1] - rm[u - 1] - 2 * rc[u - 1] - rp[u - 1]);
+            const float gy = (float)(rp[u - 1] + 2 * rp[u] + rp[u + 1] - rm[u - 1] - 2 * rm[u] - rm[u + 1]);
+            sxx += gx * gx;
+            sxy += gx * gy;
+            syy += gy * gy;
+        }
+    }
+    const float tr = sxx + syy;
+    if (use_harris) {
+        const float det = sxx * syy - sxy * sxy;
+        return det - 0.04f * tr * tr;
+    }
+    const float diff = sxx - syy;
+    return 0.5f * (tr - std::sqrt(diff * diff + 4.0f * sxy * sxy));
+}
+
+// 2x2 box-average downsample src (sw x sh, stride sstr) to dst (dw x dh, contiguous)
+void downsample2x(const uint8_t *src, int sw, int sh, int sstr, uint8_t *dst, int dw, int dh, unsigned long long *ops)
+{
+    (void)sw;
+    (void)sh;
+    for (int y = 0; y < dh; y++) {
+        const uint8_t *r0 = src + (size_t)(2 * y) * sstr;
+        const uint8_t *r1 = r0 + sstr;
+        uint8_t *d = dst + (size_t)y * dw;
+        for (int x = 0; x < dw; x++) {
+            const int sx = 2 * x;
+            d[x] = (uint8_t)(((unsigned)r0[sx] + (unsigned)r0[sx + 1] + (unsigned)r1[sx] + (unsigned)r1[sx + 1] + 2u) >> 2);
+        }
+    }
+    if (ops) *ops += (unsigned long long)dw * (unsigned long long)dh * 4ULL;
+}
+
+// Spatial grid NMS shared by full Shi-Tomasi and FAST-9+Shi-Tomasi detectors
+void nms_grid_select(const std::vector<Cand> &cands, int w, int h, int max_n, float min_dist, const FeatTrack *tracks, int n_tracks,
+                     float inv_scale, float mask_cx, float mask_cy, float mask_r, float grid_valid_roi, Arena &A, std::vector<Cand> *out)
+{
+    const size_t mark = A.mark();
+    const int cell = std::max(1, (int)std::ceil(min_dist));
+    const int gw = (w + cell - 1) / cell;
+    const int gh = (h + cell - 1) / cell;
+    const float md2 = min_dist * min_dist;
+    const size_t n_cells = (size_t)gw * (size_t)gh;
+    const int max_pts = std::max(1, n_tracks + max_n);
+    int *head = A.array<int>(n_cells);
+    std::memset(head, -1, n_cells * sizeof(int));
+    int *nxt = A.array<int>((size_t)max_pts);
+    float *px = A.array<float>((size_t)max_pts);
+    float *py = A.array<float>((size_t)max_pts);
+    int n_pt = 0;
+
+    auto blocked = [&](float x, float y) -> bool {
+        const int cx = std::max(0, std::min(gw - 1, (int)(x / cell)));
+        const int cy = std::max(0, std::min(gh - 1, (int)(y / cell)));
+        for (int dy = -1; dy <= 1; dy++) {
+            const int ny = cy + dy;
+            if (ny < 0 || ny >= gh) continue;
+            for (int dx = -1; dx <= 1; dx++) {
+                const int nx = cx + dx;
+                if (nx < 0 || nx >= gw) continue;
+                for (int id = head[(size_t)ny * gw + nx]; id >= 0; id = nxt[id]) {
+                    const float rx = x - px[id], ry = y - py[id];
+                    if (rx * rx + ry * ry < md2) return true;
+                }
+            }
+        }
+        return false;
+    };
+    auto mark_pt = [&](float x, float y) {
+        if (n_pt >= max_pts) return;
+        const int cx = std::max(0, std::min(gw - 1, (int)(x / cell)));
+        const int cy = std::max(0, std::min(gh - 1, (int)(y / cell)));
+        const size_t ci = (size_t)cy * gw + cx;
+        px[n_pt] = x;
+        py[n_pt] = y;
+        nxt[n_pt] = head[ci];
+        head[ci] = n_pt++;
+    };
+
+    for (int i = 0; i < n_tracks; i++) {
+        const float tx = tracks[i].x * inv_scale;
+        const float ty = tracks[i].y * inv_scale;
+        if (tx >= 0.0f && ty >= 0.0f && tx < (float)w && ty < (float)h) mark_pt(tx, ty);
+    }
+
+    const bool use_circle = mask_r > 0.0f;
+    const float mcx = mask_cx * inv_scale;
+    const float mcy = mask_cy * inv_scale;
+    const float mr = mask_r * inv_scale;
+
+    out->reserve((size_t)max_n);
+    std::vector<char> used(cands.size(), 0);
+    if (grid_valid_roi > 0.0f && use_circle) {
+        constexpr int GX = 8, GY = 6, NC = GX * GY;
+        const float x0 = std::max(0.0f, mcx - mr);
+        const float y0 = std::max(0.0f, mcy - mr);
+        const float rw = std::max(1.0f, std::min((float)w - 1.0f, mcx + mr) - x0);
+        const float rh = std::max(1.0f, std::min((float)h - 1.0f, mcy + mr) - y0);
+        const int grid_n = std::max(1, std::min(max_n, (int)std::lround(max_n * grid_valid_roi)));
+        const int cell_cap = std::max(1, (int)std::ceil(1.5f * (float)grid_n / (float)NC));
+        std::vector<int> cell_n(NC, 0);
+        for (size_t i = 0; i < cands.size() && (int)out->size() < grid_n; i++) {
+            const Cand &c = cands[i];
+            const float fx = (float)c.x, fy = (float)c.y;
+            if (used[i] || blocked(fx, fy)) continue;
+            const int gx = std::max(0, std::min(GX - 1, (int)((fx - x0) * GX / rw)));
+            const int gy = std::max(0, std::min(GY - 1, (int)((fy - y0) * GY / rh)));
+            const int ci = gy * GX + gx;
+            if (cell_n[ci] >= cell_cap) continue;
+            mark_pt(fx, fy);
+            out->push_back(c);
+            used[i] = 1;
+            cell_n[ci]++;
+        }
+    }
+    for (size_t i = 0; i < cands.size() && (int)out->size() < max_n; i++) {
+        const Cand &c = cands[i];
+        const float fx = (float)c.x, fy = (float)c.y;
+        if (used[i] || blocked(fx, fy)) continue;
+        mark_pt(fx, fy);
+        out->push_back(c);
+    }
+    A.release(mark);
+}
+
+// Clean-room FAST-9 pre-filter + Shi-Tomasi lambda_min scoring at FAST candidates only
+void detect_fast_level(const uint8_t *im, int w, int h, int stride, int max_n, int fast_th, float quality, float min_dist, int border,
+                       const FeatTrack *tracks, int n_tracks, float inv_scale, float mask_cx, float mask_cy, float mask_r,
+                       float grid_valid_roi, bool use_harris, Arena &A, std::vector<Cand> *out, unsigned long long *ops)
+{
+    out->clear();
+    const int margin = std::max(border, 3);
+    if (w <= 2 * margin + 2 || h <= 2 * margin + 2 || max_n <= 0) return;
+
+    static constexpr int dx16[16] = {0, 1, 2, 3, 3, 3, 2, 1, 0, -1, -2, -3, -3, -3, -2, -1};
+    static constexpr int dy16[16] = {-3, -3, -2, -1, 0, 1, 2, 3, 3, 3, 2, 1, 0, -1, -2, -3};
+    int off[16];
+    for (int k = 0; k < 16; k++) off[k] = dy16[k] * stride + dx16[k];
+    const int o0 = off[0], o4 = off[4], o8 = off[8], o12 = off[12];
+
+    const bool use_circle = mask_r > 0.0f;
+    const float mcx = mask_cx * inv_scale;
+    const float mcy = mask_cy * inv_scale;
+    const float mr = mask_r * inv_scale;
+    const float mr2 = mr > 0.0f ? mr * mr : -1.0f;
+
+    auto has9 = [](uint32_t m) -> bool {
+        m |= (m << 16);
+        m &= (m >> 1);
+        m &= (m >> 2);
+        m &= (m >> 4);
+        return (m & (m >> 1)) != 0;
+    };
+
+    std::vector<Cand> cands;
+    cands.reserve(4096);
+    float max_r = 0.0f;
+    auto run_pass = [&](int th) {
+        cands.clear();
+        max_r = 0.0f;
+        unsigned long long n_pass_compass = 0, n_fast_hit = 0;
+        for (int y = margin; y < h - margin; y++) {
+            const uint8_t *rc = im + (size_t)y * stride;
+            const float dy = (float)y - mcy;
+            const float dy2 = dy * dy;
+            for (int x = margin; x < w - margin; x++) {
+                if (use_circle) {
+                    const float dx = (float)x - mcx;
+                    if (dx * dx + dy2 > mr2) continue;
+                }
+                const uint8_t *p = rc + x;
+                const int c = (int)p[0];
+                const int hi = c + th;
+                const int lo = c - th;
+                const int p0 = (int)p[o0], p4 = (int)p[o4], p8 = (int)p[o8], p12 = (int)p[o12];
+                const int nb = (p0 > hi) + (p4 > hi) + (p8 > hi) + (p12 > hi);
+                const int nd = (p0 < lo) + (p4 < lo) + (p8 < lo) + (p12 < lo);
+                if (nb < 3 && nd < 3) continue;
+                n_pass_compass++;
+                uint32_t mb = 0, md = 0;
+                if (nb >= 3) {
+                    for (int k = 0; k < 16; k++)
+                        if ((int)p[off[k]] > hi) mb |= (1u << k);
+                }
+                if (nd >= 3) {
+                    for (int k = 0; k < 16; k++)
+                        if ((int)p[off[k]] < lo) md |= (1u << k);
+                }
+                if (!(has9(mb) || has9(md))) continue;
+                n_fast_hit++;
+                const float lam = corner_score_at(im, stride, x, y, use_harris);
+                if (lam > 0.0f) {
+                    cands.push_back({lam, (int16_t)x, (int16_t)y});
+                    if (lam > max_r) max_r = lam;
+                }
+            }
+        }
+        if (ops) {
+            const unsigned long long n_px = (unsigned long long)(w - 2 * margin) * (unsigned long long)(h - 2 * margin);
+            *ops += n_px * 6ULL + n_pass_compass * 20ULL + n_fast_hit * (use_harris ? 120ULL : 136ULL);
+        }
+    };
+
+    run_pass(fast_th);
+    if ((int)cands.size() < max_n * 2 && fast_th > 6) {
+        const int th2 = std::max(5, fast_th / 3);
+        if (th2 < fast_th) run_pass(th2);
+    }
+
+    const float thresh = max_r * quality;
+    if (!(thresh > 0.0f) || cands.empty()) return;
+    cands.erase(std::remove_if(cands.begin(), cands.end(), [thresh](const Cand &c) { return c.resp < thresh; }), cands.end());
+    std::sort(cands.begin(), cands.end(), [](const Cand &a, const Cand &b) {
+        if (a.resp != b.resp) return a.resp > b.resp;
+        return a.y != b.y ? a.y < b.y : a.x < b.x;
+    });
+    nms_grid_select(cands, w, h, max_n, min_dist, tracks, n_tracks, inv_scale, mask_cx, mask_cy, mask_r, grid_valid_roi, A, out);
+}
+
 // Separable Shi-Tomasi (3x3 Sobel + 3x3 box sum -> lambda_min) + 3x3 local max + grid NMS
 void detect_gftt_level(const uint8_t *im, int w, int h, int stride, int max_n, float quality, float min_dist, int border,
                        const FeatTrack *tracks, int n_tracks, float inv_scale, float mask_cx, float mask_cy, float mask_r,
@@ -507,9 +737,45 @@ void feat_extract_gftt_brief(const uint8_t *img, int w, int h, int stride, const
         // Detect new corners at this level
         const int nl = need > 0 ? std::max(1, (int)std::lround((double)need * wt[l] / wsum)) : 0;
         cands.clear();
-        if (nl > 0)
-            detect_gftt_level(lim, lw, lh, lstr, nl, opt.quality, opt.min_dist, opt.border, tracks, n_tracks, inv_sc,
-                              opt.mask_cx, opt.mask_cy, opt.mask_r, opt.grid_valid_roi, opt.use_harris, A, &cands, p_det);
+        if (nl > 0) {
+            const bool use_ds = ((opt.det_ds == 1 && oct == 0) || opt.det_ds >= 2) && lw >= 64 && lh >= 64;
+            if (opt.fast_th > 0) {
+                detect_fast_level(lim, lw, lh, lstr, nl, opt.fast_th, opt.quality, opt.min_dist, opt.border, tracks, n_tracks, inv_sc,
+                                  opt.mask_cx, opt.mask_cy, opt.mask_r, opt.grid_valid_roi, opt.use_harris, A, &cands, p_det);
+            } else if (use_ds) {
+                const int dw = lw / 2, dh = lh / 2;
+                const size_t mark_ds = A.mark();
+                uint8_t *ds = A.array<uint8_t>((size_t)dw * (size_t)dh);
+                downsample2x(lim, lw, lh, lstr, ds, dw, dh, p_det);
+                detect_gftt_level(ds, dw, dh, dw, nl, opt.quality, opt.min_dist * 0.5f, (opt.border + 1) / 2, tracks, n_tracks,
+                                  inv_sc * 0.5f, opt.mask_cx, opt.mask_cy, opt.mask_r, opt.grid_valid_roi, opt.use_harris, A, &cands, p_det);
+                // Snap each half-res corner to the exact full-res peak in its 4x4 neighborhood
+                const int bm = std::max(opt.border, 2);
+                for (Cand &c : cands) {
+                    const int x0 = std::max(bm, 2 * (int)c.x - 1);
+                    const int x1 = std::min(lw - 1 - bm, 2 * (int)c.x + 2);
+                    const int y0 = std::max(bm, 2 * (int)c.y - 1);
+                    const int y1 = std::min(lh - 1 - bm, 2 * (int)c.y + 2);
+                    int bx = std::max(bm, std::min(lw - 1 - bm, 2 * (int)c.x));
+                    int by = std::max(bm, std::min(lh - 1 - bm, 2 * (int)c.y));
+                    float br = -1.0f;
+                    for (int yy = y0; yy <= y1; yy++) {
+                        for (int xx = x0; xx <= x1; xx++) {
+                            const float r = corner_score_at(lim, lstr, xx, yy, opt.use_harris);
+                            if (r > br) br = r, bx = xx, by = yy;
+                        }
+                    }
+                    c.x = (int16_t)bx;
+                    c.y = (int16_t)by;
+                    c.resp = br > 0.0f ? br : c.resp;
+                }
+                if (p_det) *p_det += (unsigned long long)cands.size() * 16ULL * (opt.use_harris ? 120ULL : 136ULL);
+                A.release(mark_ds);
+            } else {
+                detect_gftt_level(lim, lw, lh, lstr, nl, opt.quality, opt.min_dist, opt.border, tracks, n_tracks, inv_sc,
+                                  opt.mask_cx, opt.mask_cy, opt.mask_r, opt.grid_valid_roi, opt.use_harris, A, &cands, p_det);
+            }
+        }
 
         // Blur active level once for upright 256-bit BRIEF (or skip if blur_size == 0)
         const bool need_blur = (!cands.empty()) || (oct == 0 && n_tracks > 0);

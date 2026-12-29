@@ -27,6 +27,8 @@ struct FeatOptions {
     float mask_cx = 0.0f, mask_cy = 0.0f, mask_r = 0.0f;  // circular lens mask at level 0 (mask_r <= 0 = off)
     bool use_harris = false;  // true: branchless Harris (det - 0.04*tr^2), false: Shi-Tomasi lambda_min
     int blur_size = 5;        // BRIEF pre-blur: 5 (5x5 binomial, default) | 3 (3x3 binomial) | 0 (skip blur)
+    int fast_th = 0;          // >0: FAST-9 pre-filter threshold + Shi-Tomasi scoring at candidates only
+    int det_ds = 0;           // >0: 2x downsampled corner detection + full-res 3x3 peak snap (1=oct0, 2=all)
 };
 
 struct FeatTrack {

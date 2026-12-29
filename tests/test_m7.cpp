@@ -1461,6 +1461,29 @@ void test_feat()
 
     std::printf("8 feat_kernel: n=%zu octs=(%d/%d/%d) mono_ham_med=%d rand_ham_avg=%.1f ops=%llu/%llu\n",
                 out.size(), oct0, oct2, oct4, mono_ham_med, rand_ham_avg, det_ops, desc_ops);
+
+    // 8b. Verify own FAST-9 + Shi-Tomasi (fast_th > 0) and 2x downsampled detection (det_ds = 2)
+    {
+        kern::FeatOptions opt_fast = opt;
+        opt_fast.fast_th = 15;
+        kern::opcount_reset();
+        std::vector<kern::FeatKp> out_fast;
+        kern::feat_extract_gftt_brief(img.data(), W, H, W, opt_fast, tracks.data(), (int)tracks.size(), &out_fast);
+        const unsigned long long fast_ops = kern::g_ops[kern::PH_FEAT_DETECT].other;
+        EXPECT(out_fast.size() >= 60);
+        EXPECT(fast_ops > 0 && fast_ops < det_ops);
+
+        kern::FeatOptions opt_ds = opt;
+        opt_ds.det_ds = 2;
+        kern::opcount_reset();
+        std::vector<kern::FeatKp> out_ds;
+        kern::feat_extract_gftt_brief(img.data(), W, H, W, opt_ds, tracks.data(), (int)tracks.size(), &out_ds);
+        const unsigned long long ds_ops = kern::g_ops[kern::PH_FEAT_DETECT].other;
+        EXPECT(out_ds.size() >= 60);
+        EXPECT(ds_ops > 0 && ds_ops < det_ops);
+        std::printf("8b feat_kernel fast/ds: n_fast=%zu (ops=%llu) n_ds=%zu (ops=%llu) vs base=%llu\n",
+                    out_fast.size(), fast_ops, out_ds.size(), ds_ops, det_ops);
+    }
 }
 
 // ----------------------------------------------------------------------------
