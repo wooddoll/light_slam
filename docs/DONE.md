@@ -28,6 +28,13 @@
   - `uav_imu_mono.cfg` (`V1_01_easy` 스모크): `rst 0, cov 0.9302, rpe1 1.060%, ate6 0.0133 m, sd90 0.8%`.
 
 ### UGV / CID-SIMS 대변위 KLT 완화 · `vi realign` 감쇠 · `winhi21` 채택 (2026-12-27 ~ 2026-12-28)
+- [x] **남은 방향 3종 CID-SIMS 9종 전체 재검증 (`c633e48` 빌드, `sys.async=0`, 기준 `rst 32`, `cov 0.900`, `rpe1 5.37%`, `rpe5 3.37%`, `ate6 0.132 m`, FA `4/637`; `ctest 7/7`) — 채택안 없음, 기본값 불변:**
+  - *배경:* 선제 KF(`klt.decay_drop`)·블러 직접법(`track.svo_*`, `track.coast_min_inl`)·서브맵(`submap.reloc_unaligned/merge_fuse`)은 `c633e48`에서 이미 구현되어 CID 3종·단일 값으로만 시험된 상태였음. 이번에는 9종 전체와 `tools/loop_check.py` FA로 재측정(평균은 9종 산술평균).
+  - *`track.coast_min_inl`(블러 구간 휠+자이로 게이트 복구):* `15` `rst 32`, `ate6 0.145`, FA `15/847`; `20` `rst 33`, `ate6 0.154`, FA `16/828`(`apt1_3 ate6 0.18→0.26`, `apt2_1 0.10→0.23`); `25` `rst 32`, `ate6 0.146`, FA `12/861`; `20+track.vi_coast_s=1.0` `20`과 동일; `20+track.coast_wheel=1` `rst 34`, `ate6 0.193`, FA `25/781`(`apt1_3 ate6 0.60`). 리셋 감소는 `floor13_1 4→3`, `apt2_1 7→6` 정도이고 `apt1_1 0→1`, `apt1_2 5→6~7`이 상쇄. `rpe1`은 `5.37→5.2~5.3%`로 소폭 개선되나 `ate6`·FA 악화.
+  - *`klt.decay_drop=0.1 @ klt.decay_flow_px=6`(선제 KF):* `rst 36`(`apt1_1 0→1`, `apt1_2 5→7`, `apt1_3 15→16`, `office_2 1→3`), `rpe1 5.70%`, `ate6 0.161`, FA `13/744`. 선제 전환이 오히려 KF를 앞당겨 악화.
+  - *`submap.reloc_unaligned=1`:* `rst 30`(`apt1_3 15→13`)으로 유일하게 감소, `rpe1 5.43%`, `ate6 0.131`이나 FA `4→13/704`(`apt1_3 0→5, max 1.042 m / 4.87°`, `apt1_2 0→4`) → 오검출 정합이 리셋 감소의 대가.
+  - *`submap.merge_fuse=1`:* `rst 32` 동일, `ate6 0.125`이나 `apt1_3` FA `0→10(max 0.472 m, 5.56°)`, 전체 FA `14/641`.
+  - *판정:* `rst` 감소와 FA·`ate6` 비악화를 동시에 만족한 변종 없음. 한계: 단일 실행(시퀀스당 `±1~3` 리셋 변동), `sys.async=1` 반복·UGV 23종 확장은 후보가 없어 미실시.
 - [x] **CID-SIMS 잔여 `tracking lost` 원인 계측 및 추가 A/B (`sys.async=0`, 현행 기본값 기준 UGV 23종 `rst 32` = OpenLORIS 14종 `0` + CID-SIMS 9종 `32`) — 채택안 없음, 기본값 불변:**
   - *계측(`cst_kp/cst_pts/cst_n/cst_inl/cst_nw/cst_dpw/cst_lm/cst_inlw/cst_lmw` 열, `proj_n_`/`proj_inl_`; 궤적 영향 없음, 기본값 6종 HEAD와 바이트 동일, `ctest 7/7`):* 코스트 프레임 `apt1_2 83 / apt1_3 203 / apt2_1 105 / floor13_1 71 / office_2 29`(키포인트 중앙값 `683~800`, 후보 지도점 `562~2463`). 휠 예측 포즈의 투영은 `16/83, 29/203, 21/105, 11/71, 6/29`(14~21%)만 `n>=20 & inl>=10`을 통과하고, 통과해도 로컬맵 인라이어 중앙값 `13~16`(최대 `29`)로 수락 기준 `track.min_inliers=30`을 한 번도 넘지 못함. IMU 투영은 `n>=20`인데 포즈 인라이어 `<10`인 경우가 `apt1_3 101 / apt2_1 71 / floor13_1 45 / apt1_2 41`건. 즉 병목은 예측 포즈 출처가 아니라 블러 프레임에서의 디스크립터 매칭 자체.
   - *리셋 직전 패턴(`apt1_3` 첫 리셋 전 34프레임):* 약 12프레임에 걸쳐 `n_klt 129→21`, `flow_med 10.8→18.0 px`, `n_inliers 142→16`으로 서서히 붕괴한 뒤 ORB 경로 실패, 코스트 첫 3프레임 투영 매칭 `44→22→6`. 급격한 단발 이벤트가 아니라 지속 회전·근접 벽 구간의 트랙 감소.
