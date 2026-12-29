@@ -373,6 +373,8 @@ struct SystemParams {
     double track_wheel_bridge_s = 0.0;  // > 0: slip-free wheel+gyro kinematic bridge duration in State::Lost (s)
     double track_wheel_bridge_base = 0.08; // min wheel-metric baseline (m) between the two bootstrap frames
     int track_wheel_bridge_tri = 65;       // min triangulated points of the wheel bridge bootstrap
+    double track_wheel_bridge_par = 1.5;   // min parallax (deg) of a bootstrap point (weak short-baseline depth is biased far)
+    double track_wheel_bridge_zmax = 12.0; // max depth (m) of a bootstrap point
     double track_wheel_bridge_noloop_s = 0.0; // keyframes within this many seconds after a bootstrap skip loop closure (0 = off)
     double track_wheel_bridge_lap = 50.0; // min 4x4 Laplacian variance for sharp bootstrap frames in wheel bridge
     // M6: tracking failure recovery (state/cov output, health gate, 4-DoF PnP reloc, submap split/merge)

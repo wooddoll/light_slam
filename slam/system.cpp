@@ -777,7 +777,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                                 tmp2.mps.assign(cur_.f->size(), nullptr);
                                 std::vector<std::pair<int, int>> matches;
                                 matcher_.search_triangulation(tmp1, tmp2, &matches);
-                                const double cos_min = std::cos(1.5 * M_PI / 180.0);
+                                const double cos_min = std::cos(p_.track_wheel_bridge_par * M_PI / 180.0);
                                 const Vec3 O1 = tmp1.T_cw.center(), O2 = tmp2.T_cw.center();
                                 struct BridgeTri {
                                     int i1, i2;
@@ -795,7 +795,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                                     Vec3 X;
                                     if (!triangulate(x1, tmp1.T_cw, x2, tmp2.T_cw, &X)) continue;
                                     const Vec3 X1 = tmp1.T_cw * X, X2 = tmp2.T_cw * X;
-                                    if (X1.z() < 0.20 || X1.z() > 12.0 || X2.z() < 0.20 || X2.z() > 12.0) continue;
+                                    if (X1.z() < 0.20 || X1.z() > p_.track_wheel_bridge_zmax || X2.z() < 0.20 || X2.z() > p_.track_wheel_bridge_zmax) continue;
                                     const int o1 = tmp1.f->kps[i1].octave, o2 = tmp2.f->kps[i2].octave;
                                     if ((cam_.project(X1) - tmp1.f->kpu[i1]).squaredNorm() * pyr_.inv_s2[o1] > 2.25) continue;
                                     if ((cam_.project(X2) - tmp2.f->kpu[i2]).squaredNorm() * pyr_.inv_s2[o2] > 2.25) continue;

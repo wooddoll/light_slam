@@ -336,6 +336,8 @@ void SystemParams::declare(Config *c)
     c->declare("track.wheel_bridge_s", "0", "wheel.enable, after vi.init: max slip-free wheel+gyro kinematic bridge duration in State::Lost before reset (s; 0 = off)");
     c->declare("track.wheel_bridge_base", "0.08", "track.wheel_bridge_s: min wheel-metric baseline (m) between the two bootstrap frames");
     c->declare("track.wheel_bridge_tri", "65", "track.wheel_bridge_s: min triangulated points of the bootstrap");
+    c->declare("track.wheel_bridge_par", "1.5", "track.wheel_bridge_s: min parallax (deg) of a bootstrap point");
+    c->declare("track.wheel_bridge_zmax", "12", "track.wheel_bridge_s: max depth (m) of a bootstrap point");
     c->declare("track.wheel_bridge_noloop_s", "0", "track.wheel_bridge_s: keyframes created within this many seconds after a bootstrap are kept out of loop search and the MIH index (0 = off)");
     c->declare("track.wheel_bridge_lap", "50.0", "track.wheel_bridge_s: min 4x4 Laplacian variance for sharp bootstrap frames");
     c->declare("reloc.prev", "0", "M4: freeze the last good map on reset and relocalize into it with MIH + PnP (0 = off, 1 = during NotInit, 2 = also on keyframe frames before vi.init)");
@@ -703,6 +705,8 @@ SystemParams SystemParams::from(const Config &c)
     p.track_wheel_bridge_lap = std::max(0.0, c.num("track.wheel_bridge_lap"));
     p.track_wheel_bridge_base = std::max(0.01, c.num("track.wheel_bridge_base"));
     p.track_wheel_bridge_tri = std::max(20, c.integer("track.wheel_bridge_tri"));
+    p.track_wheel_bridge_par = std::max(0.1, c.num("track.wheel_bridge_par"));
+    p.track_wheel_bridge_zmax = std::max(1.0, c.num("track.wheel_bridge_zmax"));
     p.track_wheel_bridge_noloop_s = std::max(0.0, c.num("track.wheel_bridge_noloop_s"));
     if ((p.wheel_rel || p.track_wheel_pred) && !p.wheel_enable) throw std::runtime_error("wheel.rel / track.wheel_pred need wheel.enable");
     if (p.wheel_rel && p.ba.kernel == "ceres") throw std::runtime_error("wheel.rel needs ba.kernel f32 | f64 | f32c");
