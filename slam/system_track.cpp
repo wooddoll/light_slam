@@ -412,6 +412,11 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
         std::fprintf(stderr, "\n");
     }
     if (inl < (p_.klt_accept_min > 0 ? p_.klt_accept_min : p_.min_inliers)) return 0;
+    if (inl < p_.min_inliers && p_.klt_accept_gate > 0) {
+        const bool gate_ok = have_last_ && coast_wheel_gate_ok(cur_.T_cw, last_.t, last_.T_cw.inv() * cam_.T_bc.inv(), gyro_bias_, nullptr);
+        out_->value("klt_gate", gate_ok ? 1 : 0);
+        if (!gate_ok) return 0;
+    }
     bool decay_due = false;
     if (p_.klt_decay_drop > 0.0 && klt_inl_prev2_ >= p_.klt_min && klt_inl_prev1_ >= p_.klt_min &&
         last_flow_p90_ >= p_.klt_decay_flow_px) {

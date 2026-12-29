@@ -28,6 +28,10 @@
   - `uav_imu_mono.cfg` (`V1_01_easy` 스모크): `rst 0, cov 0.9302, rpe1 1.060%, ate6 0.0133 m, sd90 0.8%`.
 
 ### UGV / CID-SIMS 대변위 KLT 완화 · `vi realign` 감쇠 · `winhi21` 채택 (2026-12-27 ~ 2026-12-28)
+- [x] **약한 KLT 포즈 휠+자이로 게이트 수락 `klt.accept_gate=1` (CID-SIMS 9종, `sys.async=0`, 기준 `rst 32`, `rpe1 5.37%`, `ate6 0.132 m`, FA `4/637`; 신규 옵션 기본 off, 기본값 `traj.txt`/`kf_traj.txt` 기준과 바이트 동일, `ctest 7/7`, 로그 열 `klt_gate`) — 채택 안 없음**
+  - *가설:* `klt.accept_min`의 악화(`rst 33~39`, `ate6 0.17~0.23`, FA `8~17`)는 약한 KLT 포즈 중 틀린 것이 섞이기 때문 → `track.min_inliers` 미만 포즈를 직전 프레임 대비 휠+자이로 일관성(`coast_wheel_gate_ok`: 회전 `2.5°`, 위치 `max(0.05, 0.15×거리)`, 2D 분산 `≥30 px`)으로 거른 뒤에만 수락.
+  - *결과(`accept_min=N`+`fallback_min=N`):* `10` `rst 35`, `ate6 0.211`, FA `15/593`; `15` `rst 38`, `rpe1 5.07%`, `ate6 0.211`, FA `5/804`; `20` `rst 31`, `ate6 0.201`, FA `11/653`; `25` `rst 32`, `ate6 0.163`, FA `15/736`; 폴백 없이 `15` `rst 33`, `ate6 0.230`, FA `21/873`; `20` `rst 37`, `ate6 0.211`, FA `20/742`. `floor13_1 ate6 0.27→0.80`은 게이트 유무와 무관하게 재현(게이트 통과 약 `33~70`프레임/시퀀스).
+  - *판정:* `rst 31`(`20`)이 유일한 감소이나 `ate6 +52%`, FA `4→11` → 기각. 약한 KLT 포즈를 수락하는 계열(`klt.accept_min`, `klt.fallback`, 게이트)은 모두 정밀도·오검출을 리셋 감소와 맞바꿈. 한계: 단일 실행, 후보 없어 UGV 23종·`sys.async=1` 생략.
 - [x] **코스트 투영 반경 · KLT 수락 하한 추가 A/B (CID-SIMS 9종, `sys.async=0`, 기준 `rst 32`, `rpe1 5.37%`, `ate6 0.132 m`, FA `4/637`; 신규 옵션 `track.coast_th_scale`, `klt.accept_min` 기본 off, 기본값 `traj.txt`/`kf_traj.txt` 기준과 바이트 동일, `ctest 7/7`) — 채택 안 없음**
   - *`track.coast_th_scale`(코스트 투영 반경 `{4,8}`×배율, 휠 예측 오차가 병목인지 검증):* `2/3/4` `rst 35/34/35`, `rpe1 5.08/4.92/4.98%`, FA `6/6/12`, `ate6 0.127/0.131/0.135`. `3+coast_min_inl=20` `rst 35`, FA `7`; `3+coast_wheel=1` `rst 35`, FA `22`, `ate6 0.178`. `rpe1`만 개선, `rst`·FA 악화 → 예측 오차는 병목이 아님.
   - *`klt.fallback_min=10/15/20/30`(+`keep_fallback`) 코드 변경 없이:* 전부 동일(`rst 31`, `rpe1 5.29%`, FA `9/627`). 원인: `klt_track`이 KLT 인라이어 `<track.min_inliers(30)`이면 폴백 이전에 `return 0`.

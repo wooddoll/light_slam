@@ -69,6 +69,7 @@ struct SystemParams {
     bool klt_fallback = false;    // keyframe frame fails but the KLT pose held: keep it as a KLT frame
     int klt_fallback_min = 0;     // klt.fallback inlier floor (0: klt.min)
     int klt_accept_min = 0;       // min KLT inliers to hand a KLT pose on (0: track.min_inliers)
+    int klt_accept_gate = 0;      // 1: KLT poses below track.min_inliers must pass the wheel+gyro gate against the last frame
     double klt_blur_dps = 0;      // keyframe due but the gyro rate is above this: defer it (0: off)
     double klt_seed_radius = 1.0; // keyframe frame re-find radius factor
     int fuse_max_targets = 0;     // 0: no cap on fuse target keyframes
