@@ -45,6 +45,20 @@
   - `uav_imu_mono.cfg` (`V1_01_easy` 스모크): `rst 0, cov 0.9302, rpe1 1.060%, ate6 0.0133 m, sd90 0.8%`.
 
 ### UGV / CID-SIMS 대변위 KLT 완화 · `vi realign` 감쇠 · `winhi21` 채택 (2026-12-27 ~ 2026-12-28)
+- [x] **CID-SIMS 잔여 `tracking lost` 종합 (2026-12-29, 미해결 · 채택 0건 · 기본값 불변; 세부는 아래 항목들):** 현행 기본값 `sys.async=0` CID 9종 `rst 32`(`apt1_3 15`, `apt2_1 7`, `apt1_2 5`, `floor13_1 4`, `office_2 1`, 나머지 `0`), `cov 0.900`, `rpe1 5.37%`, `rpe5 3.37%`, `ate6 0.132 m`, 루프 오검출(FA) `4/637`.
+  - *원인 (측정으로 확인된 것):* ① 리셋 약 12프레임 전부터 KLT 트랙이 서서히 붕괴(`n_klt 129→21`, `flow_med 11→18 px`)하고, ② Lost 진입 시점에 맵과 연결된 KLT 트랙이 중앙값 `13`개(30개 이상은 `51`건 중 `3`건)뿐이며, ③ 코스트 투영은 휠 포즈로도 매칭 `n>=20`이 코스트 프레임의 `14~21%`뿐이고 로컬맵 인라이어 최대 `29`(수락 `30`). 즉 **예측 포즈 오차가 아니라 관측 가능한 맵 연결 트랙의 고갈**이 병목이며, 리셋 후 스케일 불안정은 정상 단안 SfM 초기화다(`wheel.init`/`init_robust` 이미 on).
+  - *시험 계열과 판정 (모두 CID 9종, 기본 기준 대비; 전부 기본 off 유지):*
+    | 계열 | 옵션 | 최선 `rst` | 악화 항목 |
+    |---|---|---|---|
+    | 코스트 복구 | `track.coast_min_inl=15/20/25`, `coast_wheel=1`, `vi_coast_s=1.0~2.5` | `32~33` | `ate6 +10~46%`, FA `12~25` |
+    | 코스트 반경 | `track.coast_th_scale=2/3/4` | `34~35` | `rpe1`만 개선, FA `6~12` |
+    | 약한 KLT 수락 | `klt.accept_min=10~25`(+폴백), `klt.accept_gate=1`, `klt.fallback(_min)` | `31`(`accept_min=20`+게이트) | `ate6 +52%`, FA `4→11`; 폴백만으로는 `klt_track`이 `<30` 인라이어에서 먼저 반환해 무효 |
+    | Lost 중 KLT 유지 | `klt.lost_keep=10/19`, `lost_min=10~35`, `lost_pred`, `lost_gate` | `32`(`lost_min=15/25/35`) | `lost_min<=12` `rst 34`, `ate6 0.197`, `apt1_3 0.18→0.75` |
+    | 선제 키프레임 | `klt.decay_drop`, `klt.kf_ratio=0.9`, `klt.min=80/110` | `34~36` | 리셋 증가 |
+    | 블러 직접법·SVO | `track.svo_align=1/2`, `klt.blur_dps=40/80` | `32~36` | `floor13_1`·`apt2_1` 악화 |
+    | 서브맵 | `submap.reloc_unaligned`, `submap.merge_fuse` | `30` | FA `13~14`(max `1.04 m`) |
+    | 기타 | `klt.retry_min`, `vi.realign_damp_rep`, `klt.seed_local`, `klt.keep_fallback`, `gftt.n=1200`, `track.min_inliers=20`(`rst 29`, `ate6 0.213`), `track.th_motion=25` | `29~34` | `ate6`·FA 악화 또는 동일 |
+  - *공통 경향:* 리셋을 줄이는 변종은 약한 포즈·정합을 받아들여 `ate6`·FA를 악화시키는 교환이었고, `rst`·`ate6`·FA를 동시에 개선한 것은 없었다. 한계: 단일 실행(시퀀스당 `±1~3` 리셋 변동), UGV 23종·`sys.async=1` 반복은 후보가 없어 생략. 신규 옵션 10종은 [`options.md`](options.md)에 수록(`klt.retry_min`, `klt.accept_min/gate`, `klt.lost_keep/min/pred/gate`, `track.coast_wheel/th_scale`, `vi.realign_damp_rep`). 남은 과제는 [`TODO.md`](TODO.md) §1.
 - [x] **Lost 중 KLT 트랙 유지·복구 `klt.lost_keep=N` (CID-SIMS 9종, `sys.async=0`, 기준 `rst 32`, `rpe1 5.37%`, `ate6 0.132 m`, FA `4/637`; 신규 옵션 `klt.lost_keep/lost_min/lost_pred/lost_gate` 기본 off, 기본값 `traj.txt`/`kf_traj.txt` 기준과 바이트 동일, `ctest 7/7`, 로그 열 `klt_lost`, 이벤트 `klt lost keep: rec / tries`) — 채택 안 없음**
   - *구현:* Lost가 되어도 마지막 정상 프레임의 `klt_pts_`를 `N`프레임 유지하고, 매 Lost 프레임마다 마지막 정상 영상에서 현재 영상으로 휠+자이로(또는 VI 예측) 시작 포즈로 KLT 추적. 인라이어 `klt.lost_min` 이상이고 `coast_wheel_gate_ok`를 통과하면 ORB 없이 `Ok`(KLT 프레임)로 복귀.
   - *결과:* `lost_min=25` 시도 `570`회 중 복구 `2`회(`rst 32`, FA `4→9/655`); `35` 복구 `0`; `20` 복구 `6`(`rst 33`, `ate6 0.130`, FA `7/617`); `15` 복구 `14`(`rst 32`, `ate6 0.210`, FA `12/566`); `12` 복구 `25`, `10` 복구 `44`(`rst 34`, `ate6 0.197~0.199`, FA `10~12`, `apt1_3 ate6 0.18→0.75`); 게이트 해제·VI 예측 시작은 동일. `kf=10/19` 동일.
