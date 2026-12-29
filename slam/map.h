@@ -5,9 +5,11 @@
 #ifndef LIGHT_SLAM_MAP_H
 #define LIGHT_SLAM_MAP_H
 
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <vector>
 
 #include "orb_features.h"
@@ -26,6 +28,104 @@ struct ById {
 };
 template <class K, class V>
 using IdMap = std::map<K *, V, ById>;
+
+// Cache-friendly sorted flat map keyed by K::id (exact same deterministic id order as IdMap,
+// zero per-entry heap allocations; ideal for MapPoint::obs and KeyFrame::covis).
+template <class K, class V>
+class FlatIdMap {
+public:
+    using value_type = std::pair<K *, V>;
+    using iterator = typename std::vector<value_type>::iterator;
+    using const_iterator = typename std::vector<value_type>::const_iterator;
+
+    iterator begin() { return v_.begin(); }
+    iterator end() { return v_.end(); }
+    const_iterator begin() const { return v_.begin(); }
+    const_iterator end() const { return v_.end(); }
+    size_t size() const { return v_.size(); }
+    bool empty() const { return v_.empty(); }
+    void clear() { v_.clear(); }
+    void reserve(size_t n) { v_.reserve(n); }
+    void swap(FlatIdMap &o) noexcept { v_.swap(o.v_); }
+    const std::vector<value_type> &vec() const { return v_; }
+    void assign_sorted(std::vector<value_type> &&sorted) { v_ = std::move(sorted); }
+
+    iterator find(K *k)
+    {
+        const long kid = k->id;
+        auto it = lower_bound_id(kid);
+        return (it != v_.end() && it->first->id == kid) ? it : v_.end();
+    }
+    const_iterator find(K *k) const
+    {
+        const long kid = k->id;
+        auto it = lower_bound_id(kid);
+        return (it != v_.end() && it->first->id == kid) ? it : v_.end();
+    }
+    size_t count(K *k) const { return find(k) != v_.end() ? 1 : 0; }
+    V &at(K *k)
+    {
+        auto it = find(k);
+        if (it == v_.end()) throw std::out_of_range("FlatIdMap::at");
+        return it->second;
+    }
+    const V &at(K *k) const
+    {
+        auto it = find(k);
+        if (it == v_.end()) throw std::out_of_range("FlatIdMap::at");
+        return it->second;
+    }
+    V &operator[](K *k)
+    {
+        const long kid = k->id;
+        auto it = lower_bound_id(kid);
+        if (it != v_.end() && it->first->id == kid) return it->second;
+        return v_.emplace(it, k, V{})->second;
+    }
+    bool set(K *k, const V &val)
+    {
+        const long kid = k->id;
+        auto it = lower_bound_id(kid);
+        if (it != v_.end() && it->first->id == kid) {
+            if (it->second == val) return false;
+            it->second = val;
+            return true;
+        }
+        v_.emplace(it, k, val);
+        return true;
+    }
+    size_t erase(K *k)
+    {
+        auto it = find(k);
+        if (it == v_.end()) return 0;
+        v_.erase(it);
+        return 1;
+    }
+    iterator erase(iterator it) { return v_.erase(it); }
+
+private:
+    iterator lower_bound_id(long kid)
+    {
+        if (v_.size() <= 12) {
+            auto it = v_.begin();
+            while (it != v_.end() && it->first->id < kid) ++it;
+            return it;
+        }
+        return std::lower_bound(v_.begin(), v_.end(), kid,
+                                [](const value_type &a, long id) { return a.first->id < id; });
+    }
+    const_iterator lower_bound_id(long kid) const
+    {
+        if (v_.size() <= 12) {
+            auto it = v_.begin();
+            while (it != v_.end() && it->first->id < kid) ++it;
+            return it;
+        }
+        return std::lower_bound(v_.begin(), v_.end(), kid,
+                                [](const value_type &a, long id) { return a.first->id < id; });
+    }
+    std::vector<value_type> v_;
+};
 
 struct MapParams {
     int max_desc = 4;              // descriptors kept per point (dev_plan 2.2: K <= 4)
@@ -48,7 +148,7 @@ public:
     int lineage = 0;  // submap lineage id (0 = active map; incremented for merged submaps in Map::merge_from)
     Vec3 X = Vec3::Zero();
     std::vector<Desc> descs;
-    IdMap<KeyFrame, int> obs;  // keyframe -> keypoint index (id order)
+    FlatIdMap<KeyFrame, int> obs;  // keyframe -> keypoint index (id order)
     KeyFrame *ref = nullptr;        // keyframe that created it
     long first_kf = 0;
     int n_visible = 1, n_found = 1, n_consec_miss = 0;
@@ -79,7 +179,7 @@ public:
     std::shared_ptr<const Features> f;
     std::vector<MapPoint *> mps;
     bool bad = false;
-    IdMap<KeyFrame, int> covis;                 // weights (id order)
+    FlatIdMap<KeyFrame, int> covis;             // weights (id order)
     std::vector<KeyFrame *> ordered;            // by weight desc, then id
     long local_ba_for = -1, fixed_ba_for = -1, local_track_for = -1, fuse_for = -1;
     // visual-inertial state (vi.init, M3): world velocity (m/s), biases; valid after the alignment

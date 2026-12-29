@@ -456,8 +456,8 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
     P.point_dim = inv ? 1 : 3;
     P.rho_min = 1e-6;
     if (g_stereo) put_mat(g_T_rl.R, P.R_rl), P.t_rl[0] = g_T_rl.t[0], P.t_rl[1] = g_T_rl.t[1], P.t_rl[2] = g_T_rl.t[2];
-    IdMap<KeyFrame, int> ci;  // keyframe -> camera index
-    IdMap<KeyFrame, bool> is_free;
+    FlatIdMap<KeyFrame, int> ci;  // keyframe -> camera index
+    FlatIdMap<KeyFrame, bool> is_free;
     auto add_cam = [&](KeyFrame *k, bool fr) {
         kern::KCam c;
         put_cam(k->T_cw, &c);
@@ -475,6 +475,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
         MapPoint *p;
         KeyFrame *k;
         int idx;
+        size_t pi_idx;
     };
     std::vector<ORef> obs;
     std::vector<char> obs_right;  // parallel to obs / P.obs: stereo right observation
@@ -484,7 +485,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
     for (size_t i = 0; i < pts.size(); i++) {
         MapPoint *mp = pts[i];
         if (!mp->X.allFinite() || mp->bearing_only) continue;
-        const auto so = mp->sorted_obs();
+        const auto &so = mp->obs;
         kern::KPoint kp;
         Vec3 bearing(0, 0, 1);
         double rho = 0;
@@ -562,7 +563,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             ko.pt = pi, ko.cam = it->second, ko.u = u.x(), ko.v = u.y(), ko.inv_s = 1.0 / pyr.s[oc];
             if (!host_obs) {
                 P.obs.push_back(ko);
-                obs.push_back({mp, o.first, o.second});
+                obs.push_back({mp, o.first, o.second, i});
                 obs_right.push_back(0);
                 n_res++;
             }
@@ -573,7 +574,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
                 const double zw = (g_stereo_ba_weight_z > 0.0 && z_r > g_stereo_ba_weight_z) ? (g_stereo_ba_weight_z / z_r) : 1.0;
                 ko.u = ur.x(), ko.v = ur.y(), ko.right = 1, ko.inv_s = zw / pyr.s[oc];
                 P.obs.push_back(ko);
-                obs.push_back({mp, o.first, o.second});
+                obs.push_back({mp, o.first, o.second, i});
                 obs_right.push_back(1);
                 n_res++;
             }
@@ -588,8 +589,8 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
     }
     st.n_obs = (int)obs.size();
     // IMU factors: free keyframe <- time predecessor
-    IdMap<KeyFrame, int> vbi;
-    IdMap<KeyFrame, KeyFrame *> imu_pred;
+    FlatIdMap<KeyFrame, int> vbi;
+    FlatIdMap<KeyFrame, KeyFrame *> imu_pred;
     std::unordered_set<const KeyFrame *> has_imu_fac;
     struct CullTrialLink {
         KeyFrame *ki, *kj;
@@ -892,8 +893,6 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
     if (obs.empty()) return st;
 
     auto pose_of = [&](KeyFrame *k) { return get_cam(P.cams[ci[k]]); };
-    IdMap<MapPoint, size_t> pidx;
-    for (size_t i = 0; i < pts.size(); i++) pidx[pts[i]] = i;
     auto point_of = [&](size_t i) -> Vec3 {
         const kern::KPoint &q = P.pts[kidx[i]];
         if (inv) return pose_of(host[i]).inv() * Vec3(Vec3(q.b[0], q.b[1], q.b[2]) / q.rho);
@@ -905,11 +904,11 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
     };
     auto is_outlier = [&](size_t j) {
         const ORef &o = obs[j];
-        const Vec3 Xc = pose_of(o.k) * point_of(pidx[o.p]);
+        const Vec3 Xc = pose_of(o.k) * point_of(o.pi_idx);
         if (Xc.z() <= 0) return true;
         const int oc = o.k->f->kps[o.idx].octave;
         const double th = p.outlier_px * pyr.s[oc];
-        if (obs_right[j]) return right_err2(pose_of(o.k), point_of(pidx[o.p]), o.k, o.idx) > th * th;
+        if (obs_right[j]) return right_err2(pose_of(o.k), point_of(o.pi_idx), o.k, o.idx) > th * th;
         return visual_chi2(cam, o.k->f->kpu[o.idx], Xc, 1.0 / pyr.s[oc]) > p.outlier_px * p.outlier_px;
     };
 
@@ -1019,7 +1018,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
         auto pose = [&](KeyFrame *k) { return get_cam(trial.cams[ci[k]]); };
         for (size_t j = 0; j < obs.size(); j++) {
             const ORef &o = obs[j];
-            const size_t i = pidx[o.p];
+            const size_t i = o.pi_idx;
             const kern::KPoint &q = trial.pts[kidx[i]];
             const Vec3 point = inv ? pose(host[i]).inv() * Vec3(Vec3(q.b[0], q.b[1], q.b[2]) / q.rho)
                                    : Vec3(q.X[0], q.X[1], q.X[2]);
@@ -1736,12 +1735,18 @@ BaStats local_ba(Map &map, KeyFrame *kf, const PinholeCamera &cam, const Pyramid
         std::sort(pts.begin(), pts.end(), [](MapPoint *a, MapPoint *b) { return a->id < b->id; });
     }
     // fixed ring: other keyframes observing local points, by shared count
-    IdMap<KeyFrame, int> shared;
+    std::vector<int> shared_cnt;
+    std::vector<KeyFrame *> shared_kfs;
     for (auto *mp : pts)
         for (auto &o : mp->obs)
-            if (o.first->local_ba_for != kf->id && !o.first->bad) shared[o.first]++;
+            if (o.first->local_ba_for != kf->id && !o.first->bad) {
+                const size_t id = (size_t)o.first->id;
+                if (id >= shared_cnt.size()) shared_cnt.resize(id + 64, 0);
+                if (shared_cnt[id]++ == 0) shared_kfs.push_back(o.first);
+            }
     std::vector<std::pair<int, KeyFrame *>> ring;
-    for (auto &s : shared) ring.push_back({-s.second, s.first});
+    ring.reserve(shared_kfs.size());
+    for (KeyFrame *sk : shared_kfs) ring.push_back({-shared_cnt[(size_t)sk->id], sk});
     std::sort(ring.begin(), ring.end(), [](const auto &a, const auto &b) { return a.first != b.first ? a.first < b.first : a.second->id < b.second->id; });
     std::vector<KeyFrame *> fixed_kfs;
     const int fixed_cap = (imu && imu->max_fixed >= 0) ? imu->max_fixed : p.max_fixed;

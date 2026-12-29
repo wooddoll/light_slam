@@ -649,7 +649,9 @@ bool System::relocalize()
 
 void System::update_local_map()
 {
-    IdMap<KeyFrame, int> cnt;
+    std::vector<int> cnt;
+    std::vector<KeyFrame *> touched;
+    touched.reserve(64);
     for (size_t i = 0; i < cur_.mps.size(); i++) {
         MapPoint *p = cur_.mps[i];
         if (!p) continue;
@@ -657,12 +659,18 @@ void System::update_local_map()
             cur_.mps[i] = nullptr;
             continue;
         }
-        for (auto &o : p->obs) cnt[o.first]++;
+        for (const auto &o : p->obs) {
+            const size_t id = (size_t)o.first->id;
+            if (id >= cnt.size()) cnt.resize(id + 64, 0);
+            if (cnt[id]++ == 0) touched.push_back(o.first);
+        }
     }
     local_kfs_.clear();
     KeyFrame *best = nullptr;
     int wbest = 0;
-    std::vector<std::pair<KeyFrame *, int>> v(cnt.begin(), cnt.end());
+    std::vector<std::pair<KeyFrame *, int>> v;
+    v.reserve(touched.size());
+    for (KeyFrame *k : touched) v.emplace_back(k, cnt[(size_t)k->id]);
     if (p_.local_kf_cap > 0) {
         std::sort(v.begin(), v.end(), [](const auto &a, const auto &b) {
             return a.second != b.second ? a.second > b.second : a.first->id < b.first->id;

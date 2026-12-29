@@ -11,9 +11,7 @@ namespace ls {
 
 std::vector<std::pair<KeyFrame *, int>> MapPoint::sorted_obs() const
 {
-    std::vector<std::pair<KeyFrame *, int>> v(obs.begin(), obs.end());
-    std::sort(v.begin(), v.end(), [](const auto &a, const auto &b) { return a.first->id < b.first->id; });
-    return v;
+    return obs.vec();  // FlatIdMap is already maintained in ascending id order
 }
 
 int MapPoint::distance(const uint8_t *d, const Vec3 &view, double dist, double dist_weight) const
@@ -115,7 +113,7 @@ void Map::erase_obs(MapPoint *p, KeyFrame *k)
     if (it == p->obs.end()) return;
     if (k->mps[it->second] == p) k->mps[it->second] = nullptr;
     p->obs.erase(it);
-    if (p->ref == k && !p->obs.empty()) p->ref = p->sorted_obs().front().first;
+    if (p->ref == k && !p->obs.empty()) p->ref = p->obs.begin()->first;
     if (p->obs.size() < 2) set_bad(p);
 }
 
@@ -238,7 +236,7 @@ void insert_desc_diverse(std::vector<MapPoint::Desc> &descs, const MapPoint::Des
 void Map::replace(MapPoint *p, MapPoint *by, const Pyramid *pyr)
 {
     if (p == by || p->bad || by->bad) return;
-    for (auto &o : p->sorted_obs()) {
+    for (const auto &o : p->obs) {
         KeyFrame *k = o.first;
         if (!by->obs.count(k)) {
             k->mps[o.second] = by;
@@ -294,7 +292,7 @@ void Map::update_normal_depth(MapPoint *p, const Pyramid &pyr) const
     Vec3 n = Vec3::Zero();
     for (auto &o : p->obs) n += (p->X - o.first->T_cw.center()).normalized();
     p->normal = n.normalized();
-    KeyFrame *r = p->ref && p->obs.count(p->ref) ? p->ref : p->sorted_obs().front().first;
+    KeyFrame *r = p->ref && p->obs.count(p->ref) ? p->ref : p->obs.begin()->first;
     const double dist = (p->X - r->T_cw.center()).norm();
     // single-level keypoints have no octave: centre the scale range on the observed distance
     const int lvl = r->f->single_level ? (int)pyr.s.size() / 2 : r->f->kps[p->obs.at(r)].octave;
@@ -316,45 +314,89 @@ void sort_covis_ordered(KeyFrame *x)
     for (size_t i = 0; i < tmp.size(); i++) x->ordered[i] = tmp[i].second;
 }
 
-void update_covis_one(KeyFrame *k, std::unordered_set<KeyFrame *> *dirty_sort)
+struct CovisScratch {
+    std::vector<int> cnt;
+    std::vector<KeyFrame *> touched;
+    std::vector<uint8_t> dirty_flag;
+    std::vector<KeyFrame *> dirty_list;
+
+    void mark_dirty(KeyFrame *k)
+    {
+        const size_t id = (size_t)k->id;
+        if (id >= dirty_flag.size()) dirty_flag.resize(id + 64, 0);
+        if (!dirty_flag[id]) {
+            dirty_flag[id] = 1;
+            dirty_list.push_back(k);
+        }
+    }
+};
+
+void update_covis_one(KeyFrame *k, CovisScratch &sc)
 {
     if (!k || k->bad) return;
-    std::unordered_map<KeyFrame *, int> cnt;
-    cnt.reserve(k->covis.size() * 2 + 16);
+    sc.touched.clear();
     for (auto *p : k->mps) {
         if (!p || p->bad) continue;
-        for (const auto &o : p->obs)
-            if (o.first != k && !o.first->bad) cnt[o.first]++;
+        for (const auto &o : p->obs) {
+            KeyFrame *nb = o.first;
+            if (nb == k || nb->bad) continue;
+            const size_t id = (size_t)nb->id;
+            if (id >= sc.cnt.size()) sc.cnt.resize(id + 64, 0);
+            if (sc.cnt[id]++ == 0) sc.touched.push_back(nb);
+        }
     }
     KeyFrame *best = nullptr;
     int wbest = 0;
-    IdMap<KeyFrame, int> new_covis;
-    for (const auto &c : cnt) {
-        if (c.second > wbest || (c.second == wbest && best && c.first->id < best->id)) wbest = c.second, best = c.first;
-        if (c.second >= 15) new_covis[c.first] = c.second;
+    std::vector<std::pair<KeyFrame *, int>> new_vec;
+    new_vec.reserve(sc.touched.size());
+    for (KeyFrame *nb : sc.touched) {
+        const int w = sc.cnt[(size_t)nb->id];
+        sc.cnt[(size_t)nb->id] = 0;
+        if (w > wbest || (w == wbest && best && nb->id < best->id)) wbest = w, best = nb;
+        if (w >= 15) new_vec.emplace_back(nb, w);
     }
-    if (new_covis.empty() && best) new_covis[best] = wbest;
+    if (new_vec.empty() && best) new_vec.emplace_back(best, wbest);
+    std::sort(new_vec.begin(), new_vec.end(),
+              [](const std::pair<KeyFrame *, int> &a, const std::pair<KeyFrame *, int> &b) { return a.first->id < b.first->id; });
+    FlatIdMap<KeyFrame, int> new_covis;
+    new_covis.assign_sorted(std::move(new_vec));
 
     bool self_changed = (k->ordered.size() != new_covis.size()) || (k->covis.size() != new_covis.size());
-    for (const auto &c : k->covis) {
-        if (!new_covis.count(c.first)) {
-            c.first->covis.erase(k);
-            dirty_sort->insert(c.first);
+    auto it_old = k->covis.begin(), end_old = k->covis.end();
+    auto it_new = new_covis.begin(), end_new = new_covis.end();
+    while (it_old != end_old && it_new != end_new) {
+        const long oid = it_old->first->id;
+        const long nid = it_new->first->id;
+        if (oid < nid) {
+            it_old->first->covis.erase(k);
+            sc.mark_dirty(it_old->first);
             self_changed = true;
+            ++it_old;
+        } else if (nid < oid) {
+            self_changed = true;
+            if (it_new->first->covis.set(k, it_new->second)) sc.mark_dirty(it_new->first);
+            ++it_new;
+        } else {
+            if (it_old->second != it_new->second) self_changed = true;
+            if (it_new->first->covis.set(k, it_new->second)) sc.mark_dirty(it_new->first);
+            ++it_old;
+            ++it_new;
         }
     }
-    for (const auto &c : new_covis) {
-        auto it_old = k->covis.find(c.first);
-        if (it_old == k->covis.end() || it_old->second != c.second) self_changed = true;
-        auto it_nb = c.first->covis.find(k);
-        if (it_nb == c.first->covis.end() || it_nb->second != c.second) {
-            c.first->covis[k] = c.second;
-            dirty_sort->insert(c.first);
-        }
+    while (it_old != end_old) {
+        it_old->first->covis.erase(k);
+        sc.mark_dirty(it_old->first);
+        self_changed = true;
+        ++it_old;
+    }
+    while (it_new != end_new) {
+        self_changed = true;
+        if (it_new->first->covis.set(k, it_new->second)) sc.mark_dirty(it_new->first);
+        ++it_new;
     }
     if (self_changed) {
         k->covis.swap(new_covis);
-        dirty_sort->insert(k);
+        sc.mark_dirty(k);
     }
 }
 
@@ -362,16 +404,22 @@ void update_covis_one(KeyFrame *k, std::unordered_set<KeyFrame *> *dirty_sort)
 
 void Map::update_covis(KeyFrame *k) const
 {
-    std::unordered_set<KeyFrame *> dirty_sort;
-    update_covis_one(k, &dirty_sort);
-    for (KeyFrame *x : dirty_sort) sort_covis_ordered(x);
+    CovisScratch sc;
+    const size_t cap = (size_t)std::max(1L, next_kf_);
+    sc.cnt.assign(cap, 0);
+    sc.dirty_flag.assign(cap, 0);
+    update_covis_one(k, sc);
+    for (KeyFrame *x : sc.dirty_list) sort_covis_ordered(x);
 }
 
 void Map::update_covis_batch(const std::vector<KeyFrame *> &kfs) const
 {
-    std::unordered_set<KeyFrame *> dirty_sort;
-    for (KeyFrame *k : kfs) update_covis_one(k, &dirty_sort);
-    for (KeyFrame *x : dirty_sort) sort_covis_ordered(x);
+    CovisScratch sc;
+    const size_t cap = (size_t)std::max(1L, next_kf_);
+    sc.cnt.assign(cap, 0);
+    sc.dirty_flag.assign(cap, 0);
+    for (KeyFrame *k : kfs) update_covis_one(k, sc);
+    for (KeyFrame *x : sc.dirty_list) sort_covis_ordered(x);
 }
 
 std::vector<KeyFrame *> Map::keyframes() const

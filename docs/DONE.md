@@ -7,6 +7,21 @@
 
 ## M7 후속 완료 과제 (2026-12-13 ~ 2026-12-30)
 
+### 전 플랫폼 무손실 백엔드 가속 (`FlatIdMap` + flat covis/cull/local_map/BA) & `klt.pred_fast_lvl=1` 전 플랫폼 검증 (2026-12-30)
+- [x] **채택 (무손실 내장, 전 플랫폼 100% 바이트 동일) — `FlatIdMap` + flat 카운터 + `cull_keyframes` 2-pass early-exit (`slam/map.{h,cpp}`, `slam/system_track.cpp`, `slam/system_mapping.cpp`, `slam/optimizer.cpp`, `ctest 7/7`):**
+  - *핵심 변경:* (1) `MapPoint::obs` 및 `KeyFrame::covis`를 `std::map`(`IdMap`)에서 id 정렬 `FlatIdMap<KeyFrame, int>`(선형 탐색 `<=12` / 이진 탐색, 노드 힙 할당 0)로 교체(`FlatIdMap::set` 단일 탐색 포함), (2) `Map::update_covis_one/batch`를 재사용 `CovisScratch`(`cnt[]` + flat `dirty_flag`/`dirty_list` + 정렬된 `covis` two-pointer 병합)로 교체, (3) `System::update_local_map` 및 `local_ba` `shared` 링을 `kf->id` 기반 flat 배열로 교체, (4) `System::cull_keyframes`에 flat `t_pos` + `live_after` 조기 종료 + 정확한 동치 2-pass early-exit 중복성 판정 적용, (5) `run_ba_kernel`에서 `mp->sorted_obs()` 복사 제거(`mp->obs` 직접 참조), `ci`/`is_free`/`vbi`/`imu_pred`를 `FlatIdMap`화, `ORef::pi_idx`로 `IdMap<MapPoint, size_t> pidx` 제거.
+  - *100% 바이트 동일성 (`traj.txt` & `kf_traj.txt`, 7/7 전 플랫폼 기준선 대비 `True`):* `indoor_forward_7`(UAV Stereo), `V2_03_difficult`(UAV Stereo & UAV Mono), `MH_04_difficult`(UAV Stereo), `home1-3`(UGV Stereo · UGV Mono · UGV LiDAR).
+  - *속도 향상 (vs `b069796`, 100% 동일 궤적):*
+    - `indoor_forward_7` (UAV Stereo): **`fuse 191.69→19.35 s (9.91×↓)`**, **`kfcull 37.86→2.73 s (13.89×↓)`**, **`ba 89.37→56.11 s (1.59×↓)`**, **`lm 365.26→108.27 s (3.37×↓)`**, **`total 462.05→193.19 s (2.39×↓, −268.9 s)`**.
+    - `V2_03_difficult` (UAV Stereo / Mono): Stereo **`fuse 5.20×↓, kfcull 7.81×↓, ba 1.25×↓, total 1.33×↓`**; Mono **`fuse 20.92→4.51 s (4.64×↓), kfcull 3.38→0.48 s (6.98×↓), ba 1.18×↓, total 1.22×↓`**.
+    - `home1-3` (UGV Stereo / Mono / LiDAR): Stereo **`fuse 3.30×↓, kfcull 6.16×↓, ba 1.21×↓, total 1.21×↓`**; Mono **`fuse 8.93→1.83 s (4.87×↓), kfcull 1.12→0.17 s (6.46×↓), ba 40.83→22.13 s (1.84×↓), total 1.52×↓`**; LiDAR **`fuse 3.38×↓, kfcull 5.55×↓, ba 1.19×↓, total 1.12×↓`**.
+- [x] **전 플랫폼 `klt.pred_fast_lvl=1` 검증 및 선택 채택 (`config/ugv_wheel_imu_lidar.cfg` 채택, 순수 Mono 기각):**
+  - *채택 — `config/ugv_wheel_imu_lidar.cfg` (OpenLORIS 14, `p7_l2d_zt → all_ugv14_lidar_fl1`, `sys.async=0`):* **`rst 0→0`**, **`rpe1 8.14→7.98% (−2.0%)`**, `rpe5 3.84→3.84%`, **`ate6 0.0826→0.0803 m (−2.8%)`**, **`se3 0.1064→0.0966 m (−9.2%)`**, **`klt_s 180.9→115.7 s (1.56×↓)`**, **`frame_ms50 10.68→7.91 ms (−26%)`**, **Loop FA `0/31 (0.0%)`**.
+  - *미채택 (기본 `0` 유지) — 순수 Mono 프리셋:*
+    - `uav_imu_mono.cfg` (UAV 16, vs `cs_uav16/uav16_cmap`): `rst 4→6` (`V2_03 3→4`, `f5 0→1`), `ate6 0.1102→0.1339 m (+21.5%)`, `se3 0.1553→0.1849 m` (Loop FA `0/425`).
+    - `ugv_wheel_imu_mono.cfg` (UGV 21, vs `ugv_base_sync`): OpenLORIS 14는 `rst 0, ate6 0.0940→0.0865 m, klt 1.76×↓`로 양호하나 CID-SIMS 7에서 `rst 26→28` (`apt1_1 0→2`), `ate6 0.1323→0.1743 m (+31.7%)`, Loop FA `6/433 (1.4%)` 악화.
+  - *물리적 결론:* `klt.pred_fast_lvl=1`은 **메트릭 센서(Stereo · 2D LiDAR)로 3D 예측 오차가 ~12 px 이내에 고정되는 프리셋**에서만 정확도 동등/개선 + KLT 1.6~2.5× 가속이 성립하며, 순수 Mono 고기동/급회전에서는 2-level 축소가 트랙 소실·리셋을 유발함.
+
 ### Sparse Stereo 고도화 A1~A5 검증 · `a1r2_fl1` UAV 채택 · `klt.pred_fast_lvl=1` UGV 채택 (2026-12-30)
 - [x] **구현 및 바이트 동일성 (`slam/system_stereo.cpp`, `system_track.cpp`, `system_vi.cpp`, `system.cpp`, `system.h`, `system_params.cpp`, `ctest 7/7`):**
   - **A2 `vi.stereo_init_s`**(기본 `0`, `stereo_on_` 단축 중력 초기화 창), **A3 `stereo.lost_bridge_s`**(기본 `0`, 1-KF 스테레오 IMU 브리지), **A4 `klt.pred_fast_lvl`**(기본 `-1`, `klt.predict` 활성 시 `max_level=fl, fb_levels=0` 고속 추적 후 미스 점만 풀 피라미드 폴백), **A5 `stereo.epi_dy_calib=2`**(2D KLT 대응점 기반 2-DoF Pitch/Roll `R_rl` Huber Gauss-Newton 온라인 보정 + `set_stereo` BA 반영).

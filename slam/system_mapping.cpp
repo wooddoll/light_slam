@@ -662,20 +662,29 @@ void System::cull_keyframes(KeyFrame *kf)
     // more than vi.ba_max_dt apart drops their IMU factor (counted), and kfcull.cell_keep_dt > 0
     // skips culls that would open a gap above that value (ORB-SLAM3 inertial culling rule).
     std::vector<KeyFrame *> by_t;
-    std::unordered_map<const KeyFrame *, size_t> t_pos;
+    std::vector<int> t_pos;
     if (vi_done_) {
+        long max_id = 0;
         for (KeyFrame *k : map_.keyframes())
-            if (!k->bad) by_t.push_back(k);
+            if (!k->bad) {
+                by_t.push_back(k);
+                if (k->id > max_id) max_id = k->id;
+            }
         std::sort(by_t.begin(), by_t.end(), [](const KeyFrame *a, const KeyFrame *b) { return a->t < b->t; });
-        for (size_t i = 0; i < by_t.size(); i++) t_pos[by_t[i]] = i;
+        t_pos.assign((size_t)(max_id + 1), -1);
+        for (size_t i = 0; i < by_t.size(); i++) t_pos[(size_t)by_t[i]->id] = (int)i;
     }
+    auto get_tpos = [&](const KeyFrame *k) -> int {
+        const size_t id = (size_t)k->id;
+        return id < t_pos.size() ? t_pos[id] : -1;
+    };
     auto temporal_neighbors = [&](const KeyFrame *k) -> std::pair<KeyFrame *, KeyFrame *> {
-        const auto it = t_pos.find(k);
-        if (it == t_pos.end()) return {nullptr, nullptr};
+        const int pos = get_tpos(k);
+        if (pos < 0) return {nullptr, nullptr};
         KeyFrame *pv = nullptr, *nx = nullptr;
-        for (size_t j = it->second; j-- > 0;)
+        for (size_t j = (size_t)pos; j-- > 0;)
             if (!by_t[j]->bad) { pv = by_t[j]; break; }
-        for (size_t j = it->second + 1; j < by_t.size(); j++)
+        for (size_t j = (size_t)pos + 1; j < by_t.size(); j++)
             if (!by_t[j]->bad) { nx = by_t[j]; break; }
         return {pv, nx};
     };
@@ -695,21 +704,31 @@ void System::cull_keyframes(KeyFrame *kf)
         std::sort(red_cands.begin(), red_cands.end(), [](const KeyFrame *a, const KeyFrame *b) { return a->id < b->id; });
     for (KeyFrame *k : red_cands) {
         if (k->bad || k->id == 0 || k == kf) continue;
-        int n = 0, redundant = 0;
+        int n = 0, non_red = 0;
         for (int i = 0; i < (int)k->mps.size(); i++) {
             MapPoint *p = k->mps[i];
             if (!p || p->bad) continue;
             n++;
-            if ((int)p->obs.size() <= 3) continue;
+            if ((int)p->obs.size() <= 3) non_red++;
+        }
+        if (n == 0) continue;
+        const double red_thr = p_.kf_redundant * n;
+        if ((n - non_red) <= red_thr) continue;
+        for (int i = 0; i < (int)k->mps.size(); i++) {
+            MapPoint *p = k->mps[i];
+            if (!p || p->bad || (int)p->obs.size() <= 3) continue;
             const int oc = k->f->kps[i].octave;
             int others = 0;
             for (auto &o : p->obs) {
                 if (o.first == k) continue;
                 if (o.first->f->kps[o.second].octave <= oc + 1 && ++others >= 3) break;
             }
-            if (others >= 3) redundant++;
+            if (others < 3) {
+                non_red++;
+                if ((n - non_red) <= red_thr) break;
+            }
         }
-        if (n > 0 && redundant > p_.kf_redundant * n) {
+        if ((n - non_red) > red_thr) {
             const auto [prev, next] = temporal_neighbors(k);
             const double g = gap_if_culled(k, prev, next);
             if (keep_dt && g > p_.kf_cell_keep_dt) {
@@ -717,11 +736,11 @@ void System::cull_keyframes(KeyFrame *kf)
                 continue;
             }
             if (keep_active) {
-                const auto it_pos = t_pos.find(k);
+                const int pos = get_tpos(k);
                 int live_after = 0;
-                if (it_pos != t_pos.end()) {
-                    for (size_t j = it_pos->second + 1; j < by_t.size(); j++)
-                        if (!by_t[j]->bad) live_after++;
+                if (pos >= 0) {
+                    for (size_t j = (size_t)pos + 1; j < by_t.size(); j++)
+                        if (!by_t[j]->bad && ++live_after > active_kfs) break;
                 }
                 const double g_active = prev && next && !next->imu_break ? next->t - prev->t : 0.0;
                 if (live_after <= active_kfs && (g_active > p_.kf_active_keep_dt || k->imu_break)) {
@@ -731,11 +750,11 @@ void System::cull_keyframes(KeyFrame *kf)
             }
             if (g > p_.vi_ba_max_dt) {
                 n_cull_gap_red_++;
-                const auto it_pos = t_pos.find(k);
+                const int pos = get_tpos(k);
                 int live_after = 0;
-                if (it_pos != t_pos.end()) {
-                    for (size_t j = it_pos->second + 1; j < by_t.size(); j++)
-                        if (!by_t[j]->bad) live_after++;
+                if (pos >= 0) {
+                    for (size_t j = (size_t)pos + 1; j < by_t.size(); j++)
+                        if (!by_t[j]->bad && ++live_after > p_.ba.max_free) break;
                 }
                 if (live_after <= p_.ba.max_free) n_cull_gap_red_recent_++;
                 else n_cull_gap_red_old_++;
