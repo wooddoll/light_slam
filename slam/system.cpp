@@ -20,7 +20,7 @@ namespace ls {
 std::vector<std::string> System::timing_columns()
 {
     return {"orb_ms", "track_ms", "lm_ms", "tri_ms", "fuse_ms", "ba_ms", "kfcull_ms", "n_kp", "n_inliers", "n_local_kf", "n_local_mp", "n_new_mp", "ba_free", "ba_fixed",
-            "ba_pts", "ba_obs", "ba_outliers", "ba_reject", "ba_scale", "new_depth_ratio", "new_near_frac", "n_kfs", "track_path", "lkf_age_med", "lkf_age_max", "ref_age", "tri_starved", "suspect", "gyro_err_deg", "gyro_bias_dps", "klt_gain", "klt", "klt_ms", "n_klt", "n_klt_inl", "n_seed", "n_seed_m", "lk_ms", "pyr_ms", "n_carry", "n_klt_all", "vi_ms", "ba_imu", "flow_med", "flow_p90", "still", "loop_ms", "pg_ms", "ba_iters", "ba_dim", "ba_arena_kb", "ba_idm_kb", "pose_iters", "pose_calls", "ops_pose", "ops_ba_lin", "ops_ba_schur", "ops_ba_solve", "ops_ba_backsub", "ops_ba_eval", "ops_ba_imu", "ops_klt_pyr", "ops_klt_track", "ops_feat_det", "ops_feat_desc", "n_stereo", "stereo_ms", "vi_pred_dp", "klt_retry", "coast_wheel", "cst_kp", "cst_pts", "cst_n", "cst_inl", "cst_nw", "cst_dpw", "cst_lm", "cst_inlw", "cst_lmw", "klt_gate"};
+            "ba_pts", "ba_obs", "ba_outliers", "ba_reject", "ba_scale", "new_depth_ratio", "new_near_frac", "n_kfs", "track_path", "lkf_age_med", "lkf_age_max", "ref_age", "tri_starved", "suspect", "gyro_err_deg", "gyro_bias_dps", "klt_gain", "klt", "klt_ms", "n_klt", "n_klt_inl", "n_seed", "n_seed_m", "lk_ms", "pyr_ms", "n_carry", "n_klt_all", "vi_ms", "ba_imu", "flow_med", "flow_p90", "still", "loop_ms", "pg_ms", "ba_iters", "ba_dim", "ba_arena_kb", "ba_idm_kb", "pose_iters", "pose_calls", "ops_pose", "ops_ba_lin", "ops_ba_schur", "ops_ba_solve", "ops_ba_backsub", "ops_ba_eval", "ops_ba_imu", "ops_klt_pyr", "ops_klt_track", "ops_feat_det", "ops_feat_desc", "n_stereo", "stereo_ms", "vi_pred_dp", "klt_retry", "coast_wheel", "cst_kp", "cst_pts", "cst_n", "cst_inl", "cst_nw", "cst_dpw", "cst_lm", "cst_inlw", "cst_lmw", "klt_gate", "klt_lost"};
 }
 
 void System::kernel_report()
@@ -413,6 +413,19 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         klt_cur_img_ = img;
         out_->value("pyr_ms", ms_since(tp));
         if (state_ == State::Ok && !klt_pts_.empty() && have_last_) klt = klt_track(pyr);
+        else if (state_ == State::Lost && p_.klt_lost_keep > 0 && !klt_pts_.empty() && have_last_ && fr_ok_ && cur_.t > last_.t) {
+            // lost frame: tracks from the last good image; a pose that agrees with the wheel motion recovers the frame
+            n_klt_lost_try_++;
+            out_->value("klt_lost", 1.0);
+            if (klt_track(pyr, true) == 2 &&
+                (!p_.klt_lost_gate || coast_wheel_gate_ok(cur_.T_cw, fr_t_, SE3(fr_Rwb_, fr_p_), fr_bg_))) {
+                klt = 2;
+                klt_lost_rec_ = true;
+                state_ = State::Ok;
+                n_klt_lost_rec_++;
+                out_->value("klt_lost", 2.0);
+            }
+        }
         klt_carry_pts_.clear(), klt_carry_kpu_.clear(), klt_carry_mps_.clear();
         klt_obs_pref_.clear();
         if (klt == 1) {
@@ -568,7 +581,8 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         return true;
     }
     bool tracked = false;
-    bool coast_rec = false;
+    bool coast_rec = klt_lost_rec_;
+    klt_lost_rec_ = false;
     bool seeded_ok = false;  // kf.decouple: the KLT-due frame re-found its map points directly
     bool wb_pose_ok = false;
     SE3 wb_Twb_cur;
@@ -1100,7 +1114,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         have_vel_ = false;
         svo_bridge_streak_ = 0;
         svo_anchor_valid_ = false;
-        klt_pts_.clear(), klt_mps_.clear(), klt_kpu_.clear();
+        if (!(p_.klt_lost_keep > 0 && lost_count_ < p_.klt_lost_keep)) klt_pts_.clear(), klt_mps_.clear(), klt_kpu_.clear();
         if (entering_lost && p_.track_wheel_bridge_s > 0.0 && p_.wheel_enable && has_wheel_ && vi_done_ && have_last_ && map_.n_keyframes() > 5) {
             wb_active_ = true;
             wb_t0_ = last_.t;
@@ -1664,6 +1678,7 @@ void System::finish()
                     n_gba_launched_, n_gba_committed_, n_gba_rejected_, n_gba_discarded_,
                     gba_total_ms_, p_.loop_gba_sim_ms, gba_use_thread() ? 1 : 0);
     if (p_.track_vi_coast_s > 0) out_->event("vi coast recovered %d lost frames\n", n_coast_rec_);
+    if (p_.klt_lost_keep > 0) out_->event("klt lost keep: %ld recovered / %ld tries\n", n_klt_lost_rec_, n_klt_lost_try_);
     if (p_.kf_decouple) out_->event("kf decouple: %d re-find frames without keyframe\n", n_dc_skip_);
     if (p_.sys_async)
         out_->event("async: %d launched, %d handed over, %d waits (%.1f ms), %d deferred frames, %d seed_cull, %d mp_rep (sim %.1f ms)\n",

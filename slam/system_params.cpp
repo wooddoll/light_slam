@@ -248,6 +248,10 @@ void SystemParams::declare(Config *c)
     c->declare("img.eq", "0", "brightness normalization before detection and KLT: 0 none, 1 per-frame equalizeHist, 2 one-pass lagged LUT (vio_test HISTLAG_S4E: 4x4-subsampled histogram, EMA)");
     c->declare("img.eq_ema", "0.5", "img.eq 2: histogram EMA weight of the previous frames");
     c->declare("kf.sync_mps", "0", "after local mapping, the new keyframe's map points (new, fused, BA outliers removed) become the frame's matches, so KLT tracks them (0 = off, 1 = on, 2 = on without inflating klt_seed_n_)");
+    c->declare("klt.lost_keep", "0", "N > 0: after tracking is lost keep the KLT tracks of the last good frame for N lost frames and track them from that image every frame; a pose with klt.lost_min inliers that passes the wheel gate recovers the frame without ORB (0 = off)");
+    c->declare("klt.lost_min", "25", "klt.lost_keep: min KLT inliers of a recovering pose");
+    c->declare("klt.lost_pred", "0", "klt.lost_keep: start pose of the lost-frame KLT, 0 = wheel+gyro from the last good frame (VI prediction fallback), 1 = VI prediction (wheel fallback)");
+    c->declare("klt.lost_gate", "1", "klt.lost_keep: 1 = the recovering pose must agree with the wheel+gyro motion since the last VI frame (coast_wheel_gate_ok)");
     c->declare("klt.accept_gate", "0", "1 = a KLT pose with fewer than track.min_inliers inliers (klt.accept_min) is kept only if it agrees with the wheel+gyro motion since the last frame (coast_wheel_gate_ok)");
     c->declare("klt.accept_min", "0", "min KLT inliers for klt_track to return a KLT pose (0 = track.min_inliers); lower values let klt.fallback keep a weak KLT pose");
     c->declare("klt.fallback", "0", "keyframe frame tracking fails although the KLT pose held (>= klt.min inliers): keep the KLT pose, no keyframe (1 = on)");
@@ -939,6 +943,10 @@ SystemParams SystemParams::from(const Config &c)
     p.klt_fallback_min = c.integer("klt.fallback_min");
     p.klt_accept_min = std::max(0, c.integer("klt.accept_min"));
     p.klt_accept_gate = c.integer("klt.accept_gate");
+    p.klt_lost_keep = std::max(0, c.integer("klt.lost_keep"));
+    p.klt_lost_min = std::max(10, c.integer("klt.lost_min"));
+    p.klt_lost_pred = c.integer("klt.lost_pred");
+    p.klt_lost_gate = c.integer("klt.lost_gate");
     p.klt_blur_dps = c.num("klt.blur_dps");
     p.klt_seed_local = c.integer("klt.seed_local") != 0;
     p.klt_motion_map = c.integer("klt.motion_map") != 0;

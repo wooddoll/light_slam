@@ -78,13 +78,21 @@ bool System::coast_wheel_gate_ok(const SE3 &T_cand, double ref_t, const SE3 &T_w
     return spread >= 30.0;
 }
 
-int System::klt_track(const std::vector<cv::Mat> &pyr)
+int System::klt_track(const std::vector<cv::Mat> &pyr, bool lost)
 {
     const auto t0 = std::chrono::steady_clock::now();
     SE3 Tw;
-    const SE3 Tp = have_vel_ || (pred_ok_ && p_.track_vi_pred_mode == 1) || wheel_predict(&Tw) ? predict() : last_.T_cw;
+    SE3 Tp;
+    if (lost) {
+        // lost frame: the tracks come from the last good image, the start pose from the wheel or the VI prediction
+        const bool wheel_ok = wheel_predict(&Tw, true);
+        if (p_.klt_lost_pred == 0) Tp = wheel_ok ? Tw : (pred_ok_ ? pred_prior_.T_cw : last_.T_cw);
+        else Tp = pred_ok_ ? pred_prior_.T_cw : (wheel_ok ? Tw : last_.T_cw);
+    } else {
+        Tp = have_vel_ || (pred_ok_ && p_.track_vi_pred_mode == 1) || wheel_predict(&Tw) ? predict() : last_.T_cw;
+    }
     SE3 Tp_flow = Tp;
-    bool flow_pred_ready = have_vel_;
+    bool flow_pred_ready = have_vel_ || lost;
     if (p_.klt_hi_wheel_pred && p_.klt_hi_flow_px > 0.0 && last_flow_p90_ >= p_.klt_hi_flow_px) {
         SE3 Tw_hi;
         if (wheel_predict(&Tw_hi, true)) {
@@ -411,6 +419,7 @@ int System::klt_track(const std::vector<cv::Mat> &pyr)
         }
         std::fprintf(stderr, "\n");
     }
+    if (lost) return inl >= p_.klt_lost_min ? 2 : 0;
     if (inl < (p_.klt_accept_min > 0 ? p_.klt_accept_min : p_.min_inliers)) return 0;
     if (inl < p_.min_inliers && p_.klt_accept_gate > 0) {
         const bool gate_ok = have_last_ && coast_wheel_gate_ok(cur_.T_cw, last_.t, last_.T_cw.inv() * cam_.T_bc.inv(), gyro_bias_, nullptr);

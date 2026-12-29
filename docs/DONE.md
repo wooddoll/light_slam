@@ -45,6 +45,11 @@
   - `uav_imu_mono.cfg` (`V1_01_easy` 스모크): `rst 0, cov 0.9302, rpe1 1.060%, ate6 0.0133 m, sd90 0.8%`.
 
 ### UGV / CID-SIMS 대변위 KLT 완화 · `vi realign` 감쇠 · `winhi21` 채택 (2026-12-27 ~ 2026-12-28)
+- [x] **Lost 중 KLT 트랙 유지·복구 `klt.lost_keep=N` (CID-SIMS 9종, `sys.async=0`, 기준 `rst 32`, `rpe1 5.37%`, `ate6 0.132 m`, FA `4/637`; 신규 옵션 `klt.lost_keep/lost_min/lost_pred/lost_gate` 기본 off, 기본값 `traj.txt`/`kf_traj.txt` 기준과 바이트 동일, `ctest 7/7`, 로그 열 `klt_lost`, 이벤트 `klt lost keep: rec / tries`) — 채택 안 없음**
+  - *구현:* Lost가 되어도 마지막 정상 프레임의 `klt_pts_`를 `N`프레임 유지하고, 매 Lost 프레임마다 마지막 정상 영상에서 현재 영상으로 휠+자이로(또는 VI 예측) 시작 포즈로 KLT 추적. 인라이어 `klt.lost_min` 이상이고 `coast_wheel_gate_ok`를 통과하면 ORB 없이 `Ok`(KLT 프레임)로 복귀.
+  - *결과:* `lost_min=25` 시도 `570`회 중 복구 `2`회(`rst 32`, FA `4→9/655`); `35` 복구 `0`; `20` 복구 `6`(`rst 33`, `ate6 0.130`, FA `7/617`); `15` 복구 `14`(`rst 32`, `ate6 0.210`, FA `12/566`); `12` 복구 `25`, `10` 복구 `44`(`rst 34`, `ate6 0.197~0.199`, FA `10~12`, `apt1_3 ate6 0.18→0.75`); 게이트 해제·VI 예측 시작은 동일. `kf=10/19` 동일.
+  - *원인:* Lost 진입 시점에 남은 맵 연결 KLT 트랙이 중앙 `13`개(`3~38`, 30개 이상은 `51`건 중 `3`건)뿐이라 PnP 인라이어 `25`를 채울 수 없음. 하한을 낮추면 복구는 늘지만 `klt.accept_min`/`accept_gate`와 같이 `ate6`·FA가 악화. 트랙 고갈이 병목이므로 KLT 유지·연쇄는 의미 없음.
+  - *판정:* 전 변종 기각, 옵션 기본 off 유지. 한계: 단일 실행, 후보 없어 UGV 23종·`sys.async=1` 생략.
 - [x] **약한 KLT 포즈 휠+자이로 게이트 수락 `klt.accept_gate=1` (CID-SIMS 9종, `sys.async=0`, 기준 `rst 32`, `rpe1 5.37%`, `ate6 0.132 m`, FA `4/637`; 신규 옵션 기본 off, 기본값 `traj.txt`/`kf_traj.txt` 기준과 바이트 동일, `ctest 7/7`, 로그 열 `klt_gate`) — 채택 안 없음**
   - *가설:* `klt.accept_min`의 악화(`rst 33~39`, `ate6 0.17~0.23`, FA `8~17`)는 약한 KLT 포즈 중 틀린 것이 섞이기 때문 → `track.min_inliers` 미만 포즈를 직전 프레임 대비 휠+자이로 일관성(`coast_wheel_gate_ok`: 회전 `2.5°`, 위치 `max(0.05, 0.15×거리)`, 2D 분산 `≥30 px`)으로 거른 뒤에만 수락.
   - *결과(`accept_min=N`+`fallback_min=N`):* `10` `rst 35`, `ate6 0.211`, FA `15/593`; `15` `rst 38`, `rpe1 5.07%`, `ate6 0.211`, FA `5/804`; `20` `rst 31`, `ate6 0.201`, FA `11/653`; `25` `rst 32`, `ate6 0.163`, FA `15/736`; 폴백 없이 `15` `rst 33`, `ate6 0.230`, FA `21/873`; `20` `rst 37`, `ate6 0.211`, FA `20/742`. `floor13_1 ate6 0.27→0.80`은 게이트 유무와 무관하게 재현(게이트 통과 약 `33~70`프레임/시퀀스).

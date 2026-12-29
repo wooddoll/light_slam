@@ -69,6 +69,10 @@ struct SystemParams {
     bool klt_fallback = false;    // keyframe frame fails but the KLT pose held: keep it as a KLT frame
     int klt_fallback_min = 0;     // klt.fallback inlier floor (0: klt.min)
     int klt_accept_min = 0;       // min KLT inliers to hand a KLT pose on (0: track.min_inliers)
+    int klt_lost_keep = 0;        // >0: keep the last frame's KLT tracks for this many lost frames and track them from the last good image (0: off)
+    int klt_lost_min = 25;        // klt.lost_keep: min KLT inliers of the pose that recovers a lost frame
+    int klt_lost_pred = 0;        // klt.lost_keep: start pose, 0 = wheel+gyro (VI prediction as fallback), 1 = VI prediction (wheel as fallback)
+    int klt_lost_gate = 1;        // klt.lost_keep: the recovering pose must agree with the wheel+gyro motion (coast_wheel_gate_ok)
     int klt_accept_gate = 0;      // 1: KLT poses below track.min_inliers must pass the wheel+gyro gate against the last frame
     double klt_blur_dps = 0;      // keyframe due but the gyro rate is above this: defer it (0: off)
     double klt_seed_radius = 1.0; // keyframe frame re-find radius factor
@@ -580,6 +584,8 @@ private:
     int opt_pose();
     int n_prior_used_ = 0;
     int n_coast_rec_ = 0;
+    long n_klt_lost_try_ = 0, n_klt_lost_rec_ = 0;
+    bool klt_lost_rec_ = false;
     int n_dc_skip_ = 0;  // kf.decouple: re-find frames that made no keyframe
     void vi_frame_update(bool from_kf, const KeyFrame *kf);
     const PosePrior *vi_prior() const { return pred_ok_ && p_.track_vi_prior_r > 0 ? &pred_prior_ : nullptr; }
@@ -635,7 +641,7 @@ private:
 
     // KLT bridge state, all belonging to last_ (the image the tracks are in)
     // non-keyframe frame: 0 no pose, 1 pose but an ORB keyframe frame is due, 2 KLT frame done
-    int klt_track(const std::vector<cv::Mat> &pyr);
+    int klt_track(const std::vector<cv::Mat> &pyr, bool lost = false);
     bool track_seeded(const std::vector<MapPoint *> &seeds);  // ORB frame: search around the KLT pose
     void klt_seed(bool fresh);  // tracks from cur_'s inliers (fresh: an ORB frame, new seed count)
     std::vector<cv::Mat> klt_pyr_;
