@@ -286,6 +286,7 @@ struct SystemParams {
     double loop_consist_pos = 0.15;
     double loop_consist_yaw_deg = 2.0;
     double loop_yaw_gate_deg = 2.0;
+    double loop_scale_gate = 0.0;  // > 0: reject 4-DoF loop if |log(median(z_cur/z_old))| > gate (0 = off)
     double loop_pg_loop_sp = 0.05;
     double loop_pg_loop_sth_deg = 3.0;
     double loop_pg_seq_sth_deg = 0.1;
@@ -385,6 +386,7 @@ struct SystemParams {
     double track_wheel_bridge_zmax = 12.0; // max depth (m) of a bootstrap point
     double track_wheel_bridge_noloop_s = 0.0; // keyframes within this many seconds after a bootstrap skip loop closure (0 = off)
     double track_wheel_bridge_lap = 50.0; // min 4x4 Laplacian variance for sharp bootstrap frames in wheel bridge
+    int track_wheel_bridge_fix = 0;       // bitmask: 1=block create_points(kf2,kf1) leak, 2=sync backend on kf2 (0 = off)
     // Foreground 15-state ESKF (IMU propagate + wheel/NHC + visual pose update)
     int track_eskf = 0;               // 0 = off, 1 = prior+coast, 2 = also motion model, 3 = parallel coast/state only (Ok tracking unchanged)
     bool track_eskf_wheel = true;     // interleave wheel+NHC velocity updates when wheel.enable && has_wheel_
@@ -813,6 +815,7 @@ private:
     int n_loop_accepted_ = 0;
     int n_loop_reject_rival_ = 0;
     int n_loop_reject_yaw_ = 0;
+    int n_loop_reject_scale_ = 0;
     int n_loop_reject_spread_ = 0;
     // Delayed snapshot Full Global BA (loop.gba, dev_plan 2.8)
     bool gba_pending_ = false;

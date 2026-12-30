@@ -348,6 +348,7 @@ void SystemParams::declare(Config *c)
     c->declare("track.wheel_bridge_zmax", "12", "track.wheel_bridge_s: max depth (m) of a bootstrap point");
     c->declare("track.wheel_bridge_noloop_s", "0", "track.wheel_bridge_s: keyframes created within this many seconds after a bootstrap are kept out of loop search and the MIH index (0 = off)");
     c->declare("track.wheel_bridge_lap", "50.0", "track.wheel_bridge_s: min 4x4 Laplacian variance for sharp bootstrap frames");
+    c->declare("track.wheel_bridge_fix", "0", "track.wheel_bridge_s hygiene bitmask: 1=block (kf2,kf1) create_points leak, 2=sync kf2 backend (0 = off)");
     c->declare("track.eskf", "0", "foreground 15-state ESKF (IMU propagate + wheel/NHC + visual pose): 0 = off, 1 = prior+coast, 2 = also motion model, 3 = parallel coast/state only (Ok tracking unchanged)");
     c->declare("track.eskf_wheel", "1", "track.eskf: interleave wheel+NHC velocity updates when wheel.enable is active (1 = on, 0 = IMU-only)");
     c->declare("track.eskf_prior_cov", "1", "track.eskf: derive opt_pose prior sigma_r/sigma_p from ESKF covariance (1 = on)");
@@ -389,6 +390,7 @@ void SystemParams::declare(Config *c)
     c->declare("loop.consist_pos", "0.15", "loop: position agreement tolerance between consecutive detections (m)");
     c->declare("loop.consist_yaw_deg", "2.0", "loop: yaw agreement tolerance between consecutive detections (deg)");
     c->declare("loop.yaw_gate_deg", "2.0", "loop: max yaw innovation against current pose graph (deg; 0 = off)");
+    c->declare("loop.scale_gate", "0.0", "loop: reject 4-DoF loop if |log(median(z_cur/z_old))| over >=8 matched map points exceeds gate (0 = off)");
     c->declare("loop.pg_loop_sp", "0.05", "loop: 4-DoF pose graph loop edge position sigma (m)");
     c->declare("loop.pg_loop_sth_deg", "3.0", "loop: 4-DoF pose graph loop edge yaw sigma (deg)");
     c->declare("loop.pg_seq_sth_deg", "0.1", "loop: 4-DoF pose graph sequential edge yaw sigma (deg/m)");
@@ -676,6 +678,7 @@ SystemParams SystemParams::from(const Config &c)
     p.loop_consist_pos = c.num("loop.consist_pos");
     p.loop_consist_yaw_deg = c.num("loop.consist_yaw_deg");
     p.loop_yaw_gate_deg = c.num("loop.yaw_gate_deg");
+    p.loop_scale_gate = std::max(0.0, c.num("loop.scale_gate"));
     p.loop_pg_loop_sp = c.num("loop.pg_loop_sp");
     p.loop_pg_loop_sth_deg = c.num("loop.pg_loop_sth_deg");
     p.loop_pg_seq_sth_deg = c.num("loop.pg_seq_sth_deg");
@@ -727,6 +730,7 @@ SystemParams SystemParams::from(const Config &c)
     p.track_wheel_bridge_par = std::max(0.1, c.num("track.wheel_bridge_par"));
     p.track_wheel_bridge_zmax = std::max(1.0, c.num("track.wheel_bridge_zmax"));
     p.track_wheel_bridge_noloop_s = std::max(0.0, c.num("track.wheel_bridge_noloop_s"));
+    p.track_wheel_bridge_fix = std::max(0, c.integer("track.wheel_bridge_fix"));
     p.track_eskf = std::max(0, c.integer("track.eskf"));
     p.track_eskf_wheel = c.integer("track.eskf_wheel") != 0;
     p.track_eskf_prior_cov = c.integer("track.eskf_prior_cov") != 0;

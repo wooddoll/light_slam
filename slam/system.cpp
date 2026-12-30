@@ -585,6 +585,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     klt_lost_rec_ = false;
     bool seeded_ok = false;  // kf.decouple: the KLT-due frame re-found its map points directly
     bool wb_pose_ok = false;
+    bool wb_bootstrapped_frame = false;
     SE3 wb_Twb_cur;
     double wb_dt_cur = 0.0;
     double wb_dist_cur = 0.0;
@@ -856,6 +857,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                                     kf1->lineage = ref_kf_ ? ref_kf_->lineage : 0;
                                     kf1->mps.assign(wb_seed_f_->size(), nullptr);
                                     kf1->imu_break = true;
+                                    kf1->wb_bootstrap = true;
                                     kf1->loop_skip = p_.track_wheel_bridge_noloop_s > 0.0;
                                     if (p_.track_wheel_bridge_noloop_s > 0.0) wb_noloop_until_ = cur_.t + p_.track_wheel_bridge_noloop_s;
                                     kf1->has_imu = true;
@@ -902,6 +904,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                                     wb_last_bridge_t_ = cur_.t;
                                     tracked = true;
                                     coast_rec = true;
+                                    wb_bootstrapped_frame = true;
                                     n_wheel_bridge_++;
                                     out_->event("wheel bridge at %.6f: gap %.2fs dist %.2fm base %.3fm tri %d spread %.1f lap %.1f\n",
                                                 cur_.t, wb_dt, dist, base_m, n_tri, spread, lap_var);
@@ -1015,6 +1018,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
             auto t2 = std::chrono::steady_clock::now();
             KeyFrame *prev_kf = last_kf_;
             KeyFrame *kf = create_keyframe();
+            if (wb_bootstrapped_frame) kf->wb_bootstrap = true;
             if (p_.lidar2d_enable && p_.lidar2d_ba && last_lidar_ok_ && (kf->t - last_lidar_t_) >= 0.0 && (kf->t - last_lidar_t_) <= 0.15) {
                 const SE3 T_wb_kf = kf->T_cw.inv() * cam_.T_bc.inv();
                 // Propagate the 10 Hz ICP pose to this 30 Hz KF timestamp using the short odom delta
@@ -1094,8 +1098,9 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                     }
                 }
             }
-            const bool sync_vi = p_.sys_async_sync_vi > 0 &&
-                (!vi_done_ || (p_.sys_async_sync_vi >= 2 && p_.vi_init && p_.vi_check_s > 0.0 && kf->t >= vi_next_check_));
+            const bool sync_vi = (p_.sys_async_sync_vi > 0 &&
+                (!vi_done_ || (p_.sys_async_sync_vi >= 2 && p_.vi_init && p_.vi_check_s > 0.0 && kf->t >= vi_next_check_))) ||
+                ((p_.track_wheel_bridge_fix & 2) != 0 && wb_bootstrapped_frame);
             if (p_.sys_async && !sync_vi) {
                 for (size_t i = 0; i < cur_.mps.size(); i++)
                     if (cur_.outlier[i]) cur_.mps[i] = nullptr;
@@ -1717,10 +1722,16 @@ void System::finish()
     if (p_.track_coast_output) out_->event("coast output: %d frames\n", n_coast_out_);
     if (n_health_resets_ > 0) out_->event("health gate resets: %d\n", n_health_resets_);
     if (p_.reloc_lost) out_->event("reloc lost: %d recovered\n", n_lost_reloc_);
-    if (p_.loop_enable)
-        out_->event("loop: %d accepted (%d pnp_ok / %d tries, reject rival=%d yaw=%d spread=%d)\n",
-                    n_loop_accepted_, n_loop_pnp_ok_, n_loop_tries_, n_loop_reject_rival_,
-                    n_loop_reject_yaw_, n_loop_reject_spread_);
+    if (p_.loop_enable) {
+        if (p_.loop_scale_gate > 0.0)
+            out_->event("loop: %d accepted (%d pnp_ok / %d tries, reject rival=%d yaw=%d spread=%d scale=%d)\n",
+                        n_loop_accepted_, n_loop_pnp_ok_, n_loop_tries_, n_loop_reject_rival_,
+                        n_loop_reject_yaw_, n_loop_reject_spread_, n_loop_reject_scale_);
+        else
+            out_->event("loop: %d accepted (%d pnp_ok / %d tries, reject rival=%d yaw=%d spread=%d)\n",
+                        n_loop_accepted_, n_loop_pnp_ok_, n_loop_tries_, n_loop_reject_rival_,
+                        n_loop_reject_yaw_, n_loop_reject_spread_);
+    }
     if (p_.loop_gba > 0)
         out_->event("loop gba: %d launched, %d committed, %d rejected, %d discarded (total %.1f ms, sim %.0f ms, thread %d)\n",
                     n_gba_launched_, n_gba_committed_, n_gba_rejected_, n_gba_discarded_,

@@ -170,6 +170,29 @@ void System::loop_step(KeyFrame *kf)
                 continue;
             }
             n_loop_pnp_ok_++;
+            if (p_.loop_scale_gate > 0.0) {
+                std::vector<double> zratios;
+                zratios.reserve(res.inliers.size());
+                for (const auto &inl : res.inliers) {
+                    const int kpi = inl.first;
+                    MapPoint *mp_old = inl.second;
+                    if (!mp_old || mp_old->bad || mp_old->bearing_only) continue;
+                    if (kpi < 0 || kpi >= (int)kf->mps.size()) continue;
+                    MapPoint *mp_cur = kf->mps[kpi];
+                    if (!mp_cur || mp_cur->bad || mp_cur->bearing_only) continue;
+                    const double z_cur = (kf->T_cw * mp_cur->X).z();
+                    const double z_old = (res.T_cw * mp_old->X).z();
+                    if (z_cur > 0.1 && z_old > 0.1) zratios.push_back(z_cur / z_old);
+                }
+                if ((int)zratios.size() >= 8) {
+                    std::nth_element(zratios.begin(), zratios.begin() + zratios.size() / 2, zratios.end());
+                    const double s_med = zratios[zratios.size() / 2];
+                    if (s_med <= 0.0 || std::abs(std::log(s_med)) > p_.loop_scale_gate) {
+                        n_loop_reject_scale_++;
+                        continue;
+                    }
+                }
+            }
             if (viz_) {
                 VizRevisitEvent re;
                 re.t = kf->t;

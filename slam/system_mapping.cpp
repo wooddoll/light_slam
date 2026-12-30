@@ -484,6 +484,7 @@ int System::create_points(KeyFrame *kf)
     const Vec3 O1 = kf->T_cw.center();
     for (KeyFrame *nb : kf->best_covis(p_.tri_neighbors)) {
         if (nb->bad) continue;
+        if ((p_.track_wheel_bridge_fix & 1) && kf->wb_bootstrap && nb->wb_bootstrap) continue;
         const Vec3 O2 = nb->T_cw.center();
         if ((O2 - O1).norm() / nb->median_depth() < min_baseline) continue;
         std::vector<std::pair<int, int>> m;

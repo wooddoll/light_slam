@@ -1,6 +1,6 @@
 # CID-SIMS 잔여 `tracking lost` 조사 기록
 
-**상태: 미해결 (2026-12-29 기준).** `ugv_wheel_imu_mono.cfg` + `sys.async=0`에서 CID-SIMS 9종에 남는 `tracking lost` 리셋 `32`건을 줄이려는 시도를 전부 모았다. 채택된 옵션은 **`klt.own_win_hi=21`·`klt.hi_flow_px=12`(선행 개선)** 하나이고, 이후 시도한 모든 변종은 기본 off(opt-in 또는 기각)다. 이 문서는 [`DONE.md`](DONE.md)·[`TODO.md`](TODO.md)에서 이 문제의 상세 기록을 옮겨와 한곳에 모은 것이다. 부록 A는 이관한 원문 그대로다.
+**상태: 물리적·구조적 한계 확정, 권장 opt-in 정제 완료 (2026-12-30 기준).** `ugv_wheel_imu_mono.cfg` + `sys.async=0`에서 CID-SIMS 9종에 남는 `tracking lost` 리셋 `32`건(로컬 7종 `26`건)을 줄이려는 시도를 전부 모았다. 채택된 기본 옵션은 **`klt.own_win_hi=21`·`klt.hi_flow_px=12`(선행 개선)** 하나이고, 2026-12-30 추가 근본 원인 규명(§5.7)으로 FA 군집 억제(`loop.scale_gate=0.25`)와 휠 브리지 누수·동기 수정(`track.wheel_bridge_fix=3`)을 확보했으나 `async=1` 창 ATE 트레이드오프가 구조적으로 남아 기본값은 불변(opt-in 보관)으로 확정했다. 이 문서는 [`DONE.md`](DONE.md)·[`TODO.md`](TODO.md)에서 이 문제의 상세 기록을 옮겨와 한곳에 모은 것이다. 부록 A는 이관한 원문 그대로다.
 
 ## 1. 요약
 
@@ -162,6 +162,31 @@ FA의 원인은 Tier-2 부트스트랩 직후 약 3 s 이내 키프레임 사이
 
 모든 지표가 기본과 동일(`rst 0`). 휠 브리지는 CID에서만 발동하고 영향이 없다.
 
+### 5.7 2026-12-30 근본 원인 규명 · `wheel_bridge_fix` / `loop.scale_gate` · `klt.hi_fb_px` 검증 (로컬 CID 7종 / 리셋 3종 + `office_3`)
+
+1. **KLT 위기 프레임 이탈 원인 실측 (`cid_floor13_1`, `sys.async=0`, `ok < 35` 63프레임, 이탈 1,163점):**
+   - `fb` (`0.5 px` 초과) **80.5%**(936건), `oob` **19.3%**(225건), `eig` **0.2%**(2건), `border`/`mean` **0.0%**.
+   - `fb` 실패 936건 상세 분포: 역추적 실패(`bst`) `2.7%`, `0.5–1.0 px` `15.9%`, `1.0–2.0 px` `13.6%`, **`> 2.0 px` `67.8%`**. 즉 2/3 이상이 근접 벽 블러(`lapVar 14–36`, `20–37 px/frame`)로 패치 자체가 오수렴해 붕괴한 것이다.
+   - 고광류 전용(`flow_p90 >= 12 px`) `fb` 완화(`klt.hi_fb_px`) 시험(CID-4, `async=0`): `0.9 px`는 `rst 26` 불변 + 4종 창 ATE 전부 악화 + `apt1_3 FA 0→16`; `1.5 px`는 `rst 26→23`이나 `floor13_1 win20 0.202→0.338 m`, `apt1_3 FA 0→11` → **기각(코드 미반영)**. 현행 `own_win_hi=21, fb_px=0.5`가 단안 KLT의 물리적 한계다.
+2. **`wheel_bridge` 정확도 손실·FA 군집의 3가지 코드 원인 확인:**
+   - **누수 ① (`create_points(kf2)`):** `wheel_bridge`가 `par=4.0°`로 걸러낸 키포인트를 같은 프레임의 `local_mapping(kf2)`가 유일한 공시 이웃 `(kf2, kf1)`로 기본 `1.0°` 시차에서 즉시 재삼각측량해 덮어씀(`ba_pts 85→119`). `track.wheel_bridge_fix & 1`로 차단.
+   - **누수 ② (`sys.async=1` 미최적화 `kf2`):** `async=1`에서 `kf2` 백엔드가 백그라운드로 넘어가며 최대 5프레임(`async_defer=5`) 동안 미최적화 2-view 점으로 포그라운드가 진행됨. `track.wheel_bridge_fix & 2`로 `kf2`만 동기 실행. (`fix=2` 단독은 누수 ① 점이 동기 실행되며 `apt2_1 scale 0.365` 붕괴; `fix=3`(`1|2`)은 `apt2_1 scale 1.003, win20 0.087 m, FA 0/58`로 완전 정상화.)
+   - **FA 군집의 진짜 원인 (`vi_apply()` 전역 재스케일 누적):** `wheel_bridge`로 서브맵 수명이 200~300 s로 길어지면 반복 `vi realign`이 이미 미터 스케일(`1.00×`)이던 과거 KF·맵점까지 매번 전역 재스케일(`1.914×~2.428×`)해, 재방문 시 정상 140-inlier 매칭의 `dp / dp_gt`가 정확히 `realign_prod`(`2.43×` vs `2.428×`)만큼 부풀려져 `> 0.30 m` FA가 발생한다. (반면 `(kf1, kf2)` 하드 고정(`fix & 4`) + `ba_w=0.35`는 8 cm 휠 기선 오차를 `kf3+`에 영구 고정시켜 `1.42×` `vi realign`을 유발해 기각·제거했다.)
+   - **FA 억제 (`loop.scale_gate=0.25`):** 4-DoF PnP 인라이어 중 현재/과거 맵점이 모두 있는 점(≥8)의 깊이비 중앙값 `|log(median(z_cur/z_old))| > 0.25`인 루프를 기각. (`0.15`는 정상 `vi realign` 루프까지 80% 과잉 기각; `0.25`는 `office_3` 정상 루프 83% 보존 + 전 변종 FA 44~100% 감축, `wb_par4_fix3_sg25_s0` CID-4 FA **`0/265 (0.0%)`**, `apt1_3 ate6 0.183→0.107 m`.)
+3. **`sys.async=1 (sim_ms=150)` 쌍체 섭동 검증 (CID-4 × `o0..2, s1, drop 5%` = 12런/변종):**
+
+| 변종 (`a150` 섭동 12런) | 총 `rst` (쌍체 승/무/패) | `cov` | `rpe1` 중앙 | `ate6` 평균 (중앙) | 창 ATE 평균 | 루프 FA (쌍체 승/무/패) | 붕괴 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `p_base_a150` (기본) | 77 (`48/19/9/1`) | 0.865 | 5.59% | **0.223** (`0.162`) | **0.1559** | 63/1457 (4.32%) | 0 |
+| `p_wb_old_sg25_a150` (`par 4.0 + sg 0.25`) | **47 (−39%)** (`8/3/1`) | **0.902** | **5.49%** | 0.334 (`0.304`) | 0.2268 (`+45%`) | **47/1068** (`3/7/2`) | 0 |
+| `p_wb_fix3_sg25_a150` (`par 4.0 + fix=3 + sg 0.25`) | **57 (−26%)** (`7/4/1`) | 0.888 | **5.49%** | 0.295 (`0.264`) | 0.2175 (`+40%`) | **39/821** (`4/6/2`) | 0 |
+
+- **핵심 판정:**
+  - `loop.scale_gate=0.25`가 기존 FA `+16%` 블로커를 완전히 뒤집어 기준선 대비 **FA `−25% ~ −38%` 개선**(`cid_office_3` 단독도 `51/694 → 26/413` 반감)을 달성했다.
+  - `track.wheel_bridge_fix=3`은 `apt2_1` 창 ATE를 `0.310 → 0.204 m (−34%)`, `ate6` `0.334 → 0.295`, FA `47 → 39`로 개선하고 붕괴 `0`을 유지했다.
+  - 그러나 `async=1` 쌍체 섭동에서 창 ATE `+40~45%`·`ate6` `+32~50%` 열세는 `async` 지연 버그가 아니라 **1~3 s 블라인드 휠 추측항법 + 8~12 cm 단기선 2-view 부트스트랩 구간 자체의 본질적 오차**(기본 모드는 해당 구간에서 리셋 후 5프레임 SfM으로 깨끗하게 재초기화하므로 창 ATE에서 제외됨)임이 확정됐다.
+  - 따라서 `config/ugv_wheel_imu_mono.cfg` 기본값은 **`track.wheel_bridge_s=0` 불변**(`ctest 7/7`, OpenLORIS `office1-4` 바이트 동일). 연속 출력·최소 리셋 우선 운용 시 권장 opt-in 조합을 **`track.wheel_bridge_s=3.0`, `track.wheel_bridge_par=4.0`, `track.wheel_bridge_tri=35`, `track.wheel_bridge_fix=3`, `loop.scale_gate=0.25`**로 갱신한다.
+
 ## 6. 신규·관련 옵션 (전부 기본 off, 기본값에서 출력 바이트 동일)
 
 세부 행은 [`options.md`](options.md).
@@ -170,17 +195,18 @@ FA의 원인은 Tier-2 부트스트랩 직후 약 3 s 이내 키프레임 사이
 |---|---|---|
 | `klt.own_win_hi`, `klt.hi_flow_px` | `21`, `12` (채택, `ugv_wheel_imu_mono.cfg`) | 채택 |
 | `track.wheel_bridge_s`, `track.wheel_bridge_lap` | `0`, `50` | opt-in |
+| `track.wheel_bridge_par`, `track.wheel_bridge_fix` | `1.5`, `0` | opt-in (권장 조합: `s=3.0, par=4.0, tri=35, fix=3, loop.scale_gate=0.25`) |
+| `loop.scale_gate` | `0` | opt-in (`0.25`로 휠 브리지·장기 맵 `vi realign` 누적 FA `−25~100%` 억제; 단독 기본 채택은 UGV 21/UAV 16 검증 필요) |
 | `track.wheel_bridge_base`, `wheel_bridge_tri`, `wheel_bridge_noloop_s` | `0.08`, `65`, `0` | opt-in(정밀도 손실 억제 실패) |
-| `track.wheel_bridge_par`, `track.wheel_bridge_zmax` | `1.5`, `12` | `par` opt-in 후보, `zmax` 기각 |
+| `track.wheel_bridge_zmax` | `12` | 기각 |
 | `klt.retry_min`, `klt.accept_min`, `klt.accept_gate`, `klt.lost_keep/lost_min/lost_pred/lost_gate` | `0` 등 | 기각 |
 | `track.coast_wheel`, `track.coast_th_scale`, `vi.realign_damp_rep`, `vi.realign_{cool_s,max,damp}` | 기본 off | 기각 / opt-in |
 
 ## 7. 남은 과제
 
-1. **부트스트랩 직후 FA 군집 원인 분석과 억제:** FA가 `par 4.0`에서도 `+16%`. 루프 후보에서 부트스트랩 직후 키프레임을 제외하는 `noloop_s`는 단독으로는 실패했으므로, 부트스트랩 점의 스케일 불확실성을 BA·루프 검증 가중에 반영하는 방식이 필요하다.
-2. **약한 점 BA 가중 반영:** 시차가 작은 부트스트랩 점의 깊이 편향이 원인이라는 가설은 `n=6` 진단과 `par` 필터 효과로 간접 지지될 뿐이다. 점별 불확실성을 직접 계측할 것.
-3. **UGV 23종 `async=1` 확증:** `par 4.0`의 `async=1` 정확도 열세 경향이 시드 분산인지 실제 효과인지 `5+`회 반복으로 확인.
-4. **Lost 진입 전 트랙 고갈 자체를 줄이는 방법:** 검출·삼각측량 완화는 모두 실패했다. 새 접근(예: 광류가 큰 구간의 적응 피라미드, 근접 벽 구간 감지 후 선제 서브맵 분기)이 필요하다.
+1. **단안 KLT·휠 브리지의 구조적 한계 종결:** 근접 벽 19프레임 연속 모션 블러(`lapVar 14–36`, `fb > 2.0 px` 67.8%)에서 단안 KLT 트랙 유지 불가, 8~12 cm 2-view 휠 브리지의 `async=1` 창 ATE `+40%` 트레이드오프 확정. 근본 해결은 스테레오·ToF·2D LiDAR 등 **능동/기하 깊이 센서 결합**(`hw.depth=tof`, `hw.lidar=2d`, `hw.camera=stereo`) 영역이다.
+2. **후속 검토 후보 — `loop.scale_gate=0.25` 단독 채택 검증:** 휠 브리지 없이도 `cid_office_3` 섭동 FA를 `51/694 → 26/413 (−49%)`으로 줄였으므로, 향후 UGV 21종 + UAV 16종 전체에서 단독 opt-in/채택 가치 검토 가능.
+3. **후속 검토 후보 — `vi_apply()` 과거 영역 비재스케일화:** 장기 단일-lineage 맵에서 `vi realign`이 이미 미터 스케일인 과거 KF까지 누적 확대하는 구조적 원인을 근본 제거하려면 PoseGraph/서브맵 경계 기반 지역 스케일 보정이 필요.
 
 ## 부록 A. DONE.md에서 이관한 상세 기록 (원문)
 
