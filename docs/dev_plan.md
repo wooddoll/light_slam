@@ -215,6 +215,10 @@ DSP 위 FreeRTOS 환경에서 전경(High, 30 Hz, IDM)과 Local BA/Pose Graph(Mi
   - **Sharp-Anchor Multi-frame KLT:** 블러 프레임 간 직접법(`svo_align`) 정합은 드리프트가 크므로, `lapVar` 급락 직전 마지막 선명 프레임을 앵커로 두고 휠+자이로 예측으로 블러 구간(10~15프레임) KLT 초기값을 잡아주는 방식을 검토한다.
   - **조건부 코스트 / 재로컬 복구 게이트:** 블러 코스트 구간에서 `min_inliers=30` 문턱에 1~5개 모자라 실패하는 경우가 다수 확인됐다. 전역 하향(`20`)은 오수락을 늘리므로, **휠/자이로 상대포즈 일관성 게이트를 통과한 경우에만** `min_inliers`를 `20~24`로 조건부 완화한다.
   - **저여기 `local BA` 스케일 수축 억제:** `cid_office_3` 등 `ba_scale > 1.0`(~75%) 반복 상향 `vi realign`을 줄이기 위해 저여기(`acc_std` 작음) 구간에서만 `wheel.rel` 가중치 또는 고정-자유 경계 앵커를 강화한다.
+- **구현 현황 (2026-12-29~30, `4ea3700`, 상세 [`docs/DONE.md`](DONE.md)):**
+  - *완료·채택:* 적응형 지연 `dt_k=1.8`·`flow_px=-1` 일반화 및 UGV(`defer=5`)/UAV(`defer=3`) 프리셋별 공식 채택, `ba_kernel` Pass-2 분해 `(Jt, Jp)` 캐시(`ba_idm_kb max 219.3 KB`), `bg_handover` `cur_.mps`/`seeds` `Map::replace` 수정 및 `extract_gftt()` 비동기 오버랩, UGV 30 Hz(`p90 ≤ 32.1 ms`)·UAV 20 Hz(`p90 25.6~42.5 ms ≤ 50 ms`) 실스레드 페이싱 재측정 통과.
+  - *검증 후 기각/opt-in:* CID-SIMS 4종 아이디어(선제 재시드·Sharp-Anchor·조건부 코스트·저여기 `wheel.rel_span_m`)는 전부 검증 후 opt-in/기각 아카이브 완료.
+  - *잔여 (`TODO.md` §2.2로 이관):* `vi_ms`/`loop_ms` 유휴 양보(Yielding), `KeyFrame` 단위 `free2` 에피폴라 격자 캐시.
 
 ### 2.12 1-core DSP KF 절감 전략: 지연 판정 · 재시드 분리 · 최소 간격 (2026-12-29)
 1-core DSP에서 T1(Frontend)·T2(Local BA)·T3(Global BA/Loop)를 함께 운용할 때, KF 생성 빈도가 전체 연산량을 좌우한다. `async_b_sync` 기준 실측에서 **`gap ≤ 3`프레임(0.1 s 이내 연발 KF) 비중이 `office1-4` 0% / `cafe1-2` 4.7% / `home1-1` 11.4% / `home1-3` 55.5% / `cid_office_3` 70.3% / `cid_apartment1_3` 75.5%**에 달했고, `cid` 트리거의 **40~44%**는 직전 1프레임에서 `n_klt_inl`이 `>8%` 급락해 발동했다(`gap ≥ 20` 비율은 1~18%).
