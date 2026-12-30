@@ -7,6 +7,16 @@
 
 ## M7 후속 완료 과제 (2026-12-13 ~ 2026-12-30)
 
+### CID-SIMS 잔여 `tracking lost` 근본 원인 종결 · `wheel_bridge_fix` / `loop.scale_gate` · 비균등 FOE/TTL 특징점 추출 검증 (2026-12-30)
+- [x] **근본 원인 규명 및 opt-in 정제 (`fcaa2eb`, `837b5fe`, 상세 [`docs/cid_tracking_lost.md`](cid_tracking_lost.md) §5.7, §7):**
+  - *프론트엔드 물리적 한계 확정:* `cid_floor13_1` 위기 프레임(`ok < 35`) KLT 이탈의 80.5%가 `fb > 0.5 px`이고 그중 **67.8%가 `> 2.0 px`**(근접 벽 19프레임 연속 모션 블러 `lapVar 14–36` 패치 오수렴). `klt.hi_fb_px=0.9/1.5` 기각 → 단안 KLT는 `own_win_hi=21`이 한계.
+  - *`track.wheel_bridge_fix=3` & `loop.scale_gate=0.25` (기본 `0`, 바이트 동일, `ctest 7/7`):* `create_points(kf2)` 1.0° 재삼각측량 누수 차단(`& 1`) + `sys.async=1` `kf2` 동기 백엔드(`& 2`) + `vi_apply()` 누적 재스케일 FA 차단 깊이비 게이트(`loop.scale_gate`). `a150` 쌍체 섭동 12런에서 `rst 77→57 (−26%)`(or `fix=0` `47, −39%`), **FA `63/1,457→39/821 (−38%)`**, 붕괴 `0`, 단 블라인드 휠+단기선 2-view 본질 오차로 `win20 0.1559→0.2175 m (+40%)` → 기본값 불변(`track.wheel_bridge_s=0`), 연속성 우선 권장 opt-in 조합 확정.
+  - *`loop.scale_gate=0.25` 단독 기본 채택 검증 → 기각:* UGV 21 `a150`에서 `cid_apartment2_1` 정상 루프 기각 후 붕괴(`ate6 0.162→1.030 m`, FA `7/976→9/727`), UAV 16 `s0`에서 `V1_03_difficult` 정상 루프 `86→29` 기각(`ate6 0.136→0.180 m, +32%`), 완화값 `0.35`도 CID-7 FA `7→11` 악화 → `wheel_bridge` 전용 opt-in 유지.
+- [x] **추가 단안 탐색 — `vi realign` 융합/가변 댐핑 및 비균등 FOE/TTL 특징점 추출 8종 검증 (`a3594b1`, `507b47d`, `2558651`, 상세 [`docs/cid_tracking_lost.md`](cid_tracking_lost.md) §5.8) → 전부 기각 · 코드 원복:**
+  - *`vi realign` 융합/가변 댐핑 (CID-4 `a150` vs `val_eskf_m3_a150`: `rst 26, win20 0.1538 m, FA 3/588`)*: `wheel.realign_fuse=1`($\sqrt{w \cdot vi}$) `win20 +40%`, `vi.realign_damp=0.4, damp_mag=0.25` `win20 +43%`·FA `18/639` (등속 직선 복도 `floor13_1` 저여기 IMU 미추종으로 `win20 +44~53%` 악화).
+  - *비균등 소실점(FOE)/생존시간(TTL) GFTT 특징점 추출 8종 (전부 기각 · `feat_kernel` 원복)*: ① 정적 FOE(`foe_bias=3.0, md=0.5`, `win20 +26%`, FA `26/451`), ② 자이로 회전 유입(`turn_s=0.30`, `win20 +84%`), ③ 순수 랭킹(`bias=1.0, md=0`, FA `38/437`), ④ 약한 FOE+간격(`bias=0.5, md=0.2`, `win20 +105%`), ⑤ 속도 가변(`vmin=0.55, wmax=0.25`, FA `58/573`), ⑥ 고속 직진(`vmin=0.65, wmax=0.20`, `win20 +21%`, `apt1_3` FA `2→25`, `cafe1-2 ate6 0.146→0.181`), ⑦ 2-pass 75% 8×6 균등 바닥 + 25% 중앙 고정(`ttl_bonus=0.25, motion=0`, `rst 26`, `win20 +17%`, `office_3 ate6 0.139→0.317`·FA `0→9`, `fl13 rst 3→4`), ⑧ 2-pass 75% 균등 + 25% 전후진·회전 TTL(`ttl_bonus=0.25, motion=1`, `rst 26→29`, `win20 +32%`, FA `12/508`).
+  - *결론:* 전역 최강 Shi-Tomasi 코너(`gftt.n=800, min_dist=8`)를 약한 코너로 대체하면 블러·시점 변화·MIH 재방문 재현성이 일관되게 저하됨. 순수 Shi-Tomasi 균등 추출이 국소 최적이며 단안+IMU+Wheel 파레토 경계 최종 확정.
+
 ### 포어그라운드 15-state ESKF (IMU + 휠/NHC + 시각) 구현 · UGV `track.eskf=3` 채택 · UAV 검증 (2026-12-30)
 - [x] **구현 및 단위 테스트 (`slam/eskf.{h,cpp}`, `slam/CMakeLists.txt`, `slam/system{,_params,_vi,_track,_async,_reloc}.cpp`, `slam/system.h`, `tests/test_m3.cpp` `test_eskf()`, `ctest 7/7`):**
   - *구조:* 15-DoF error-state `[δθ, δp, δv, δba, δbg]` 중점 IMU 전파 + 휠 속도/NHC(횡·수직 0속도) 업데이트(자이로-휠 요 슬립 게이트 + 3-DoF 마할라노비스 `chi2_wheel=12.84`) + 6-DoF 시각 포즈 업데이트(`chi2_vis=30.0`, `inl>=50` 영구 이탈 방지) + ZUPT + Joseph form 공분산 + `sys.async=1` `bg_handover()` `[kf->t, last_.t]` 재전파. 신규 옵션 `track.eskf` (`0`=off, `1`=prior+coast, `2`=모션 모델 포함, `3`=병렬 Coast/상태 추정 전용), `track.eskf_{wheel,prior_cov,output,vis_p,vis_r,chi2_wheel,chi2_vis}` (C++ 기본 `0`, 바이트 동일).
