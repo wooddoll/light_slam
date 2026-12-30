@@ -196,7 +196,7 @@ FA의 원인은 Tier-2 부트스트랩 직후 약 3 s 이내 키프레임 사이
 | `klt.own_win_hi`, `klt.hi_flow_px` | `21`, `12` (채택, `ugv_wheel_imu_mono.cfg`) | 채택 |
 | `track.wheel_bridge_s`, `track.wheel_bridge_lap` | `0`, `50` | opt-in |
 | `track.wheel_bridge_par`, `track.wheel_bridge_fix` | `1.5`, `0` | opt-in (권장 조합: `s=3.0, par=4.0, tri=35, fix=3, loop.scale_gate=0.25`) |
-| `loop.scale_gate` | `0` | opt-in (`0.25`로 휠 브리지·장기 맵 `vi realign` 누적 FA `−25~100%` 억제; 단독 기본 채택은 UGV 21/UAV 16 검증 필요) |
+| `loop.scale_gate` | `0` | opt-in (`wheel_bridge` 조합 시 `0.25`로 FA `−25~100%`; 단독 기본 채택은 UGV 21·UAV 16 검증 기각) |
 | `track.wheel_bridge_base`, `wheel_bridge_tri`, `wheel_bridge_noloop_s` | `0.08`, `65`, `0` | opt-in(정밀도 손실 억제 실패) |
 | `track.wheel_bridge_zmax` | `12` | 기각 |
 | `klt.retry_min`, `klt.accept_min`, `klt.accept_gate`, `klt.lost_keep/lost_min/lost_pred/lost_gate` | `0` 등 | 기각 |
@@ -205,7 +205,10 @@ FA의 원인은 Tier-2 부트스트랩 직후 약 3 s 이내 키프레임 사이
 ## 7. 남은 과제
 
 1. **단안 KLT·휠 브리지의 구조적 한계 종결:** 근접 벽 19프레임 연속 모션 블러(`lapVar 14–36`, `fb > 2.0 px` 67.8%)에서 단안 KLT 트랙 유지 불가, 8~12 cm 2-view 휠 브리지의 `async=1` 창 ATE `+40%` 트레이드오프 확정. 근본 해결은 스테레오·ToF·2D LiDAR 등 **능동/기하 깊이 센서 결합**(`hw.depth=tof`, `hw.lidar=2d`, `hw.camera=stereo`) 영역이다.
-2. **후속 검토 후보 — `loop.scale_gate=0.25` 단독 채택 검증:** 휠 브리지 없이도 `cid_office_3` 섭동 FA를 `51/694 → 26/413 (−49%)`으로 줄였으므로, 향후 UGV 21종 + UAV 16종 전체에서 단독 opt-in/채택 가치 검토 가능.
+2. **`loop.scale_gate=0.25` 단독 기본 채택 검증 결과 (2026-12-30 기각, `wheel_bridge` 전용 opt-in 확정):**
+   - **UGV 21 (`a150`, `val_sg25_ugv21_a150` vs `val_eskf_m3_a150`):** OpenLORIS 14/14 동일(`rst 0`, `FA 0/36`). 그러나 `cid_apartment2_1`에서 `t=203 s` 정상 루프+GBA를 기각해 이후 `vi realign 0.5211` 스케일 붕괴를 유발(`ate6 0.162→1.030 m`, `win20 0.138→1.044 m`, `FA 1/35→6/38`), UGV 21 전체 `win20 0.1125→0.3255 m`, FA `7/976(0.72%)→9/727(1.24%)` 악화. 완화값 `0.35`(`val_sg35_cid7_a150`)도 `apt2_1` 붕괴는 피했으나 CID-7 FA `7/919→11/914`(`office_1 4→5`, `office_3 0→4`)로 미개선.
+   - **UAV 16 (`s0`, `val_sg25_uav16_s0` vs `val_sg_uav16_base`):** 15/16 동일(기본 FA 이미 `0/428`). 유일하게 발동한 `V1_03_difficult`에서 정상 루프 `86→29` 기각으로 `ate6 0.136→0.180 m (+32.4%)` 악화.
+   - **결론:** 단독 기본 채택 부적합(`ugv_wheel_imu_mono.cfg`·`uav_imu_mono.cfg` 모두 `0` 유지). `wheel_bridge` 장기 맵 전용 동반 opt-in으로만 보관한다.
 3. **후속 검토 후보 — `vi_apply()` 과거 영역 비재스케일화:** 장기 단일-lineage 맵에서 `vi realign`이 이미 미터 스케일인 과거 KF까지 누적 확대하는 구조적 원인을 근본 제거하려면 PoseGraph/서브맵 경계 기반 지역 스케일 보정이 필요.
 
 ## 부록 A. DONE.md에서 이관한 상세 기록 (원문)

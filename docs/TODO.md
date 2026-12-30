@@ -32,7 +32,7 @@
   - **잔여 과제:** ① 실스레드 `vi realign`/초기화 타이밍 비결정성(`office1-4` 일부 회차 `scale 0.859~0.898`, `home1-3` 1/3 회차 리셋), ② `cid_apartment1_3` 잔여 리셋(`15→17`, 15건 동일 시점 + 2건 `vi realign`/`ba reject streak`). *(참고: `Map` 무잠금 구조로 단순 2-slot KF 큐는 데이터 레이스를 유발하므로, 도입 시 스냅샷/코피 분리 선행 필요.)*
 - [~] **`[한계 확정 · 권장 opt-in 정제 완료]` CID-SIMS 잔여 `tracking lost` (`sys.async=0` 9종 `rst 32` / 로컬 7종 `26`, `cov 0.900`, `ate6 0.132 m`, FA `4/637`):** 전체 조사 기록은 [`cid_tracking_lost.md`](cid_tracking_lost.md).
   - **2026-12-30 규명 및 정제 (§5.7):** ① 위기 프레임 KLT 이탈의 80.5%가 `fb > 0.5 px`이고 그중 **67.8%가 `> 2.0 px` 블러 오수렴**임을 실측(`klt.hi_fb_px=0.9/1.5` 기각 → 단안 KLT는 `winhi21`이 물리적 한계), ② `wheel_bridge` FA 군집의 진짜 원인이 장기 맵에서의 반복 `vi realign` 전역 재스케일 누적(`1.9~2.4×`)임을 규명하고 **`loop.scale_gate=0.25`**로 FA를 기준선 대비 `−25~38%`(`s0` `0/265`)까지 차단, ③ **`track.wheel_bridge_fix=3`**(`create_points(kf2)` 누수 차단 + `kf2` 동기 백엔드)으로 `apt2_1` 붕괴/열화 완화. 단 `async=1` 쌍체 섭동 12런에서 `rst 77→47/57 (−26~39%)`·FA `63→39/47`에도 창 ATE `+40~45%` 트레이드오프가 구조적으로 남아 기본값은 `track.wheel_bridge_s=0` 불변(권장 opt-in: `s=3.0, par=4.0, tri=35, fix=3, loop.scale_gate=0.25`).
-  - **잔여 후속:** ① 능동 깊이/스테레오 결합(`hw.depth=tof`, `hw.lidar=2d`)으로 단안 블러 한계 우회, ② `loop.scale_gate=0.25` 단독 UGV 21/UAV 16 채택 검증 및 `vi_apply()` 지역 스케일 보정 검토([`cid_tracking_lost.md`](cid_tracking_lost.md) §7).
+  - **잔여 후속:** ① 능동 깊이/스테레오 결합(`hw.depth=tof`, `hw.lidar=2d`)으로 단안 블러 한계 우회, ② `vi_apply()` 지역 스케일 보정 검토([`cid_tracking_lost.md`](cid_tracking_lost.md) §7; `loop.scale_gate=0.25` 단독 채택은 UGV 21 `apt2_1` 붕괴 및 UAV 16 `V1_03` `+32%` 악화로 기각 완료).
 
 ---
 
