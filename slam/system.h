@@ -353,6 +353,7 @@ struct SystemParams {
     double sys_async_defer_ratio = 0.65; // sys.async_defer_adapt: min n_inliers / klt_seed_n_ to defer
     double sys_async_defer_dps = 60.0;   // sys.async_defer_adapt: max gyro rate (deg/s) to defer (0 = off)
     double sys_async_defer_dt_k = 0.0;   // > 0: adaptive frame-drop gate dt < k * fg_dt_ema_ (0 = legacy 0.08 s)
+    double sys_async_defer_flow_px = 0.0; // sys.async_defer_adapt: max flow_p90 (px) to defer (0 = legacy hi_flow_px/12, <0 = off)
     int sys_async_sync_vi = 0;           // 1: sync backend while !vi_done_; 2: also sync on vi_check KFs
     // M5: ground-robot wheel odometry weak coupling (default off)
     bool wheel_enable = false;

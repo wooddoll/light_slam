@@ -329,6 +329,8 @@ void System::bg_handover(double t)
     }
     for (MapPoint *&p : last_.mps)
         if (p && p->bad) p = resolve_mp(p);
+    for (MapPoint *&p : cur_.mps)
+        if (p && p->bad) p = resolve_mp(p);
     klt_snap_X_.clear();
     klt_snap_bo_.clear();
     if (bg_frame_change_) viz_force_full_map_ = true;

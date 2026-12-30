@@ -367,6 +367,8 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     }
     int klt = 0;  // 0: no KLT pose, 1: KLT pose but a keyframe frame is due, 2: KLT frame
     bool force_keep = false;  // klt.keep_fallback: this extraction keeps the KLT tracks as keypoints
+    std::shared_ptr<Features> prefetched_f;
+    double prefetched_ms = 0.0;
     auto extract = [&]() {
         const auto te = std::chrono::steady_clock::now();
         if (p_.gftt) {
@@ -379,23 +381,32 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                     tm.push_back(klt == 1 && cur_.mps[i] && !cur_.outlier[i] ? cur_.mps[i] : nullptr);
                 }
             std::vector<int> ti;
-            GfttParams gp = p_.gftt_p;
-            if (p_.front_grav_brief) gp.brief_angle = grav_brief_angle();
-            std::shared_ptr<Features> nf = extract_gftt(img, cam_, gp, tp, &ti);
+            std::shared_ptr<Features> nf;
+            double extra_ms = 0.0;
+            if (prefetched_f && tp.empty()) {
+                nf = std::move(prefetched_f);
+                extra_ms = prefetched_ms;
+                prefetched_ms = 0.0;
+            } else {
+                GfttParams gp = p_.gftt_p;
+                if (p_.front_grav_brief) gp.brief_angle = grav_brief_angle();
+                nf = extract_gftt(img, cam_, gp, tp, &ti);
+            }
             if (stereo_on_ && !(p_.stereo_skip_lost && state_ == State::Lost))
                 stereo_depth(nf.get(), img, (klt == 1 && p_.stereo_klt_init_tp > 0) ? &cur_ : nullptr);
             cur_.f = nf;
             cur_.reset_matches();
             for (size_t i = 0; i < ti.size(); i++)
                 if (ti[i] >= 0 && tm[i]) cur_.mps[ti[i]] = tm[i];
+            out_->value("orb_ms", extra_ms + ms_since(te));
         } else {
             std::shared_ptr<Features> nf = extract_orb(img, cam_, p_.orb);
             if (stereo_on_ && !(p_.stereo_skip_lost && state_ == State::Lost))
                 stereo_depth(nf.get(), img, (klt == 1 && p_.stereo_klt_init_tp > 0) ? &cur_ : nullptr);
             cur_.f = nf;
             cur_.reset_matches();
+            out_->value("orb_ms", ms_since(te));
         }
-        out_->value("orb_ms", ms_since(te));
         out_->value("n_kp", (double)cur_.f->size());
     };
     // KLT bridge: a frame between keyframes is tracked from the last frame without ORB
@@ -428,23 +439,6 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         }
         klt_carry_pts_.clear(), klt_carry_kpu_.clear(), klt_carry_mps_.clear();
         klt_obs_pref_.clear();
-        if (klt == 1) {
-            // seeds: map points to re-find by descriptor around the KLT pose (ORB, or gftt without
-            // kept tracks); carry: KLT tracks kept if the ORB frame misses them (ORB only)
-            for (size_t i = 0; i < cur_.mps.size(); i++) {
-                if (!cur_.mps[i] || cur_.outlier[i]) continue;
-                if (!p_.gftt || !p_.gftt_keep) {
-                    seeds.push_back(cur_.mps[i]);
-                    if (p_.klt_obs_prefer > 0.0)
-                        klt_obs_pref_[cur_.mps[i]] = {cur_.f->kps[i].pt, cur_.f->kpu[i]};
-                }
-                if (!p_.gftt) {
-                    klt_carry_pts_.push_back(cur_.f->kps[i].pt);
-                    klt_carry_kpu_.push_back(cur_.f->kpu[i]);
-                    klt_carry_mps_.push_back(cur_.mps[i]);
-                }
-            }
-        }
         // fast rotation blurs the keyframe image: keep the KLT pose and try the next frame
         Mat3 dRb;
         if (klt == 1 && p_.klt_blur_dps > 0 && gyro_delta(last_.t, cur_.t, &dRb)) {
@@ -456,11 +450,15 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
             bool defer_ok = true;
             if (p_.sys_async_defer_adapt) {
                 const int min_inl = std::max(p_.klt_min, (int)std::ceil(p_.sys_async_defer_ratio * klt_seed_n_));
-                const double flow_lim = p_.klt_hi_flow_px > 0.0 ? p_.klt_hi_flow_px : 12.0;
+                const bool check_flow = p_.sys_async_defer_flow_px >= 0.0;
+                const double flow_lim = p_.sys_async_defer_flow_px > 0.0
+                                            ? p_.sys_async_defer_flow_px
+                                            : (p_.klt_hi_flow_px > 0.0 ? p_.klt_hi_flow_px : 12.0);
                 const double dt_lim = (p_.sys_async_defer_dt_k > 0.0 && fg_dt_ema_ > 0.0)
                                           ? std::max(0.06, p_.sys_async_defer_dt_k * fg_dt_ema_)
                                           : 0.08;
-                defer_ok = n_inliers_ >= min_inl && have_last_ && (cur_.t - last_.t) < dt_lim && last_flow_p90_ < flow_lim;
+                defer_ok = n_inliers_ >= min_inl && have_last_ && (cur_.t - last_.t) < dt_lim &&
+                           (!check_flow || last_flow_p90_ < flow_lim);
                 if (defer_ok && p_.sys_async_defer_dps > 0.0) {
                     Mat3 dRb_d;
                     if (gyro_delta(last_.t, cur_.t, &dRb_d)) {
@@ -479,7 +477,30 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     }
     if (klt != 2) {
         bg_defer_n_ = 0;
+        // Overlap pure feature extraction with a still-running async backend before blocking in bg_sync().
+        if (p_.sys_async && bg_pending_ && bg_running(cur_.t) && p_.gftt && !p_.gftt_keep && !p_.front_grav_brief) {
+            const auto te = std::chrono::steady_clock::now();
+            std::vector<int> dummy_ti;
+            prefetched_f = extract_gftt(img, cam_, p_.gftt_p, {}, &dummy_ti);
+            prefetched_ms = ms_since(te);
+        }
         bg_sync();  // the keyframe frame works on the backend's map
+        if (klt == 1) {
+            // Collect seeds after bg_sync() so Map::replace chains resolved in bg_handover() survive into track_seeded().
+            for (size_t i = 0; i < cur_.mps.size(); i++) {
+                if (!cur_.mps[i] || cur_.outlier[i]) continue;
+                if (!p_.gftt || !p_.gftt_keep) {
+                    seeds.push_back(cur_.mps[i]);
+                    if (p_.klt_obs_prefer > 0.0)
+                        klt_obs_pref_[cur_.mps[i]] = {cur_.f->kps[i].pt, cur_.f->kpu[i]};
+                }
+                if (!p_.gftt) {
+                    klt_carry_pts_.push_back(cur_.f->kps[i].pt);
+                    klt_carry_kpu_.push_back(cur_.f->kpu[i]);
+                    klt_carry_mps_.push_back(cur_.mps[i]);
+                }
+            }
+        }
     }
     // the KLT result, restored if the keyframe frame fails (klt.fallback)
     Frame klt_frame;

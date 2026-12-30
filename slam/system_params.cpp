@@ -93,6 +93,7 @@ void SystemParams::declare(Config *c)
     c->declare("sys.async_defer_ratio", "0.65", "sys.async_defer_adapt: minimum n_inliers / klt_seed_n_ ratio required to defer");
     c->declare("sys.async_defer_dps", "60", "sys.async_defer_adapt: maximum gyro rate (deg/s) allowed to defer (0 = off)");
     c->declare("sys.async_defer_dt_k", "0", "sys.async_defer_adapt: frame-drop dt limit = k * EMA frame period (0 = legacy 0.08 s)");
+    c->declare("sys.async_defer_flow_px", "0", "sys.async_defer_adapt: max flow_p90 (px) to defer (0 = legacy hi_flow_px or 12 px, <0 = off)");
     c->declare("sys.async_sync_vi", "0", "sys.async: run backend synchronously at VI transitions (1 = while !vi_done_, 2 = also on vi_check KFs)");
     c->declare("init.min_matches", "100", "initialization: minimum matches");
     c->declare("init.min_tri", "50", "initialization: minimum triangulated points");
@@ -585,6 +586,7 @@ SystemParams SystemParams::from(const Config &c)
     p.sys_async_defer_ratio = c.num("sys.async_defer_ratio");
     p.sys_async_defer_dps = c.num("sys.async_defer_dps");
     p.sys_async_defer_dt_k = std::max(0.0, c.num("sys.async_defer_dt_k"));
+    p.sys_async_defer_flow_px = c.num("sys.async_defer_flow_px");
     p.sys_async_sync_vi = std::max(0, c.integer("sys.async_sync_vi"));
     if (p.cam_kernel != "opencv" && p.cam_kernel != "own") throw std::runtime_error("cam.kernel: opencv | own");
     if (p.pnp_kernel != "opencv" && p.pnp_kernel != "own") throw std::runtime_error("reloc.pnp_kernel: opencv | own");
