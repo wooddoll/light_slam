@@ -4,7 +4,7 @@
 완료된 마일스톤(M0~M7)과 종료된 Ablation 아카이브는 [`docs/DONE.md`](DONE.md)를 참조한다.
 
 - `docs/considerations.md`는 별도 관리 주체의 읽기 전용 리뷰 문서다. 개발 측은 수정하지 않고, 반영할 내용만 이 파일·`dev_plan.md`·`reports/`로 옮긴다.
-- `docs/dev_plan.md` 5절(360° 제자리 회전 누적 재위치, 들림 감지, 충전 도크 지도 컴팩션 및 DSP 실기 이식·저수준 SIMD/언롤/FreeRTOS 연동)은 SLAM 코어 범위 밖의 시스템·실기 구현 항목으로 별도 관리한다.
+- `docs/dev_plan.md` 5절(5.1 제품 시스템 연동: 360° 제자리 회전 누적 재위치·들림 감지·충전 도크 지도 컴팩션, 5.2 DSP 실기 이식·저수준 SIMD/언롤/FreeRTOS 연동, 5.3 제품 하드웨어 확정 후 보정·튜닝)은 SLAM 코어 범위 밖·실기 확정 후 항목으로 별도 관리한다.
 
 ---
 
@@ -29,20 +29,33 @@
     - **실스레드 30 Hz 페이싱 (`run.pace_hz=30, sys.async=1, sim_ms=0, -j 1`, `office1-4`/`cafe1-2`/`home1-3`):** `pace30_d0`(`rst 1, ate6 0.1553, sim3 0.1085, waits 1,388/1,988 57.3 s, p90 38.9/41.3/93.3 ms`) → **`pace30_d5a65`(`rst 0, ate6 0.1265, sim3 0.0917, waits 155/1,263 4.28 s (−92.5%), p50 9.6/7.5/8.1 ms, p90 31.2/31.6/33.3 ms ≤ 33.3 ms 실시간 달성!`)**.
     - **실스레드 20 Hz 페이싱 (`run.pace_hz=20, sys.async=1, sim_ms=0, -j 1`, `uav_imu_mono.cfg`):** `V1_03_difficult` `d0 → d5a65`: `rst 0→0`, `cov 0.908→0.909`, `ate6 0.140→0.126 m`, `sd90 6.8→3.6%`, `rpe1 6.63→5.65%`, `p50 65.6→34.4 ms (−48%)`, `waits 1,260→1,088`; `V2_03_difficult`: `rst 3→4`, `cov 0.873→0.852`, `ate6 0.110→0.107 m`, `sim3 0.085→0.092 m`, `sd90 5.9→5.9%`, `rpe1 4.39→4.06%`, `p50 64.4→57.1 ms`, `waits 1,176→1,037`.
     - **2026-12-29 UGV 공식 채택 (`config/ugv_wheel_imu_mono.cfg`, 상세 [`docs/DONE.md`](DONE.md)):** `sys.async_defer=5, adapt=1, ratio=0.65, dps=60, dt_k=1.8` + `bg_handover()` 위생 수정 채택. UGV 21종 `sim_ms=150`에서 `cid_office_3 FA 11/121→0/385`, OL14 `m.rpe1 −11.0% / m.rpe5 −21.9% / ate6 −14.4%`, 실스레드 3회 반복에서 `cid_office_3 FA 63/838→10/465 (−84%)`·`home1-3 rst 3/3→1/3`·`p50 −65~75%`·`waits −40~94%`, 자식 프리셋(`stereo`/`lidar`/`tof`) 회귀 0 PASS.
-  - **잔여 과제:** ① 실스레드 `vi realign`/초기화 타이밍 비결정성(`office1-4` 일부 회차 `scale 0.859~0.898`, `home1-3` 1/3 회차 리셋), ② `cid_apartment1_3` 잔여 리셋(`15→17`, 15건 동일 시점 + 2건 `vi realign`/`ba reject streak`). *(참고: `Map` 무잠금 구조로 단순 2-slot KF 큐는 데이터 레이스를 유발하므로, 도입 시 스냅샷/코피 분리 선행 필요.)*
+  - **잔여 과제:** ① 실스레드 `vi realign`/초기화 타이밍 비결정성(`office1-4` 일부 회차 `scale 0.859~0.898`, `home1-3` 1/3 회차 리셋), ② `cid_apartment1_3` 잔여 리셋(`15→17`, 15건 동일 시점 + 2건 `vi realign`/`ba reject streak`), ③ UAV 프리셋([`config/uav_imu_mono.cfg`](../config/uav_imu_mono.cfg))의 `sys.async_defer_adapt` + `dt_k` 채택 여부 재판정 및 `p8`/`FlatIdMap` 가속 이후 `pace20` 재측정(`dev_plan.md` §2.11). *(참고: `Map` 무잠금 구조로 단순 2-slot KF 큐는 데이터 레이스를 유발하므로, 도입 시 스냅샷/코피 분리 선행 필요.)*
 - [~] **`[한계 확정 · 권장 opt-in 정제 완료]` CID-SIMS 잔여 `tracking lost` (`sys.async=0` 9종 `rst 32` / 로컬 7종 `26`, `cov 0.900`, `ate6 0.132 m`, FA `4/637`):** 전체 조사 기록은 [`cid_tracking_lost.md`](cid_tracking_lost.md).
-  - **2026-12-30 규명 및 정제 (§5.7):** ① 위기 프레임 KLT 이탈의 80.5%가 `fb > 0.5 px`이고 그중 **67.8%가 `> 2.0 px` 블러 오수렴**임을 실측(`klt.hi_fb_px=0.9/1.5` 기각 → 단안 KLT는 `winhi21`이 물리적 한계), ② `wheel_bridge` FA 군집의 진짜 원인이 장기 맵에서의 반복 `vi realign` 전역 재스케일 누적(`1.9~2.4×`)임을 규명하고 **`loop.scale_gate=0.25`**로 FA를 기준선 대비 `−25~38%`(`s0` `0/265`)까지 차단, ③ **`track.wheel_bridge_fix=3`**(`create_points(kf2)` 누수 차단 + `kf2` 동기 백엔드)으로 `apt2_1` 붕괴/열화 완화. 단 `async=1` 쌍체 섭동 12런에서 `rst 77→47/57 (−26~39%)`·FA `63→39/47`에도 창 ATE `+40~45%` 트레이드오프가 구조적으로 남아 기본값은 `track.wheel_bridge_s=0` 불변(권장 opt-in: `s=3.0, par=4.0, tri=35, fix=3, loop.scale_gate=0.25`).
+  - **2026-12-30 규명 및 정제 (§5.7~§5.8):** ① 위기 프레임 KLT 이탈의 80.5%가 `fb > 0.5 px`이고 그중 **67.8%가 `> 2.0 px` 블러 오수렴**임을 실측(`klt.hi_fb_px=0.9/1.5` 기각 → 단안 KLT는 `winhi21`이 물리적 한계), ② `wheel_bridge` FA 군집의 진짜 원인이 장기 맵에서의 반복 `vi realign` 전역 재스케일 누적(`1.9~2.4×`)임을 규명하고 **`loop.scale_gate=0.25`**로 FA를 기준선 대비 `−25~38%`(`s0` `0/265`)까지 차단, ③ **`track.wheel_bridge_fix=3`**(`create_points(kf2)` 누수 차단 + `kf2` 동기 백엔드)으로 `apt2_1` 붕괴/열화 완화, ④ `vi realign` 휠-IMU 융합·가변 감쇠 및 비균등 FOE/TTL GFTT 8종까지 전부 기각·원복하여 단안+IMU+Wheel 파레토 경계 최종 확정(기본값 `track.wheel_bridge_s=0` 불변; 권장 opt-in `s=3.0, par=4.0, tri=35, fix=3, loop.scale_gate=0.25`).
   - **잔여 후속:** ① 능동 깊이/스테레오 결합(`hw.depth=tof`, `hw.lidar=2d`)으로 단안 블러 한계 우회, ② `vi_apply()` 지역 스케일 보정 검토([`cid_tracking_lost.md`](cid_tracking_lost.md) §7; `loop.scale_gate=0.25` 단독 채택은 UGV 21 `apt2_1` 붕괴 및 UAV 16 `V1_03` `+32%` 악화로 기각 완료).
 
 ---
 
 ## 2. `dev_plan.md` 기반 신규 · 미구현 핵심 과제
 
-### 2.1 다중 센서 & DSP 백엔드 확장 (`dev_plan.md` 2.7~2.8절)
+### 2.1 다중 센서 확장 (`dev_plan.md` 2.7, 2.14절)
 - [ ] **ToF / RGB-D 깊이 주입 (`hw.depth=tof|rgbd`):**
   - `Features::depth` 공통 인터페이스 재사용, `T_cam_tof` 기반 근거리(`0.3~3.5 m`) 1프레임 미터 초기화·삼각측량·BA 깊이/가상시차 잔차 연결(원거리/유리 반사 단안 폴백). 구현 완료 후 `uav_imu_mono_tof.cfg` · `ugv_wheel_imu_tof.cfg` 실측/모의 검증 수행.
-- [ ] **3D LiDAR ICP 외부 상대 포즈 Factor (`hw.lidar=3d`) 및 2D LiDAR Tightly-Coupled 확장(선택):**
-  - 6×6 Hessian 정보 행렬 `Λ` 기반 `RelPoseCost` 확장; 필요 시 2D LiDAR 대표 에지 100~150점 `point-to-line` 잔차의 `ba_kernel.cpp` 직접 통합(256 KB IDM 내).
+- [ ] **2D LiDAR 잔여 결합 및 3D LiDAR ICP Factor (`hw.lidar=2d|3d`):**
+  - *2D LiDAR (`dev_plan.md` §2.7):* 지연 도착 스캔(1~3프레임)의 과거 KF/포즈 버퍼 연결, 시각 MIH 루프 후보의 2D LiDAR 2차 기하 검증 결합, 및 필요 시 대표 에지 100~150점 `point-to-line` 잔차의 `ba_kernel.cpp` 직접 통합(256 KB IDM 내, 선택). *(저속 `lidar2d.ba` 최소 이동/고유값 게이트는 §1 참조.)*
+  - *3D LiDAR (`hw.lidar=3d`):* 6×6 Hessian 정보 행렬 `Λ` 기반 `RelPoseCost` 확장.
+
+### 2.2 1-core DSP 스케줄링 · 실시간성 최적화 (`dev_plan.md` 2.11~2.13절)
+- [ ] **GBA·LBA 협조 스케줄링 및 연속 루프 Coalescing (`dev_plan.md` §2.13):**
+  - *GBA 실행 중 LBA 슬림화:* `gba_running_` 동안 `ba.max_free`(`15→5~8`)·`ba.max_pts_grid`(`800→400`) 일시 축소, 비필수 `vi_check`·신규 루프 탐색 중지, `loop_try_commit_gba()` 직후 정상 창 LBA 1회 실행.
+  - *연속 루프 Coalescing + `gba_dirty_` 누적:* `pg_.add_loop_edge()`/`optimize()`는 즉시 반영하고, GBA 발동만 `debounce_s`(1~2 s) / `max_wait_s`(3 s) 동안 지연해 연속 루프의 `(kf, inliers)`를 `pending_gba_loops_`에 전량 투입; `gba_running_` 중 도착한 루프도 `gba_dirty_`로 누적해 commit 직후 1회 추가 실행.
+- [ ] **1-core DSP KF 절감 보조 기법 (`dev_plan.md` §2.12 #2~3):**
+  - *취소형 1-프레임 지연 + Look-behind (`t-1` 승격):* 위기 조건(`n_inliers < klt.min`, 프레임 드롭, 급회전) 외 `klt==1` 시 `t+1` 회복 여부 확인 후 취소 또는 `t-1`/`t` 중 선명 프레임 승격.
+  - *T2 최소 간격(Cooldown) + 급락 예외:* T2 직후 3~4프레임(≈0.1 s) 동안 위기 조건 외 KF 생성 억제. *(1순위 `kf.decouple` 근본 수정은 §3 참조.)*
+- [ ] **`vi_ms` / `loop_ms` 유휴 양보(Yielding) (`dev_plan.md` §2.11):**
+  - `sys.async=1`에서 직전 프레임 대기 발생 또는 `n_inliers / klt_seed_n_` 저하 시 `loop_step`과 비필수 `vi_check`를 1 KF 연기해 p99 tail latency 억제.
+- [ ] **`KeyFrame` 단위 `free2` 에피폴라 격자 캐시 (`dev_plan.md` §2.11):**
+  - `Matcher::search_triangulation`의 `32×32` 격자를 매 이웃 호출마다 재구성하지 않고 `KeyFrame`에 1회 캐시(관측 추가 시 `k2.mps[j]`만 스킵).
 
 ---
 
@@ -67,11 +80,10 @@
 
 ---
 
-## 5. 하드웨어 확정 후 · 데이터셋 · 과거 마일스톤 잔여 백로그 (낮은 우선순위)
+## 5. 데이터셋 · 과거 마일스톤 잔여 백로그 (낮은 우선순위)
 
-- [ ] **제품 하드웨어 확정 후 튜닝:**
-  - `track.vi_prior_r`/`p` 튜닝(`tools/imu_noise_k.py`), 실기 20 Hz 페이싱 `sys.async` 재튜닝.
-  - 롤링 셔터·`td` 온라인 추정, `R_CI` 온라인 보정, AE/게인 메타데이터 밝기 보정(`considerations` `dd66c53` 보류 항목).
+*(제품 하드웨어 확정 후 보정·튜닝 항목은 [`docs/dev_plan.md`](dev_plan.md) §5.3으로 이관했다.)*
+
 - [ ] **KAIST `urban32` → EuRoC ASL 변환:** Bayer BGGR 디베이어, `/imu/data_raw`, 휠 엔코더(캘리브 `~/Workspace/open_vins/config/kaist`, GT `vio_data/kaist_urban/urban32.txt`).
 - [ ] **과거 마일스톤 잔여 분석 백로그:**
   - **M1:** KF culling ORB-SLAM3 정렬(최근 KF 보호, 4개 이상 중복) + 삼각측량/fuse 이웃 수(30/20) ablation; ORB-SLAM3 단안 기준선 한가한 머신 재실행; 순수 단안 `tri.min_baseline` MH 회귀 및 빠른 회전 스케일 수축 2차 기제 분석.

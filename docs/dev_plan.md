@@ -308,9 +308,9 @@ DSP 위 FreeRTOS 환경에서 전경(High, 30 Hz, IDM)과 Local BA/Pose Graph(Mi
 
 ---
 
-## 5. 시스템 레벨 · DSP 실기 구현 확장 아이디어 (SLAM 코어 범위 밖, 2026-12-20)
+## 5. 시스템 레벨 · DSP 실기 구현 · HW 확정 후 확장 (SLAM 코어 범위 밖, 2026-12-20)
 
-로봇청소기 제품 통합(모션 제어 · 상태 머신 · 충전 도크 운용) 계층 및 DSP 실기 이식·저수준 구현 단계에서 다룰 항목 기록.
+로봇청소기 제품 통합(모션 제어 · 상태 머신 · 충전 도크 운용) 계층, DSP 실기 이식·저수준 구현, 및 제품 하드웨어 확정 후 수행할 캘리브레이션·튜닝 항목을 기록한다.
 
 ### 5.1 제품 시스템 연동 (로봇청소기)
 1. **Kidnap 전용 제자리 회전 다중 프레임 누적 재위치 (360° 가상 파노라마):**
@@ -327,3 +327,10 @@ DSP 위 FreeRTOS 환경에서 전경(High, 30 Hz, IDM)과 Local BA/Pose Graph(Mi
 - **`ba_kernel` (`ba_ms`) SIMD 가속:** `solve_streaming()` 등 핫루프 벡터화 (`sub6x6_full`/`diag` `float` 8-lane 패딩 및 `SIMD/NEON`/DSP VPU 인트린식 확장으로 40 ms → 15~25 ms대 목표).
 - **`feat_kernel` (`feat_det`) DSP SIMD 가속:** 특징점 검출기 핫루프 벡터화.
 - **Full Global BA (`gba_kernel`) FreeRTOS 실기 연동 (2.8절 참조):** 실기 DDR Low-priority 태스크 배치 및 선점/스냅샷 연동.
+
+### 5.3 제품 하드웨어 확정 후 보정 · 튜닝 (2026-12-30, `TODO.md`에서 이관)
+양산·프로토타입 실기 센서/보드 확정 이후에 수행할 캘리브레이션·온라인 보정·실기 튜닝 항목이다.
+
+- **IMU / 비동기 실기 튜닝:** `track.vi_prior_r`/`p` 튜닝(`tools/imu_noise_k.py`), 실기 20 Hz 페이싱 `sys.async` 재튜닝.
+- **카메라·IMU 온라인 보정 (`considerations` `dd66c53` 보류 항목):** 롤링 셔터·`td` 온라인 추정, `R_CI` 온라인 보정, AE/게인 메타데이터 밝기 보정.
+- **2D LiDAR 실기 외참·시간 동기 보정 (2.7절 참조):** 실기 `T_base_lidar`(특히 roll/pitch) 및 타임스탬프 오프셋 `td_lidar` 캘리브레이션.
