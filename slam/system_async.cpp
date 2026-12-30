@@ -237,6 +237,7 @@ void System::bg_handover(double t)
     }
     if (bg_frame_change_) {
         fr_ok_ = false;
+        eskf_.reset();
         svo_sharp_valid_ = false;
         if (p_.klt_revive > 0) {
             for (Vec3 &X : klt_kf_X_) X = s * (Rg * X);
@@ -247,20 +248,37 @@ void System::bg_handover(double t)
     if (kf_ok) {
         if (p_.track_vi_bg && vi_done_ && kf->has_imu && kf->bg.allFinite() && kf->bg.norm() < 0.5) gyro_bias_ = kf->bg;
         vi_frame_update(true, kf);
-        // Forward-propagate velocity to handover-corrected last_ so the next vi_frame_predict()
+        // Forward-propagate velocity (or ESKF state) to handover-corrected last_ so the next vi_frame_predict()
         // integrates only one frame instead of the full backend latency (e.g. 150+ ms).
         if (vi_done_ && fr_ok_ && have_last_ && last_.t > kf->t + 1e-6 && last_.t - kf->t <= p_.vi_ba_max_dt) {
             const std::vector<ImuSample> imu = vi_imu_to(last_.t);
-            ImuPreint pre;
-            if (preintegrate(imu, kf->t, last_.t, kf->ba, kf->bg, imu_noise_default(), &pre)) {
-                const SE3 T_wb_last = last_.T_cw.inv() * cam_.T_bc.inv();
-                const Vec3 G(0, 0, -9.81);
-                const Vec3 v_last = kf->v + G * pre.dt + fr_Rwb_ * pre.dv;
-                if (v_last.allFinite()) {
-                    fr_Rwb_ = T_wb_last.R;
-                    fr_p_ = T_wb_last.t;
-                    fr_v_ = v_last;
-                    fr_t_ = last_.t;
+            const SE3 T_wb_last = last_.T_cw.inv() * cam_.T_bc.inv();
+            if (p_.track_eskf > 0 && eskf_.valid) {
+                const EskfParams ep = eskf_params();
+                const bool use_wheel = p_.track_eskf_wheel && p_.wheel_enable && has_wheel_;
+                if (eskf_.propagate_to(last_.t, imu, imu_noise_default(), ep, use_wheel ? &odom_buf_ : nullptr, use_wheel, T_bi_, wheel_scale_)) {
+                    eskf_.update_pose(T_wb_last, p_.track_eskf_vis_r * M_PI / 180.0, p_.track_eskf_vis_p, 0.0);
+                    if (p_.track_eskf == 1 || p_.track_eskf == 2) {
+                        fr_Rwb_ = eskf_.R;
+                        fr_p_ = eskf_.p;
+                        fr_v_ = eskf_.v;
+                        fr_ba_ = eskf_.ba;
+                        fr_bg_ = eskf_.bg;
+                        fr_t_ = eskf_.t;
+                    }
+                }
+            }
+            if (p_.track_eskf == 0 || p_.track_eskf == 3) {
+                ImuPreint pre;
+                if (preintegrate(imu, kf->t, last_.t, kf->ba, kf->bg, imu_noise_default(), &pre)) {
+                    const Vec3 G(0, 0, -9.81);
+                    const Vec3 v_last = kf->v + G * pre.dt + fr_Rwb_ * pre.dv;
+                    if (v_last.allFinite()) {
+                        fr_Rwb_ = T_wb_last.R;
+                        fr_p_ = T_wb_last.t;
+                        fr_v_ = v_last;
+                        fr_t_ = last_.t;
+                    }
                 }
             }
         }

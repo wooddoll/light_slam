@@ -19,7 +19,8 @@ namespace ls {
 
 SE3 System::predict() const
 {
-    if (pred_ok_ && p_.track_vi_pred_mode == 1) return pred_prior_.T_cw;  // track.vi_pred 1: the IMU prediction is the motion model
+    if (p_.track_eskf == 2 && eskf_pred_rel_ok_) return eskf_pred_rel_cw_;  // track.eskf 2: relative ESKF motion delta on last_
+    if (pred_ok_ && p_.track_vi_pred_mode == 1) return pred_prior_.T_cw;   // track.vi_pred 1: the IMU prediction is the motion model
     SE3 Tw;
     if (wheel_predict(&Tw)) return Tw;
     SE3 v = vel_;
@@ -89,10 +90,10 @@ int System::klt_track(const std::vector<cv::Mat> &pyr, bool lost)
         if (p_.klt_lost_pred == 0) Tp = wheel_ok ? Tw : (pred_ok_ ? pred_prior_.T_cw : last_.T_cw);
         else Tp = pred_ok_ ? pred_prior_.T_cw : (wheel_ok ? Tw : last_.T_cw);
     } else {
-        Tp = have_vel_ || (pred_ok_ && p_.track_vi_pred_mode == 1) || wheel_predict(&Tw) ? predict() : last_.T_cw;
+        Tp = have_vel_ || (pred_ok_ && (p_.track_vi_pred_mode == 1 || p_.track_eskf == 2)) || wheel_predict(&Tw) ? predict() : last_.T_cw;
     }
     SE3 Tp_flow = Tp;
-    bool flow_pred_ready = have_vel_ || lost;
+    bool flow_pred_ready = have_vel_ || lost || (pred_ok_ && p_.track_eskf == 2);
     if (p_.klt_hi_wheel_pred && p_.klt_hi_flow_px > 0.0 && last_flow_p90_ >= p_.klt_hi_flow_px) {
         SE3 Tw_hi;
         if (wheel_predict(&Tw_hi, true)) {

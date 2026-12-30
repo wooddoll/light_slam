@@ -210,6 +210,7 @@ bool System::try_reloc_prev(bool from_uninit_map, const cv::Mat *img)
         lost_count_ = 0;
         n_suspect_ = 0;
         fr_ok_ = pred_ok_ = false;
+        eskf_.reset();
         vi_prev_check_ = 0;
         vi_last_check_ = 0;
         vi_last_wcheck_ = 0;
@@ -501,6 +502,7 @@ bool System::try_reloc_submap(const cv::Mat *img, bool from_uninit_map)
             lost_count_ = 0;
             n_suspect_ = 0;
             fr_ok_ = pred_ok_ = false;
+            eskf_.reset();
             vi_prev_check_ = 0;
             vi_last_check_ = 0;
         vi_last_wcheck_ = 0;
@@ -668,6 +670,7 @@ void System::try_merge_submaps(KeyFrame *kf)
                     vel_.t *= s_on;
                     gb_R_wb_ = R_on * gb_R_wb_;
                     fr_ok_ = false;
+                    eskf_.reset();
                 }
                 map_.merge_from(sm->map, SE3(), 1.0);
                 if (!bg_ctx_)

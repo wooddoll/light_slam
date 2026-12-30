@@ -24,6 +24,7 @@
 #include "camera.h"
 #include "config.h"
 #include "dataset.h"
+#include "eskf.h"
 #include "frame.h"
 #include "kernel/klt_kernel.h"
 #include "kernel/svo_align.h"
@@ -384,6 +385,15 @@ struct SystemParams {
     double track_wheel_bridge_zmax = 12.0; // max depth (m) of a bootstrap point
     double track_wheel_bridge_noloop_s = 0.0; // keyframes within this many seconds after a bootstrap skip loop closure (0 = off)
     double track_wheel_bridge_lap = 50.0; // min 4x4 Laplacian variance for sharp bootstrap frames in wheel bridge
+    // Foreground 15-state ESKF (IMU propagate + wheel/NHC + visual pose update)
+    int track_eskf = 0;               // 0 = off, 1 = prior+coast, 2 = also motion model, 3 = parallel coast/state only (Ok tracking unchanged)
+    bool track_eskf_wheel = true;     // interleave wheel+NHC velocity updates when wheel.enable && has_wheel_
+    bool track_eskf_prior_cov = true; // derive pred_prior_ sigma_r/sigma_p from ESKF covariance
+    bool track_eskf_output = false;   // output ESKF fused pose on Ok frames instead of raw visual pose
+    double track_eskf_vis_p = 0.015;  // nominal visual pose update position std (m) at >=60 inliers
+    double track_eskf_vis_r = 0.5;    // nominal visual pose update rotation std (deg) at >=60 inliers
+    double track_eskf_chi2_wheel = 12.84; // 3-DoF Mahalanobis gate for wheel update (0 = off)
+    double track_eskf_chi2_vis = 30.0;    // 6-DoF Mahalanobis gate for visual pose update (0 = off)
     // M6: tracking failure recovery (state/cov output, health gate, 4-DoF PnP reloc, submap split/merge)
     bool out_state = false;
     bool track_coast_output = false;
@@ -606,6 +616,10 @@ private:
     bool klt_lost_rec_ = false;
     int n_dc_skip_ = 0;  // kf.decouple: re-find frames that made no keyframe
     void vi_frame_update(bool from_kf, const KeyFrame *kf);
+    EskfParams eskf_params() const;
+    Eskf eskf_;
+    SE3 eskf_pred_rel_cw_;
+    bool eskf_pred_rel_ok_ = false;
     const PosePrior *vi_prior() const { return pred_ok_ && p_.track_vi_prior_r > 0 ? &pred_prior_ : nullptr; }
     bool fr_ok_ = false, pred_ok_ = false;
     double fr_t_ = 0;

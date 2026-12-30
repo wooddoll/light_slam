@@ -7,6 +7,19 @@
 
 ## M7 후속 완료 과제 (2026-12-13 ~ 2026-12-30)
 
+### 포어그라운드 15-state ESKF (IMU + 휠/NHC + 시각) 구현 · UGV `track.eskf=3` 채택 · UAV 검증 (2026-12-30)
+- [x] **구현 및 단위 테스트 (`slam/eskf.{h,cpp}`, `slam/CMakeLists.txt`, `slam/system{,_params,_vi,_track,_async,_reloc}.cpp`, `slam/system.h`, `tests/test_m3.cpp` `test_eskf()`, `ctest 7/7`):**
+  - *구조:* 15-DoF error-state `[δθ, δp, δv, δba, δbg]` 중점 IMU 전파 + 휠 속도/NHC(횡·수직 0속도) 업데이트(자이로-휠 요 슬립 게이트 + 3-DoF 마할라노비스 `chi2_wheel=12.84`) + 6-DoF 시각 포즈 업데이트(`chi2_vis=30.0`, `inl>=50` 영구 이탈 방지) + ZUPT + Joseph form 공분산 + `sys.async=1` `bg_handover()` `[kf->t, last_.t]` 재전파. 신규 옵션 `track.eskf` (`0`=off, `1`=prior+coast, `2`=모션 모델 포함, `3`=병렬 Coast/상태 추정 전용), `track.eskf_{wheel,prior_cov,output,vis_p,vis_r,chi2_wheel,chi2_vis}` (C++ 기본 `0`, 바이트 동일).
+  - *단위 테스트 (`test_eskf`):* 원운동 해석해 `dp 5.30e-7 m / dr 1.11e-15 rad`; 가속도 바이어스 `0.44 m/s²` 2초 블라인드 코스트에서 IMU 단독 `dp 0.868 m / dv 0.861 m/s` → ESKF+휠 **`dp 0.028 m (31×↓) / dv 0.020 m/s (43×↓)`**; 요 슬립·속도 스파이크 거부 및 SPD 공분산 확인.
+- [x] **채택 — `config/ugv_wheel_imu_mono.cfg`에 `track.eskf=3` 공식 채택 (`lidar`/`stereo`/`tof` 자식 3종 상속):**
+  - **UGV 21종 (`OpenLORIS 14 + CID-SIMS 7`, `sys.async=1, sim_ms=150`, `val_eskf_base_a150 → val_eskf_m3_a150`):** `kf_traj.txt` **`21/21` 바이트 동일**(회귀 0: OpenLORIS 14 `rst 0`, CID 7 `rst 28`, `ALL 21 ate6 0.1246→0.1245 m`, `win20 0.1126→0.1125 m`, `Loop FA 7/953(0.73%)` 동일). **Intra-Coast 변위 드리프트(`n=381`):** **`p50 0.76→0.37 cm (−51%)` / `p90 3.41→1.49 cm (−56%)` / `max 10.67→3.03 cm (−72%)`**(`cid_floor13_1` `max 10.67→0.61 cm (−94.3%)`). 오버헤드 `~0.02 ms/frame`.
+  - **`sys.async=0` (`home1-3`, `office1-4`, `cid_floor13_1`, `cid_apartment2_1`):** `kf_traj.txt` **`4/4` 바이트 동일**, Intra-Coast 드리프트(`n=169`) **`p50 0.56→0.41 cm (−27%)` / `p90 2.59→1.36 cm (−48%)` / `max 5.72→2.19 cm (−62%)`**.
+  - **자식 프리셋 & 실스레드 30 Hz:** `ugv_wheel_imu_lidar.cfg` · `ugv_wheel_imu_stereo.cfg` (`office1-4`, `home1-3`) `kf_traj.txt` **`4/4` 바이트 동일**(전 지표 0 차이); 실스레드 `run.pace_hz=30, sys.async=1, sim_ms=0`에서 `home1-3 rst 0 / ate6 0.124 m / p50 9.17 ms`, `office1-4 rst 0 / ate6 0.035 m / p50 9.57 ms`.
+- [x] **기각 / 미채택 (`opt-in` 유지):**
+  - *`track.eskf=1` (UGV 21종 `a150`):* `ate6 0.1246→0.1120 m (−10.1%)`, CID `rpe1/5 −9.9%/−15.0%` 개선이나 `cid_office_3` 연쇄 `vi realign`으로 **Loop FA `0/385→44/356 (12.4%)`**(전체 `0.73→5.27%`) 및 `win20 +10.3%` 악화로 기각.
+  - *`track.eskf=2` (UGV 4종 `s0`/`a150`):* 단안 스케일 드리프트 구간에서 휠 미터 속도와의 스케일 불일치가 KLT 초기 흐름 편향을 유발(`win20 0.205→0.324`, `apt2_1 FA 1→9`)해 기각.
+  - *UAV (`config/uav_imu_mono.cfg`, 8종 `V1_03/V2_03/MH_03~05/indoor_forward_7,9,10`, `s0` & `a150`):* `m3`는 `kf_traj` 8/8 바이트 동일이나 휠 없는 환경에서 Intra-Coast 드리프트(`V2_03`: `s0 p90 3.11 cm`, `a150 p90 6.96 cm`)가 기본과 완전 동일(이득 0); `m1_a150`은 Loop FA `0/237(0%)`·`rst 5→4`이나 `win20 0.1381→0.1397 m`·`ate6 0.143→0.149 m` 혼재 → UAV는 `track.eskf=0` 유지.
+
 ### 전 플랫폼 무손실 백엔드 가속 (`FlatIdMap` + flat covis/cull/local_map/BA) & `klt.pred_fast_lvl=1` 전 플랫폼 검증 (2026-12-30)
 - [x] **채택 (무손실 내장, 전 플랫폼 100% 바이트 동일) — `FlatIdMap` + flat 카운터 + `cull_keyframes` 2-pass early-exit (`slam/map.{h,cpp}`, `slam/system_track.cpp`, `slam/system_mapping.cpp`, `slam/optimizer.cpp`, `ctest 7/7`):**
   - *핵심 변경:* (1) `MapPoint::obs` 및 `KeyFrame::covis`를 `std::map`(`IdMap`)에서 id 정렬 `FlatIdMap<KeyFrame, int>`(선형 탐색 `<=12` / 이진 탐색, 노드 힙 할당 0)로 교체(`FlatIdMap::set` 단일 탐색 포함), (2) `Map::update_covis_one/batch`를 재사용 `CovisScratch`(`cnt[]` + flat `dirty_flag`/`dirty_list` + 정렬된 `covis` two-pointer 병합)로 교체, (3) `System::update_local_map` 및 `local_ba` `shared` 링을 `kf->id` 기반 flat 배열로 교체, (4) `System::cull_keyframes`에 flat `t_pos` + `live_after` 조기 종료 + 정확한 동치 2-pass early-exit 중복성 판정 적용, (5) `run_ba_kernel`에서 `mp->sorted_obs()` 복사 제거(`mp->obs` 직접 참조), `ci`/`is_free`/`vbi`/`imu_pred`를 `FlatIdMap`화, `ORef::pi_idx`로 `IdMap<MapPoint, size_t> pidx` 제거.

@@ -644,13 +644,67 @@ int System::opt_pose()
     return optimize_pose(cur_, cam_, pyr_, 5.991, pr, p_.track_pose_passes);
 }
 
+EskfParams System::eskf_params() const
+{
+    EskfParams ep;
+    ep.wheel_sigma_v = p_.wheel_sigma_v > 0.0 ? p_.wheel_sigma_v : 0.15;
+    ep.wheel_sigma_nh = p_.wheel_sigma_nh > 0.0 ? p_.wheel_sigma_nh : 0.15;
+    ep.slip_w = p_.wheel_slip_w;
+    ep.chi2_wheel = p_.track_eskf_chi2_wheel;
+    ep.chi2_vis = p_.track_eskf_chi2_vis;
+    ep.zupt_sigma = p_.vi_zupt_sigma > 0.0 ? std::min(0.05, p_.vi_zupt_sigma) : 0.03;
+    return ep;
+}
+
 // track.vi_pred (M3 5b): body pose at the current frame from the last frame's IMU state,
 // R_j = R_i dR, p_j = p_i + v_i dt + G dt^2 / 2 + R_i dp (G = (0, 0, -9.81), aligned metric world)
 void System::vi_frame_predict()
 {
     pred_ok_ = false;
-    const bool need_pred = p_.track_vi_pred || p_.track_vi_coast_s > 0 || p_.track_vi_motion_map;
+    eskf_pred_rel_ok_ = false;
+    const bool need_pred = p_.track_vi_pred || p_.track_vi_coast_s > 0 || p_.track_vi_motion_map || p_.track_eskf > 0;
     if (!need_pred || !vi_done_fg() || !fr_ok_) return;
+    if (p_.track_eskf == 1 || p_.track_eskf == 2) {
+        if (!eskf_.valid) return;
+        const double max_span = std::max(p_.vi_ba_max_dt, p_.track_vi_coast_s + 0.5);
+        if (cur_.t <= eskf_.t || cur_.t - fr_t_ > max_span) return;
+        const SE3 T_wb_prev = eskf_.pose_wb();
+        const std::vector<ImuSample> imu = vi_imu_to(cur_.t);
+        const EskfParams ep = eskf_params();
+        const bool use_wheel = p_.track_eskf_wheel && p_.wheel_enable && has_wheel_;
+        if (!eskf_.propagate_to(cur_.t, imu, imu_noise_default(), ep, use_wheel ? &odom_buf_ : nullptr, use_wheel, T_bi_, wheel_scale_))
+            return;
+        const SE3 T_wb_cur = eskf_.pose_wb();
+        pred_prior_.T_cw = (T_wb_cur * cam_.T_bc).inv();
+        if (state_ == State::Ok && have_last_) {
+            const SE3 dT_wb = T_wb_prev.inv() * T_wb_cur;
+            const SE3 T_wb_rel = (last_.T_cw.inv() * cam_.T_bc.inv()) * dT_wb;
+            eskf_pred_rel_cw_ = (T_wb_rel * cam_.T_bc).inv();
+        } else {
+            eskf_pred_rel_cw_ = pred_prior_.T_cw;
+        }
+        eskf_pred_rel_ok_ = true;
+        if (p_.track_eskf_prior_cov) {
+            const double min_r = p_.track_vi_prior_r * M_PI / 180.0;
+            const double min_p = p_.track_vi_prior_p;
+            pred_prior_.sigma_r = std::max(min_r, std::min(5.0 * M_PI / 180.0, eskf_.sigma_r_rms()));
+            pred_prior_.sigma_p = std::max(min_p, std::min(0.50, eskf_.sigma_p_rms()));
+        } else {
+            pred_prior_.sigma_r = p_.track_vi_prior_r * M_PI / 180.0;
+            pred_prior_.sigma_p = p_.track_vi_prior_p;
+        }
+        pred_ok_ = true;
+        return;
+    }
+    if (p_.track_eskf == 3 && eskf_.valid && cur_.t > eskf_.t) {
+        const double max_span = std::max(p_.vi_ba_max_dt, p_.track_vi_coast_s + 0.5);
+        if (cur_.t - fr_t_ <= max_span) {
+            const std::vector<ImuSample> imu_e = vi_imu_to(cur_.t);
+            const EskfParams ep = eskf_params();
+            const bool use_wheel = p_.track_eskf_wheel && p_.wheel_enable && has_wheel_;
+            eskf_.propagate_to(cur_.t, imu_e, imu_noise_default(), ep, use_wheel ? &odom_buf_ : nullptr, use_wheel, T_bi_, wheel_scale_);
+        }
+    }
     const double dt = cur_.t - fr_t_;
     if (dt <= 0 || dt > p_.vi_ba_max_dt) return;
     const std::vector<ImuSample> imu = vi_imu_to(cur_.t);
@@ -674,16 +728,60 @@ void System::vi_frame_predict()
 // keyframe state (a new VI keyframe resets it to its BA / propagated estimate)
 void System::vi_frame_update(bool from_kf, const KeyFrame *kf)
 {
-    if (!p_.track_vi_pred && p_.track_vi_coast_s <= 0 && !p_.track_vi_motion_map) return;
+    if (!p_.track_vi_pred && p_.track_vi_coast_s <= 0 && !p_.track_vi_motion_map && p_.track_eskf <= 0) return;
     if (from_kf) {
         if (!vi_done_ || !kf || kf->bad || !kf->has_imu) {
-            if (vi_done_ && p_.track_vi_pred_stale) fr_ok_ = false;  // no keyframe state: the frame state would run open loop
+            if (vi_done_ && p_.track_vi_pred_stale) {
+                fr_ok_ = false;  // no keyframe state: the frame state would run open loop
+                eskf_.reset();
+            }
             return;
         }
         const SE3 T_wb = kf->T_cw.inv() * cam_.T_bc.inv();
+        if (p_.track_eskf == 1 || p_.track_eskf == 2) {
+            eskf_.init(kf->t, T_wb, kf->v, kf->ba, kf->bg, eskf_params());
+            fr_Rwb_ = eskf_.R, fr_p_ = eskf_.p, fr_v_ = eskf_.v, fr_ba_ = eskf_.ba, fr_bg_ = eskf_.bg, fr_t_ = eskf_.t;
+            fr_ok_ = eskf_.valid;
+            return;
+        }
+        if (p_.track_eskf == 3) {
+            eskf_.init(kf->t, T_wb, kf->v, kf->ba, kf->bg, eskf_params());
+        }
         fr_Rwb_ = T_wb.R, fr_p_ = T_wb.t, fr_v_ = kf->v, fr_ba_ = kf->ba, fr_bg_ = kf->bg, fr_t_ = kf->t;
         fr_ok_ = fr_v_.allFinite();
         return;
+    }
+    if (p_.track_eskf == 1 || p_.track_eskf == 2) {
+        if (!eskf_.valid || !pred_ok_) {
+            fr_ok_ = false;
+            eskf_.reset();
+            return;
+        }
+        const SE3 T_wb = cur_.T_cw.inv() * cam_.T_bc.inv();
+        const double k = std::sqrt(std::max(1.0, 60.0 / (double)std::max(15, n_inliers_)));
+        const double sig_r = (p_.track_eskf_vis_r * M_PI / 180.0) * k;
+        const double sig_p = p_.track_eskf_vis_p * k;
+        const bool recovering = (state_ == State::Lost) || lost_reloc_hit_;
+        const double gate = recovering ? 0.0 : p_.track_eskf_chi2_vis;
+        if (!eskf_.update_pose(T_wb, sig_r, sig_p, gate) && n_inliers_ >= 50) {
+            // Never permanently decouple from a strong visual track
+            eskf_.update_pose(T_wb, 3.0 * sig_r, 3.0 * sig_p, 0.0);
+        }
+        if (p_.vi_zupt && zupt_still_) eskf_.update_zupt(eskf_params());
+        fr_Rwb_ = eskf_.R, fr_p_ = eskf_.p, fr_v_ = eskf_.v, fr_ba_ = eskf_.ba, fr_bg_ = eskf_.bg, fr_t_ = eskf_.t;
+        fr_ok_ = eskf_.valid;
+        return;
+    }
+    if (p_.track_eskf == 3 && eskf_.valid) {
+        const SE3 T_wb_e = cur_.T_cw.inv() * cam_.T_bc.inv();
+        const double k = std::sqrt(std::max(1.0, 60.0 / (double)std::max(15, n_inliers_)));
+        const double sig_r = (p_.track_eskf_vis_r * M_PI / 180.0) * k;
+        const double sig_p = p_.track_eskf_vis_p * k;
+        const bool recovering = (state_ == State::Lost) || lost_reloc_hit_;
+        const double gate = recovering ? 0.0 : p_.track_eskf_chi2_vis;
+        if (!eskf_.update_pose(T_wb_e, sig_r, sig_p, gate) && n_inliers_ >= 50)
+            eskf_.update_pose(T_wb_e, 3.0 * sig_r, 3.0 * sig_p, 0.0);
+        if (p_.vi_zupt && zupt_still_) eskf_.update_zupt(eskf_params());
     }
     if (!pred_ok_) {
         fr_ok_ = false;  // stale until the next VI keyframe
@@ -760,7 +858,10 @@ void System::vi_propagate(KeyFrame *prev, KeyFrame *kf)
 // so the event cuts the trajectory for evaluation like a reset ("frame change at").
 void System::vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs, const char *what)
 {
-    if (!bg_ctx_) fr_ok_ = false;  // track.vi_pred: the frame state is set again from the next VI keyframe
+    if (!bg_ctx_) {
+        fr_ok_ = false;  // track.vi_pred: the frame state is set again from the next VI keyframe
+        eskf_.reset();
+    }
     vi_scale_ok_ = false;
     const double s = r.scale;
     const Mat3 Rg = r.R_gw;

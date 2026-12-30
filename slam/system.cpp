@@ -530,7 +530,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         ok = state_ == State::Ok;
         out_->value("track_ms", ms_since(t1));
         if (ok) {
-            *T_wb = cur_.T_cw.inv() * cam_.T_bc.inv();
+            *T_wb = (p_.track_eskf > 0 && p_.track_eskf_output && eskf_.valid) ? eskf_.pose_wb() : (cur_.T_cw.inv() * cam_.T_bc.inv());
             last_ = cur_, have_last_ = true;
             if (p_.klt) {
         if (p_.klt_kernel == "own") std::swap(klt_own_pyr_, klt_cur_own_pyr_);
@@ -973,7 +973,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         lost_count_ = 0;
         for (size_t i = 0; i < cur_.mps.size(); i++)
             if (cur_.outlier[i]) cur_.mps[i] = nullptr;
-        *T_wb = cur_.T_cw.inv() * cam_.T_bc.inv();
+        *T_wb = (p_.track_eskf > 0 && p_.track_eskf_output && eskf_.valid) ? eskf_.pose_wb() : (cur_.T_cw.inv() * cam_.T_bc.inv());
         out_->value("n_kfs", (double)(bg_pending_ ? bg_n_kfs0_ : map_.n_keyframes()));
         if (p_.out_state) {
             Vec3 sp = have_cov_ ? last_cov_wb_.diagonal().head<3>().cwiseSqrt() : Vec3(-1, -1, -1);
@@ -1142,7 +1142,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                 if (!svo_bridged) update_svo_sharp_anchor();
             }
         }
-        *T_wb = cur_.T_cw.inv() * cam_.T_bc.inv();
+        *T_wb = (p_.track_eskf > 0 && p_.track_eskf_output && eskf_.valid) ? eskf_.pose_wb() : (cur_.T_cw.inv() * cam_.T_bc.inv());
         if (last_lidar_ok_ && last_lidar_t_ == t) last_lidar_Twb_odom_ = *T_wb;
         if (!cur_lidar_pts.empty() && vi_done_fg()) lidar_icp_.add_scan(cur_lidar_pts, *T_wb, 30);
         ok = true;
@@ -1180,13 +1180,19 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
             }
             if (p_.out_state) write_state_row(TrackStatus::Coast, wb_dt_cur, &wb_Twb_cur, &sp, &sr);
         } else if (coasting && (p_.track_coast_output || p_.out_state)) {
-            const SE3 T_wb_c = pred_prior_.T_cw.inv() * cam_.T_bc.inv();
-            const Mat3 cov_p = (have_cov_ ? Mat3(last_cov_wb_.topLeftCorner<3, 3>()) : Mat3(Mat3::Identity() * 1e-4)) +
-                               fr_Rwb_ * pred_pre_.cov.block<3, 3>(6, 6) * fr_Rwb_.transpose();
-            const Mat3 cov_r = (have_cov_ ? Mat3(last_cov_wb_.bottomRightCorner<3, 3>()) : Mat3(Mat3::Identity() * 1e-4)) +
-                               fr_Rwb_ * pred_pre_.cov.block<3, 3>(0, 0) * fr_Rwb_.transpose();
-            const Vec3 sp = cov_p.diagonal().cwiseMax(0.0).cwiseSqrt();
-            const Vec3 sr = cov_r.diagonal().cwiseMax(0.0).cwiseSqrt();
+            const SE3 T_wb_c = (p_.track_eskf == 3 && eskf_.valid) ? eskf_.pose_wb() : (pred_prior_.T_cw.inv() * cam_.T_bc.inv());
+            Vec3 sp, sr;
+            if (p_.track_eskf > 0 && eskf_.valid) {
+                sp = eskf_.sigma_p_vec();
+                sr = eskf_.sigma_r_vec();
+            } else {
+                const Mat3 cov_p = (have_cov_ ? Mat3(last_cov_wb_.topLeftCorner<3, 3>()) : Mat3(Mat3::Identity() * 1e-4)) +
+                                   fr_Rwb_ * pred_pre_.cov.block<3, 3>(6, 6) * fr_Rwb_.transpose();
+                const Mat3 cov_r = (have_cov_ ? Mat3(last_cov_wb_.bottomRightCorner<3, 3>()) : Mat3(Mat3::Identity() * 1e-4)) +
+                                   fr_Rwb_ * pred_pre_.cov.block<3, 3>(0, 0) * fr_Rwb_.transpose();
+                sp = cov_p.diagonal().cwiseMax(0.0).cwiseSqrt();
+                sr = cov_r.diagonal().cwiseMax(0.0).cwiseSqrt();
+            }
             if (p_.track_coast_output) {
                 *T_wb = T_wb_c;
                 ok = true;
@@ -1625,6 +1631,7 @@ void System::reset(const std::string &reason)
     vi_check_after_t_ = 0;
     zupt_since_ = -1, zupt_still_ = false;
     fr_ok_ = pred_ok_ = false;
+    eskf_.reset();
     vi_prev_check_ = 0;
     vi_nonpos_streak_ = 0;
     vi_last_check_ = 0;
@@ -1776,6 +1783,9 @@ void System::finish()
         out_->event("stereo lost bridge: %d bridged\n", n_st_bridge_);
     if (p_.track_wheel_bridge_s > 0.0)
         out_->event("wheel bridge: %d bootstrapped, %d reattached\n", n_wheel_bridge_, n_wheel_bridge_reattach_);
+    if (p_.track_eskf > 0)
+        out_->event("eskf: %d prop, wheel %d ok / %d rej, vis %d ok / %d rej, zupt %d ok\n",
+                    eskf_.n_prop, eskf_.n_wheel_ok, eskf_.n_wheel_rej, eskf_.n_vis_ok, eskf_.n_vis_rej, eskf_.n_zupt_ok);
     if (p_.lidar2d_enable && has_lidar2d_)
         out_->event("lidar2d: %ld scans, %ld icp_ok, %ld prior_used, %ld lost_rec, %ld pg_loops, %ld gated_zupt, %ld gated_tilt\n",
                     n_lidar_scans_, n_lidar_icp_ok_, n_lidar_prior_used_, n_lidar_lost_rec_, n_lidar_loops_,

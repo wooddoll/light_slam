@@ -13,6 +13,7 @@
 
 #include "ba_costs.h"
 #include "dataset.h"
+#include "eskf.h"
 #include "imu.h"
 #include "optimizer.h"
 #include "vi_init.h"
@@ -525,6 +526,113 @@ void test_pose_prior()
     CHECK(worst < 1e-2);
 }
 
+void test_eskf()
+{
+    const ImuNoise noise = imu_noise_default();
+    EskfParams ep;
+    ep.wheel_sigma_v = 0.08;
+    ep.wheel_sigma_nh = 0.08;
+    ep.slip_w = 0.30;
+    ep.chi2_wheel = 12.84;
+
+    // 1. Exact propagation on circular planar motion (v_x = 0.8 m/s, w_z = 0.4 rad/s)
+    const double vx = 0.8, wz = 0.4, dt = 0.005;  // 200 Hz
+    const int N = 400;                            // 2.0 s
+    const Vec3 ba_true(0.35, -0.25, 0.10);
+    const Vec3 bg_true(0.002, -0.003, 0.005);
+    const SE3 T_bi(Mat3::Identity(), Vec3(0.15, -0.05, 0.0));
+
+    std::vector<ImuSample> imu;
+    std::deque<OdomSample> odom;
+    imu.reserve(N + 1);
+    for (int k = 0; k <= N; k++) {
+        const double tk = k * dt;
+        const Vec3 a_b(0.0, wz * vx, 9.81);
+        const Vec3 g_b(0.0, 0.0, wz);
+        ImuSample s;
+        s.t = tk;
+        const Vec3 am = a_b + ba_true;
+        const Vec3 gm = g_b + bg_true;
+        for (int c = 0; c < 3; c++) s.acc[c] = am[c], s.gyr[c] = gm[c];
+        imu.push_back(s);
+        if (k % 4 == 0) {  // 50 Hz wheel odometry (at base_link)
+            // v_imu = v_base - w x t_bi => v_base_x = vx + wz * t_bi.y() ... check imu.h:
+            // imu.h: v_base = (vx_odom - wz*t_bi.y, wz*t_bi.x, 0) = T_bi.R * v_imu_body
+            // Here we set exact IMU-point body velocity v_imu = (vx, 0, 0), so:
+            // vx_odom = vx + wz * t_bi.y(); wait: to match v_imu = T_bi.R^T * (vx_o - wz*ty, wz*tx, 0),
+            // let base_link move with planar twist (vx, wz) so v_imu = (vx - wz*ty, wz*tx, 0).
+            OdomSample os;
+            os.t = tk;
+            os.vx = vx;
+            os.wz = wz;
+            odom.push_back(os);
+        }
+    }
+
+    // Recompute exact IMU samples for a rigid body whose base_link has constant planar twist (vx, wz)
+    // and IMU sits at T_bi.t in base_link frame:
+    //   p_imu_w(t) = p_base_w(t) + R(t) * (-T_bi.t)  [since T_bi maps imu -> base: p_base = R_bi p_imu + t_bi => p_imu_in_base = -R_bi^T t_bi]
+    //Wait: check imu.h:133: v_base = (wscale * vx - wz * T_bi.t.y(), wz * T_bi.t.x(), 0.0).
+    // That corresponds to r_imu_in_base = (+T_bi.t.x, +T_bi.t.y, 0), since w x r = (-wz*ry, wz*rx, 0).
+    // So v_imu_body = (vx - wz*t_bi.y, wz*t_bi.x, 0) (constant in body frame!),
+    // and a_imu_body = w x v_imu_body = (-wz * v_imu_y, +wz * v_imu_x, 0) = (-wz^2 * tx, wz * (vx - wz * ty), 0).
+    const Vec3 v_imu_body(vx - wz * T_bi.t.y(), wz * T_bi.t.x(), 0.0);
+    const Vec3 a_cent(-wz * v_imu_body.y(), wz * v_imu_body.x(), 9.81);
+    for (int k = 0; k <= N; k++) {
+        const Vec3 am = a_cent + ba_true;
+        const Vec3 gm = Vec3(0.0, 0.0, wz) + bg_true;
+        for (int c = 0; c < 3; c++) imu[k].acc[c] = am[c], imu[k].gyr[c] = gm[c];
+    }
+    const double T_end = N * dt;
+    const Mat3 R_end = so3_exp(Vec3(0, 0, wz * T_end));
+    // Exact p(T) = int_0^T R(t) v_imu_body dt
+    const Vec3 p_end((v_imu_body.x() * std::sin(wz * T_end) + v_imu_body.y() * (std::cos(wz * T_end) - 1.0)) / wz,
+                     (v_imu_body.x() * (1.0 - std::cos(wz * T_end)) + v_imu_body.y() * std::sin(wz * T_end)) / wz, 0.0);
+    const Vec3 v_end = R_end * v_imu_body;
+
+    // 1a. Exact biases: IMU-only ESKF propagation matches analytic trajectory
+    Eskf f_exact;
+    f_exact.init(0.0, SE3(), v_imu_body, ba_true, bg_true, ep);
+    CHECK(f_exact.propagate_to(T_end, imu, noise, ep, nullptr, false));
+    const double err_p_exact = (f_exact.p - p_end).norm();
+    const double err_r_exact = so3_log(R_end.transpose() * f_exact.R).norm();
+    std::printf("eskf exact prop: dp %.2e m, dr %.2e rad\n", err_p_exact, err_r_exact);
+    CHECK(err_p_exact < 1e-3 && err_r_exact < 1e-5);
+
+    // 2. Biased accel (ba0 = 0 vs ba_true ~ 0.44 m/s^2): wheel+NHC dramatically suppresses blind coast drift
+    Eskf f_imu, f_wh;
+    f_imu.init(0.0, SE3(), v_imu_body, Vec3::Zero(), bg_true, ep);
+    f_wh.init(0.0, SE3(), v_imu_body, Vec3::Zero(), bg_true, ep);
+    CHECK(f_imu.propagate_to(T_end, imu, noise, ep, nullptr, false));
+    CHECK(f_wh.propagate_to(T_end, imu, noise, ep, &odom, true, T_bi, 1.0));
+    const double dp_imu = (f_imu.p - p_end).norm();
+    const double dp_wh = (f_wh.p - p_end).norm();
+    const double dv_imu = (f_imu.v - v_end).norm();
+    const double dv_wh = (f_wh.v - v_end).norm();
+    std::printf("eskf biased coast 2s: imu dp=%.3f m dv=%.3f m/s | wheel dp=%.3f m dv=%.3f m/s (ok=%d rej=%d)\n",
+                dp_imu, dv_imu, dp_wh, dv_wh, f_wh.n_wheel_ok, f_wh.n_wheel_rej);
+    CHECK(dp_imu > 0.5 && dp_wh < 0.15 * dp_imu && dv_wh < 0.25 * dv_imu && f_wh.n_wheel_ok >= 90 && f_wh.n_wheel_rej == 0);
+    // Covariance must remain symmetric positive definite
+    CHECK((f_wh.P - f_wh.P.transpose()).norm() < 1e-10);
+    CHECK(Eigen::LLT<Mat15>(f_wh.P).info() == Eigen::Success);
+
+    // 3. Wheel slip rejection: yaw mismatch and sudden velocity spike rejected by slip / chi2 gate
+    const int rej_before = f_wh.n_wheel_rej;
+    CHECK(!f_wh.update_wheel(vx, wz + 0.8, Vec3(0, 0, wz) + bg_true, T_bi, 1.0, ep));  // yaw slip
+    CHECK(!f_wh.update_wheel(vx + 5.0, wz, Vec3(0, 0, wz) + bg_true, T_bi, 1.0, ep));  // mahalanobis spike
+    CHECK(f_wh.n_wheel_rej == rej_before + 2);
+
+    // 4. Visual pose update pulls drifted state back and shrinks position covariance; ZUPT damps velocity
+    const double sig_p_before = f_imu.sigma_p_rms();
+    CHECK(f_imu.update_pose(SE3(R_end, p_end), 0.01, 0.02, 0.0));
+    CHECK((f_imu.p - p_end).norm() < 0.05 && f_imu.sigma_p_rms() < sig_p_before);
+    CHECK(Eigen::LLT<Mat15>(f_imu.P).info() == Eigen::Success);
+    Eskf f_still;
+    f_still.init(0.0, SE3(), Vec3(0.1, -0.05, 0.02), Vec3::Zero(), Vec3::Zero(), ep);
+    CHECK(f_still.update_zupt(ep));
+    CHECK(f_still.v.norm() < 0.03);
+}
+
 int main()
 {
     test_exact();
@@ -534,6 +642,7 @@ int main()
     test_vi_align();
     test_imu_cost();
     test_pose_prior();
+    test_eskf();
     if (const char *d = std::getenv("LS_DATA")) test_euroc(d);
     else std::fprintf(stderr, "LS_DATA not set: EuRoC IMU test skipped\n");
     std::printf("%s (%d failures)\n", fails ? "FAILED" : "OK", fails);
