@@ -242,9 +242,8 @@ DSP 위 FreeRTOS 환경에서 전경(High, 30 Hz, IDM)과 Local BA/Pose Graph(Mi
 ### 2.14 후속 확장 과제: 2D LiDAR 저속 게이트 · ToF/RGB-D 깊이 주입 · `kf.decouple` 근본 수정 (2026-12-30)
 `TODO.md` 잔여 항목 중 시스템 확장·성능 도약에 해당하는 3개 과제의 설계 방향을 고정한다.
 
-- **2D LiDAR `lidar2d.ba` 저속 구간 게이트 (`office1-2/4/5` 잔여 열화 해소):**
-  - `lidar2d.zupt_gate=1` + `max_tilt_dps=15` 채택 후 OpenLORIS 14 전체 평균은 `mono`를 역전(`ate6 0.0826 vs 0.0940 m`)했으나, `office1-2/4/5` 저속 주행 구간에서 `lidar2d.ba`가 미세 ICP 오차로 단안 대비 소폭 열화된다.
-  - 연속 스캔/KF 간 **최소 이동 거리 게이트(`lidar2d.ba_min_step_m`) 및 ICP 정보량(최소 고유값 `min_eig_xy`) 하한**을 적용해 저속·저변위 스텝의 과도한 `RelPoseCost` 구속을 억제한다.
+- **[완료 2026-12-31] 2D LiDAR `lidar2d.ba` 저속 구간 다중 홉 스팬 (`lidar2d.ba_span_m=0.15`, `lidar2d.ba_span_max_rot=0.52`, `ugv_wheel_imu_lidar.cfg` 채택):**
+  - OpenLORIS 저속 구간(`office1-*` KF 스텝 64–100% `< 0.15 m`)의 5 cm 복셀 양자화 노이즈 누적을 해소하기 위해 `imu->chain`을 최대 `2.5 s`·회전 `≤ 0.52 rad(≈30°)` 내에서 역추적해 평면 변위 `≥ 0.15 m`인 최근접 LiDAR KF 쌍에 인자를 주입(`0` 기본 시 바이트 동일). OpenLORIS 14종 `sys.async=0` (`rst 0, FA 0/18, rpe1 6.93→6.66%, ate6 0.0480→0.0453 m, sd90 5.88→3.99%`) 및 `sys.async=1(sim_ms=150)` (`rst 0, FA 0/32, rpe5 3.93→3.40%, ate6 0.0456→0.0417 m, se3 0.0759→0.0682 m`) 전 지표 개선 확인(`docs/DONE.md` 참조).
 - **ToF / RGB-D 능동 깊이 주입 (`hw.depth=tof|rgbd`):**
   - `Features::depth` 공통 인터페이스를 Sparse Stereo와 그대로 공유한다. `T_cam_tof` 기반 근거리(`0.3~3.5 m`) 깊이 투영으로 **1-KF 미터 초기화(`initialize_stereo` 경로 재사용), 즉시 3D 점 생성, BA 깊이/가상시차 잔차**를 연결하며, 원거리·유리 반사·무효 깊이 픽셀은 기존 단안 삼각측량으로 자동 폴백한다. 구현 후 `uav_imu_mono_tof.cfg` · `ugv_wheel_imu_tof.cfg` 실측/모의 검증을 수행한다.
 - **`kf.decouple` 근본 수정 (Local BA 자유 KF 창 크기 기반 동적 KF 삽입):**
@@ -338,3 +337,16 @@ DSP 위 FreeRTOS 환경에서 전경(High, 30 Hz, IDM)과 Local BA/Pose Graph(Mi
 - **IMU / 비동기 실기 튜닝:** `track.vi_prior_r`/`p` 튜닝(`tools/imu_noise_k.py`), 실기 20 Hz 페이싱 `sys.async` 재튜닝.
 - **카메라·IMU 온라인 보정 (`considerations` `dd66c53` 보류 항목):** 롤링 셔터·`td` 온라인 추정, `R_CI` 온라인 보정, AE/게인 메타데이터 밝기 보정.
 - **2D LiDAR 실기 외참·시간 동기 보정 (2.7절 참조):** 실기 `T_base_lidar`(특히 roll/pitch) 및 타임스탬프 오프셋 `td_lidar` 캘리브레이션.
+
+### 5.4 SLAM 코어 분리형 로컬 매핑: 정수(고정소수점) TSDF / ESDF 모듈 (2026-12-31)
+제품화 제안 시 장애물 회피·로컬 경로 계획에 필요한 거리장(ESDF) 및 표면/점유 지도(TSDF)는 **SLAM 코어 외부의 독립 모듈**로 분리 설계한다.
+
+- **대상 센서 범위:** UAV는 IMU + 카메라(단안/스테레오) 구성을 기본으로 하고, 지상주행 로봇(UGV)도 고가 3D LiDAR는 범위에서 제외하며 **2D LiDAR 및 HW Depth(ToF, Active Illumination Stereo 등)**까지만 지원한다.
+- **단방향 소비자(Consumer) 분리 원칙 (코어 무영향):**
+  - 데이터 흐름을 `SLAM 코어 → (연속 T_wb 포즈, KF 포즈, 루프/GBA 보정 델타) → 로컬 TSDF/ESDF 모듈`의 단방향으로 고정한다. 역방향 피드백을 두지 않아 검증된 SLAM 코어의 추적·BA·루프 정확도와 안정성에 **영향 0(100% 바이트 동일)**을 보장하며, 독립 착탈이 가능하다.
+  - 로컬 회피용 TSDF/ESDF는 로봇 중심 연속 `odom` 좌표계 롤링 링버퍼로 유지해 루프/GBA 전역 포즈 점프의 영향을 원천 차단한다(전역 2D 점유지도가 필요할 때만 서브맵 단위 합성).
+  - HW Depth(ToF / Active Illumination Stereo) 탑재 시 **2-트랙 분리:** SLAM 코어는 추출된 키포인트 위치의 희소 깊이(`Features::depth`, 2.14절)만 소비하고, 매핑 모듈은 동일 깊이 프레임 전체를 정수 TSDF/ESDF로 독립 누적한다.
+- **DSP(256 KB IDM) 정수·고정소수점 고속화 설계 예산:**
+  - **UGV 2D 정수 TSDF + ESDF (2D LiDAR / 2D 투영 Depth):** 로컬 롤링 창 $10\text{ m}\times 10\text{ m}$ @ $5\text{ cm}$ ($200\times 200$, `int16` TSDF + `uint8/uint16` 가중치 = 4 B/셀 → **160 KB**, IDM 상주 가능). 표면 truncation band($\pm 3$셀)만 정수 브레젠험 + 시프트 EMA 갱신(`~0.1~0.2 ms`)하고, 정수 제곱거리 2-pass 1D EDT 또는 변경 셀 증분 전파로 2D ESDF 생성(`~0.5~1.5 ms`, 5~10 Hz). *(선택적 2단계: 2D Point-to-TSDF 정수 쌍선형 보간 정합으로 기존 2D ICP의 `5 cm` 양자화 계단 노이즈와 최근접점 탐색 제거 검토 가능.)*
+  - **로컬 3D 정수 TSDF + ESDF (ToF / Active Illumination Stereo):** 로컬 회피용 링버퍼 $6\times 6\times 3\text{ m}$ @ $10\text{ cm}$ ($60\times 60\times 30 = 108\text{k}$ 복셀, `int8` TSDF + `uint8` 가중치 = 2 B/복셀 → **216 KB**). 다운샘플 정수 투영 + 증분 정수 제곱거리 버킷 큐 ESDF로 **5~10 Hz 기준 ~2~5 ms** 목표.
+- **FreeRTOS 태스크 우선순위:** `SLAM 프론트엔드 (30 Hz) > SLAM 백엔드 (LBA/VI) > 로컬 정수 TSDF/ESDF (5~10 Hz 유휴 실행)`으로 분리해 포어그라운드 실시간성 간섭을 차단한다.
