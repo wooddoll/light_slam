@@ -138,6 +138,9 @@ struct SystemParams {
     double kf_dc_max_rot = 0.0;  // kf.decouple: max rotation (deg) from last_kf before forcing KF (0 = off)
     double kf_dc_last_ratio = 0.0; // kf.decouple: min shared inliers with last_kf / last_kf->n_tracked(1) (0 = off)
     bool kf_dc_no_gap_rec = false; // kf.decouple: disable KF skip while VI gap recovery is active (0 = off)
+    double kf_dc_blur_ratio = 0.0; // kf.decouple: defer non-crisis KF when fast Laplacian var < ratio * EMA (0 = off)
+    int kf_dc_blur_max = 2;        // kf.decouple: max consecutive frames to defer a blurry KF
+    double kf_dc_sharp_pre = 0.0;  // kf.decouple: pre-emptively promote sharp frame (>= EMA) at fraction of motion/time cap (0 = off)
     int tri_neighbors = 20;
     double tri_min_parallax_deg = 1.0;
     double tri_min_baseline = 0.03, tri_min_baseline_starved = 0.01;
@@ -547,7 +550,9 @@ private:
     void update_local_map();
     void search_local_points();
     bool need_keyframe() const;
-    bool need_keyframe_dc() const;
+    bool need_keyframe_dc(double sharp_scale = 1.0) const;
+    static double fast_lap_var(const cv::Mat &img);
+    bool oracle_kf_hook(const cv::Mat &img, bool want_kf);
     KeyFrame *create_keyframe();
     void local_mapping(KeyFrame *kf);
     void cull_points(KeyFrame *kf);
@@ -626,6 +631,17 @@ private:
     long n_klt_lost_try_ = 0, n_klt_lost_rec_ = 0;
     bool klt_lost_rec_ = false;
     int n_dc_skip_ = 0;  // kf.decouple: re-find frames that made no keyframe
+    int n_dc_blur_defer_ = 0;
+    int dc_blur_defer_n_ = 0;
+    bool dc_blur_pending_ = false;
+    double dc_sharp_ema_ = 0.0;
+    double dc_blur_last_sharp_ = 0.0;
+    bool oracle_init_ = false;
+    bool oracle_probe_ = false;
+    bool oracle_allow_on_ = false;
+    FILE *oracle_probe_f_ = nullptr;
+    std::vector<long> oracle_allow_ids_;
+    size_t oracle_allow_idx_ = 0;
     void vi_frame_update(bool from_kf, const KeyFrame *kf);
     EskfParams eskf_params() const;
     Eskf eskf_;

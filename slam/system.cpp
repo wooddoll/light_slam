@@ -445,6 +445,16 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
             const double a = Eigen::AngleAxisd(dRb).angle() * 180.0 / M_PI / std::max(1e-3, cur_.t - last_.t);
             if (a > p_.klt_blur_dps) klt = 2;
         }
+        // kf.dc_blur_ratio: wake up deferred blurry keyframe as soon as sharpness recovers or max defer is hit
+        if (p_.kf_decouple && p_.kf_dc_blur_ratio > 0.0 && dc_blur_pending_ && klt == 2 && state_ == State::Ok && vi_done_fg()) {
+            const double sh = fast_lap_var(img);
+            if (sh > dc_blur_last_sharp_ * 1.05 || dc_blur_defer_n_ >= p_.kf_dc_blur_max) {
+                klt = 1;
+                dc_blur_pending_ = false;
+            } else {
+                dc_blur_defer_n_++;
+            }
+        }
         // sys.async_defer: a busy backend delays the keyframe while the KLT pose still holds
         if (klt == 1 && p_.sys_async_defer > 0 && bg_running(cur_.t) && bg_defer_n_ < p_.sys_async_defer && n_inliers_ >= p_.klt_min) {
             bool defer_ok = true;
@@ -1031,11 +1041,40 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
         // KLT bridge: every tracked ORB frame is a keyframe frame (KLT asked for it or was lost)
         bool did_async_kf = false;
         bool want_kf = p_.klt ? klt != 2 : need_keyframe();
-        if (want_kf && p_.kf_decouple && klt == 1 && seeded_ok && !lost_reloc_hit_ && vi_done_fg() && !need_keyframe_dc()) {
-            want_kf = false;
-            n_dc_skip_++;
+        if (want_kf && p_.kf_decouple && klt == 1 && seeded_ok && !lost_reloc_hit_ && vi_done_fg()) {
+            const bool use_sharp = (p_.kf_dc_blur_ratio > 0.0 || p_.kf_dc_sharp_pre > 0.0);
+            double cur_sharp = 0.0;
+            double sharp_scale = 1.0;
+            if (use_sharp) {
+                cur_sharp = fast_lap_var(img);
+                if (dc_sharp_ema_ <= 0.0) dc_sharp_ema_ = cur_sharp;
+                else dc_sharp_ema_ = 0.9 * dc_sharp_ema_ + 0.1 * cur_sharp;
+                if (p_.kf_dc_sharp_pre > 0.0 && cur_sharp >= dc_sharp_ema_) sharp_scale = p_.kf_dc_sharp_pre;
+            }
+            if (!need_keyframe_dc(sharp_scale)) {
+                want_kf = false;
+                n_dc_skip_++;
+            } else if (p_.kf_dc_blur_ratio > 0.0 && dc_sharp_ema_ > 0.0 && cur_sharp < p_.kf_dc_blur_ratio * dc_sharp_ema_) {
+                const double dt_kf = (last_kf_ && !last_kf_->bad) ? (cur_.t - last_kf_->t) : 1e9;
+                const double dt_cap = p_.kf_dc_max_s > 0.0 ? std::min(0.8, std::max(0.5, 1.5 * p_.kf_dc_max_s)) : 0.6;
+                if (dc_blur_defer_n_ < p_.kf_dc_blur_max && n_inliers_ >= std::max(p_.klt_min, 40) && dt_kf < dt_cap) {
+                    want_kf = false;
+                    n_dc_skip_++;
+                    n_dc_blur_defer_++;
+                    dc_blur_defer_n_++;
+                    dc_blur_pending_ = true;
+                    dc_blur_last_sharp_ = cur_sharp;
+                }
+            }
+        }
+        if (klt == 1 && seeded_ok && !lost_reloc_hit_ && vi_done_fg()) {
+            const bool new_want = oracle_kf_hook(img, want_kf);
+            if (want_kf && !new_want) n_dc_skip_++;
+            want_kf = new_want;
         }
         if (want_kf) {
+            dc_blur_defer_n_ = 0;
+            dc_blur_pending_ = false;
             auto t2 = std::chrono::steady_clock::now();
             KeyFrame *prev_kf = last_kf_;
             KeyFrame *kf = create_keyframe();
@@ -1500,6 +1539,10 @@ void System::reset(const std::string &reason)
     bg_ho_kf_ = nullptr;
     bg_seed_mps_.clear();
     bg_defer_n_ = 0;
+    dc_blur_defer_n_ = 0;
+    dc_blur_pending_ = false;
+    dc_sharp_ema_ = 0.0;
+    dc_blur_last_sharp_ = 0.0;
     fg_reset_.clear();
     lost_mih_.clear();
     lost_reloc_streak_ = 0;
@@ -1761,6 +1804,7 @@ void System::finish()
     if (p_.track_vi_coast_s > 0) out_->event("vi coast recovered %d lost frames\n", n_coast_rec_);
     if (p_.klt_lost_keep > 0) out_->event("klt lost keep: %ld recovered / %ld tries\n", n_klt_lost_rec_, n_klt_lost_try_);
     if (p_.kf_decouple) out_->event("kf decouple: %d re-find frames without keyframe\n", n_dc_skip_);
+    if (p_.kf_decouple && p_.kf_dc_blur_ratio > 0.0) out_->event("kf decouple blur defer: %d frames\n", n_dc_blur_defer_);
     if (p_.sys_async)
         out_->event("async: %d launched, %d handed over, %d waits (%.1f ms), %d deferred frames, %d seed_cull, %d mp_rep (sim %.1f ms)\n",
                     n_bg_launch_, n_bg_handover_, n_bg_wait_, bg_wait_ms_, n_bg_defer_, n_bg_seed_cull_, n_bg_mp_rep_,

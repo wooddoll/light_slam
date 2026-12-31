@@ -289,6 +289,9 @@ void SystemParams::declare(Config *c)
     c->declare("kf.dc_max_rot", "0", "kf.decouple: keyframe when rotation from last keyframe >= this deg (0 = off)");
     c->declare("kf.dc_last_ratio", "0", "kf.decouple: keyframe when inliers shared with last keyframe < ratio x last_kf->n_tracked(1) (0 = off)");
     c->declare("kf.dc_no_gap_rec", "0", "kf.decouple: force keyframe while VI gap recovery is active (1 = on)");
+    c->declare("kf.dc_blur_ratio", "0", "kf.decouple: defer non-crisis keyframe when fast Laplacian variance < ratio x EMA (0 = off)");
+    c->declare("kf.dc_blur_max", "2", "kf.decouple: max consecutive frames to defer a blurry keyframe");
+    c->declare("kf.dc_sharp_pre", "0", "kf.decouple: pre-emptively promote sharp frame (>= EMA) at this fraction of max_base/max_rot/max_s (0 = off)");
     c->declare("tri.neighbors", "20", "covisible keyframes searched for new points");
     c->declare("fuse.max_targets", "0", "cap on the keyframes fused with a new keyframe (first-order neighbors first, then second-order); 0 = no cap");
     c->declare("fuse.second_nbrs", "5", "2nd-order covisibility neighbors per 1st-order neighbor in fuse_neighbors (5 = default)");
@@ -630,10 +633,15 @@ SystemParams SystemParams::from(const Config &c)
     p.kf_dc_max_rot = c.num("kf.dc_max_rot");
     p.kf_dc_last_ratio = c.num("kf.dc_last_ratio");
     p.kf_dc_no_gap_rec = c.integer("kf.dc_no_gap_rec") != 0;
+    p.kf_dc_blur_ratio = c.num("kf.dc_blur_ratio");
+    p.kf_dc_blur_max = std::max(0, c.integer("kf.dc_blur_max"));
+    p.kf_dc_sharp_pre = c.num("kf.dc_sharp_pre");
     if (p.kf_dc_min_covis < -1) throw std::invalid_argument("kf.dc_min_covis must be >= -1");
     if (p.kf_dc_max_base < 0.0) throw std::invalid_argument("kf.dc_max_base must be >= 0");
     if (p.kf_dc_max_rot < 0.0) throw std::invalid_argument("kf.dc_max_rot must be >= 0");
     if (p.kf_dc_last_ratio < 0.0) throw std::invalid_argument("kf.dc_last_ratio must be >= 0");
+    if (p.kf_dc_blur_ratio < 0.0) throw std::invalid_argument("kf.dc_blur_ratio must be >= 0");
+    if (p.kf_dc_sharp_pre < 0.0 || p.kf_dc_sharp_pre > 1.0) throw std::invalid_argument("kf.dc_sharp_pre must be in [0, 1]");
     p.tri_neighbors = c.integer("tri.neighbors");
     p.tri_min_parallax_deg = c.num("tri.min_parallax_deg");
     p.tri_min_baseline = c.num("tri.min_baseline");

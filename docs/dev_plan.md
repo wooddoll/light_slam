@@ -226,8 +226,8 @@ DSP 위 FreeRTOS 환경에서 전경(High, 30 Hz, IDM)과 Local BA/Pose Graph(Mi
 
 - **단순 1프레임 지연의 한계:** 단발 글리치·노출 튐에는 유리하나, 실제 리셋 직전 패턴(`cid_apartment1_3`: 약 12프레임간 `n_klt 129→21`, `flow_med 10.8→18 px` 단조 감소)에서는 무조건 1프레임 늦출 경우 더 흐릿하고 인라이어가 적은 프레임을 KF로 선택하게 된다.
 - **권장 3가지 설계 (우선순위 순):**
-  1. **T1 재시드와 T2 KF 승격 분리 (`kf.decouple` + UGV 검증):** 추적 유지를 위한 `GFTT+BRIEF` 재매칭(T1, ~12 ms)과 지도 갱신·Local BA·Loop(T2/T3, ~80~94 ms)를 분리해 `gap ≤ 3` 구간의 불필요한 T2/T3 호출을 차단한다. EuRoC에서 이미 KF −31.5%·`ate6` −16.6%·UZH 2.0× 고속화가 확인됐다. 자유 KF 창 과축소 방지를 위해 `kf.dc_max_s` + `kf.dc_min_cells` + 최소 기선 조건을 유지하며 UGV(`cid_office_3`, `cid_apartment1_3`, `home1-3`)에서 먼저 검증한다.
-  2. **취소형 1-프레임 지연 + Look-behind (`t-1` 승격):** `klt==1` 발동 시 추적 붕괴 임박(`n_inliers < klt.min`, 프레임 드롭, 급회전)이면 즉시 T2를 생성하고, 여유가 있으면 `t-1`의 `(pose, Features)`를 1슬롯 보관한 채 `t+1`까지 확인한다. `t+1` 회복 시 KF 생성을 취소하고, 악화 시 `n_inliers`/`lapVar`가 더 좋은 `t-1` 또는 `t`를 승격한다.
+  1. **[완료 2026-12-31] T1 재시드와 T2 KF 승격 분리 (`kf.decouple` + `kf.dc_min_covis=15`):** UAV `uav_imu_mono.cfg`(`stereo`/`tof` 상속) 공식 채택(UAV Mono KF −17.8%·`lm` −22.0%, Stereo KF −22.9%·`lm` −28.4%, Perturb 50 `rst 34→33`, 누적 FA `0/2,744`).
+  2. **[완료 2026-12-31] 선명도 기반 블러 유예/선제 승격 (`kf.dc_blur_ratio`, `kf.dc_blur_max`, `kf.dc_sharp_pre`):** 타임스탬프 역전 없는 온라인 선명도 선택(`fast_lap_var < 0.05 ms`) + 기하·공시 창 조합(`geo_c15_sh`)으로 오라클 하한선(`3.7–4.7 KF/s`)에 근접. OpenLORIS 14 `s0`(`rst 0, rpe1 −4.3%, ate6 −7.6%, kf −29%, lm −33%`)·`a150`(`rst 0, kf −37%, lm −44%, waits −35%`), CID 7 `s0`(`rst 26→26, FA −33%, kf −38%, lm −46%`), UAV Mono `s0`(`rst 4→4, rpe1 −5.3%, kf −38%, lm −35%`) 확인 → 1-core DSP opt-in 수록(`docs/DONE.md` 참조).
   3. **T2 최소 간격(Cooldown) + 급락 예외:** T2 직후 `N`프레임(예: 3~4프레임 ≈ 0.1 s, 10 Hz 상한) 동안은 `n_inliers < klt.min` 등 위기 조건이 아닐 때 KF 생성을 억제해 T1/T2/T3의 1-core CPU 타임슬라이스를 예측 가능하게 유지한다.
 
 ### 2.13 GBA·LBA 협조 스케줄링 및 연속 루프 Coalescing (2026-12-29)

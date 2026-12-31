@@ -23,13 +23,16 @@
   - `Features::depth` 공통 인터페이스 재사용, `T_cam_tof` 기반 근거리(`0.3~3.5 m`) 1프레임 미터 초기화·삼각측량·BA 깊이/가상시차 잔차 연결(원거리/유리 반사 단안 폴백). 구현 완료 후 `uav_imu_mono_tof.cfg` · `ugv_wheel_imu_tof.cfg` 실측/모의 검증 수행.
   - *(2D LiDAR 실기 잔여 결합·Full Deskewing 및 코어 분리형 정수 TSDF/ESDF는 `dev_plan.md` §5.4~5.5로 이관; 고가 3D LiDAR `hw.lidar=3d`는 제품 범위에서 제외.)*
 
+- [ ] **T265 KB4 심한 어안 구형 접평면 패치 + 실효 피라미드 옥타브 매핑 (향후 탐색):**
+  - 기존 평면 핀홀 기반 `gftt.kb4_patch`는 $\theta=75^\circ\text{–}85^\circ$에서 $1/\cos^2\theta \approx 15\text{–}132\times$ 발산으로 패치가 1–2 px로 붕괴해 기각됨(`reports/M7.md` §8.29).
+  - 대신 각 광선 $\mathbf{u} \in S^2$의 **가상 구형 투영면(단위구 접평면)**에 균일 각도 패치를 투영(키포인트당 `2×2` 국소 야코비안 $J(\theta,\phi)$ 1회 계산으로 오버헤드 `<1–2 ms` 유지)하고, T265 외곽 반경 밀도 저하($d\theta_d/d\theta \approx 0.54\text{–}0.74$, 접선/반경 이방성 `1.8–2.6×`)를 **저해상도 피라미드 옥타브 오프셋**으로 대응시켜 중심↔외곽 이동 및 재방문 BRIEF 매칭률 개선을 검증.
+
 ### 2.2 1-core DSP 스케줄링 · 실시간성 최적화 (`dev_plan.md` 2.11~2.13절)
 - [ ] **GBA·LBA 협조 스케줄링 및 연속 루프 Coalescing (`dev_plan.md` §2.13):**
   - *GBA 실행 중 LBA 슬림화:* `gba_running_` 동안 `ba.max_free`(`15→5~8`)·`ba.max_pts_grid`(`800→400`) 일시 축소, 비필수 `vi_check`·신규 루프 탐색 중지, `loop_try_commit_gba()` 직후 정상 창 LBA 1회 실행.
   - *연속 루프 Coalescing + `gba_dirty_` 누적:* `pg_.add_loop_edge()`/`optimize()`는 즉시 반영하고, GBA 발동만 `debounce_s`(1~2 s) / `max_wait_s`(3 s) 동안 지연해 연속 루프의 `(kf, inliers)`를 `pending_gba_loops_`에 전량 투입; `gba_running_` 중 도착한 루프도 `gba_dirty_`로 누적해 commit 직후 1회 추가 실행.
-- [ ] **1-core DSP KF 절감 보조 기법 (`dev_plan.md` §2.12 #2~3):**
-  - *취소형 1-프레임 지연 + Look-behind (`t-1` 승격):* 위기 조건(`n_inliers < klt.min`, 프레임 드롭, 급회전) 외 `klt==1` 시 `t+1` 회복 여부 확인 후 취소 또는 `t-1`/`t` 중 선명 프레임 승격.
-  - *T2 최소 간격(Cooldown) + 급락 예외:* T2 직후 3~4프레임(≈0.1 s) 동안 위기 조건 외 KF 생성 억제. *(1순위 `kf.decouple` 공시 창 가드 `kf.dc_min_covis=15`는 2026-12-31 완료·UAV 채택, [`docs/DONE.md`](DONE.md) 참조.)*
+- [ ] **1-core DSP KF 절감 보조 기법 (`dev_plan.md` §2.12 #3):**
+  - *T2 최소 간격(Cooldown) + 급락 예외:* T2 직후 3~4프레임(≈0.1 s) 동안 위기 조건 외 KF 생성 억제. *(1순위 `kf.decouple` 공시 창 가드 `kf.dc_min_covis=15` UAV 채택 및 2순위 선명도 유예/선점 `kf.dc_blur_ratio`/`kf.dc_sharp_pre` 1-core DSP opt-in 검증은 2026-12-31 완료, [`docs/DONE.md`](DONE.md) 참조.)*
 - [ ] **`vi_ms` / `loop_ms` 유휴 양보(Yielding) (`dev_plan.md` §2.11):**
   - `sys.async=1`에서 직전 프레임 대기 발생 또는 `n_inliers / klt_seed_n_` 저하 시 `loop_step`과 비필수 `vi_check`를 1 KF 연기해 p99 tail latency 억제.
 - [ ] **`KeyFrame` 단위 `free2` 에피폴라 격자 캐시 (`dev_plan.md` §2.11):**

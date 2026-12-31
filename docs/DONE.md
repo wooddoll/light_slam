@@ -7,6 +7,22 @@
 
 ## M7 후속 완료 과제 (2026-12-13 ~ 2026-12-31)
 
+### 사후 오라클 KF 하한선 규명 · 선명도 유예/선점 + 기하·공시 창 KF 삽입 조건 (`kf.dc_blur_ratio`, `kf.dc_sharp_pre`) 구현 및 검증 (2026-12-31)
+- [x] **사후 오라클 KF 하한선 측정 (`LS_KF_PROBE` · `LS_KF_ALLOW` 환경변수 훅, 미설정 시 바이트 동일, 대표 4종 × 8단계 = 32 runs):**
+  - *최종 생존 KF(`surv`)만 리플레이:* 4종 전부 실패(`cid_office_3` rst `0→13`, `V2_03` `3→5`, `home1-3` `0→3`, `forward_7` `ate6 2×↑`). 온라인 삼각측량·추적·BA 창 유지를 위해 최종 생존 KF 대비 **1.5–4× 임시 발판(scaffolding) KF**가 필수임을 확인.
+  - *실제 인과적 KF 하한선 ($K^*$):* `V2_03_difficult` **~427 (40%, 3.7/s, `rpe1 −17%, sd90 5.7→2.7%, lm −70%`)**, `indoor_forward_7` **~556 (54%, 4.7/s, `ate6 0.223→0.170 m, lm −54%`)**, `home1-3` **~131–238 (22–40%, 1.5–2.7/s, `rst 0, ate6 −28~53%`)**, `cid_office_3` **~876–1,050 (41–49%, 3.7–4.5/s, `g_15cm_sharp rst 0` vs 비선명 `g_15cm rst 5/붕괴`)**.
+  - *핵심 발견:* ① 현행 `cov15`가 하한선에 못 미친 주원인은 **`kf.dc_ratio=0.75`가 전체 `klt==1`의 71–88%에서 강제 발동**(`home1-3`은 `dc_min_cells=20`도 65%)한 것, ② UGV에서 리셋 여부를 가르는 결정적 요인은 KF 총량이 아니라 **블러 프레임의 KF 승격 회피(선명도 선택)**임.
+- [x] **온라인 선명도 유예/선점 + 기하·공시 창 조건 구현 (`slam/system.{h,cpp}`, `slam/system_params.cpp`, `slam/system_track.cpp`, `ctest 7/7`, 기본 `0` 5개 출력 파일 바이트 동일):**
+  - *구현:* 외곽 12% 제외 4×4 스트라이드 정수 라플라시안 분산 `fast_lap_var()`(`< 0.05 ms`), `kf.dc_blur_ratio`/`kf.dc_blur_max`(블러 시 비위기 KF 최대 `N`프레임 유예 후 선명도 회복 시 즉시 `klt=1` 승격, 타임스탬프 역전 0, `sys.async=1` 완전 호환), `kf.dc_sharp_pre`(선명 프레임 선제 승격).
+  - *대표 4종 선명도 A/B (`geo_c15 → geo_c15_sh`):* 4/4 전승 — `V2_03` `rst 4→3 · rpe1 3.98→2.99%`, `home1-3` `ate6 0.135→0.109 m · sd90 6.2→3.3%`, `forward_7` `rpe1 1.88→1.70% · rpe5 1.33→1.01%`, `cid_office_3` `rpe1 5.94→4.79% · sd90 11.7→5.1%`.
+  - *전체 세트 검증 (`geo_c15_sh`: `dc_ratio=0, dc_min_cells=0, dc_min=70, dc_min_covis=15, dc_max_s=0.4, dc_max_base=0.08, dc_max_rot=8, dc_blur_ratio=0.80, dc_blur_max=2, dc_sharp_pre=0.75`):*
+    - **OpenLORIS 14 (`s0`, vs `base`):** **`rst 0→0` (14/14 무리셋)**, **`cov 0.8518→0.8564`**, **`rpe1 7.04→6.74% (−4.3%)`**, **`ate6 0.0500→0.0462 m (−7.6%)`**, **`se3 0.0736→0.0670 m (−9.0%)`**, **Loop FA `0/8`**, **총 KF `3,029→2,147 (−29.1%)`**, **`lm_ms 171.5→114.4 s (−33.3%)`**.
+    - **OpenLORIS 14 (`a150`, vs `base`):** **`rst 0→0`**, `ate6 0.0475→0.0467 m`, `rpe1 6.63→6.88%`, **Loop FA `0/18`**, **총 KF `4,027→2,556 (−36.5%)`**, **`lm_ms 243.4→137.2 s (−43.6%)`**, **대기 `745→484 (−35.0%)`**.
+    - **CID-SIMS 7 (`s0`, vs `base`):** **`col 0→0`**, **`rst 26→26`**(`floor13_1 4→2`, `apt1_1 0→2`), **`cov 0.9020→0.9067`**, **Loop FA `3/543→2/367 (−33%)`**, **총 KF `13,846→8,648 (−37.5%)`**, **`lm_ms 938.5→511.7 s (−45.5%)`** (`apt1_3 ate6 −20%`, `apt2_1 ate6 −34%`, 단 전체 `rpe1 4.86→5.26%` +8.2%).
+    - **UAV 16 Mono (`s0`, vs `base`):** **`col 0→0`**, **`rst 4→4`**, **`rpe1 2.64→2.50% (−5.3%)`**, **`rpe5 1.83→1.64% (−10.4%)`**, `ate6 0.0846→0.0816 m`, **Loop FA `0/262`**, **총 KF `10,330→6,393 (−38.1%)`**, **`lm_ms 655.0→423.3 s (−35.4%)`**.
+    - **UAV 16 Stereo (`s0`, vs `cov15`):** `indoor_forward_5 rst 1→0`이나 `V2_03` `rst 0→3`으로 UAV 기본은 `cov15` 유지.
+  - *판정:* 기본 프리셋은 안정성·RPE 우선으로 **UAV `cov15` · UGV `kf.decouple=0`** 유지, `geo_c15_sh`는 **1-core DSP / 저연산 환경용 권장 opt-in**으로 [`config/ugv_wheel_imu_mono.cfg`](../config/ugv_wheel_imu_mono.cfg)에 주석 프리셋으로 수록(KF −29~38% · `lm_ms` −33~46% · `waits` −35%).
+
 ### `kf.decouple` Local BA 공시 창 기반 근본 수정 (`kf.dc_min_covis=15`) 및 UAV 프리셋 채택 (2026-12-31)
 - [x] **근본 원인 규명 · 구현 · 전 플랫폼 검증 (`slam/system.h`, `slam/system_params.cpp`, `slam/system_track.cpp`, [`config/uav_imu_mono.cfg`](../config/uav_imu_mono.cfg) — `stereo`/`tof` 상속, `ctest 7/7`, `kf.decouple=0` 및 기존 `kf.decouple=1` 모두 5개 출력 파일 100% 바이트 동일):**
   - *근본 원인:* 기존 `need_keyframe_dc()`는 `ref_kf_->n_tracked(3)`(관측 ≥3회 점)과 `kf.dc_max_s=0.3`만 사용해 고속 구간(UZH `forward_7`, KF 간 `dp p90 1.22 m / dr p90 26°`)에서 KF가 줄어들수록 3회 이상 관측 점 자체가 줄어 `0.75 * ref_n` 기준이 같이 내려가는 **하향 래칫**을 유발했다. 그 결과 `n_inliers`가 `210→74` 바닥까지 추락하며 공시성 그래프가 단절(`ba_free 16→10`, `ba_fixed 20→7~11`, `ba_obs 7,408→3,480`)되어 stereo `forward_7` `ate6 0.037→0.316 m`·mono `0.223→0.740 m` 악화를 일으켰다.

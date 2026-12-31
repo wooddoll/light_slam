@@ -5,6 +5,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <fstream>
 #include <map>
 #include <stdexcept>
 
@@ -809,22 +811,47 @@ bool System::need_keyframe() const
     return (c1 && n_inliers_ > 15) || c2;
 }
 
-bool System::need_keyframe_dc() const
+double System::fast_lap_var(const cv::Mat &img)
+{
+    if (img.empty() || img.type() != CV_8UC1 || img.rows < 16 || img.cols < 16) return 0.0;
+    const int step = (int)img.step;
+    const int h = img.rows, w = img.cols;
+    const int y0 = std::max(1, h / 8), y1 = std::min(h - 1, h - h / 8);
+    const int x0 = std::max(1, w / 8), x1 = std::min(w - 1, w - w / 8);
+    double s = 0.0, s2 = 0.0;
+    int n = 0;
+    for (int y = y0; y < y1; y += 4) {
+        const uint8_t *rm = img.data + (size_t)(y - 1) * step;
+        const uint8_t *rc = img.data + (size_t)y * step;
+        const uint8_t *rp = img.data + (size_t)(y + 1) * step;
+        for (int x = x0; x < x1; x += 4) {
+            const double v = (double)(4 * (int)rc[x] - (int)rc[x - 1] - (int)rc[x + 1] - (int)rm[x] - (int)rp[x]);
+            s += v;
+            s2 += v * v;
+            n++;
+        }
+    }
+    if (n < 16) return 0.0;
+    const double mu = s / n;
+    return std::max(0.0, s2 / n - mu * mu);
+}
+
+bool System::need_keyframe_dc(double sharp_scale) const
 {
     if (cur_.id - last_kf_frame_ >= p_.kf_max_frames || n_inliers_ < p_.kf_dc_min) return true;
     if (p_.kf_dc_no_gap_rec && p_.vi_ba_gap_rec_s > 0.0 && vi_gap_rec_until_ > 0.0 && cur_.t <= vi_gap_rec_until_) return true;
-    if (p_.kf_dc_max_s > 0.0 && last_kf_ && !last_kf_->bad && cur_.t - last_kf_->t >= p_.kf_dc_max_s) return true;
+    if (p_.kf_dc_max_s > 0.0 && last_kf_ && !last_kf_->bad && cur_.t - last_kf_->t >= p_.kf_dc_max_s * sharp_scale) return true;
     if (p_.kf_dc_max_base > 0.0 || p_.kf_dc_max_rot > 0.0) {
         if (!last_kf_ || last_kf_->bad) return true;
         if (p_.kf_dc_max_base > 0.0) {
             const double b = (cur_.T_cw.center() - last_kf_->T_cw.center()).norm() / std::max(1e-6, last_kf_->median_depth());
-            if (b >= p_.kf_dc_max_base) return true;
+            if (b >= p_.kf_dc_max_base * sharp_scale) return true;
         }
         if (p_.kf_dc_max_rot > 0.0) {
             const Mat3 dR = cur_.T_cw.R * last_kf_->T_cw.R.transpose();
             const double c = std::max(-1.0, std::min(1.0, 0.5 * (dR.trace() - 1.0)));
             const double rot_deg = std::acos(c) * (180.0 / M_PI);
-            if (rot_deg >= p_.kf_dc_max_rot) return true;
+            if (rot_deg >= p_.kf_dc_max_rot * sharp_scale) return true;
         }
     }
     if (p_.kf_dc_min_covis != 0 || p_.kf_dc_last_ratio > 0.0) {
@@ -872,6 +899,88 @@ bool System::need_keyframe_dc() const
     const int min_obs = map_.n_keyframes() <= 2 ? 2 : 3;
     const int ref_n = ref_kf_ ? ref_kf_->n_tracked(min_obs) : 0;
     return n_inliers_ < p_.kf_dc_ratio * ref_n;
+}
+
+bool System::oracle_kf_hook(const cv::Mat &img, bool want_kf)
+{
+    if (!oracle_init_) {
+        oracle_init_ = true;
+        const char *pe = std::getenv("LS_KF_PROBE");
+        if (pe && *pe && std::string(pe) != "0") {
+            oracle_probe_ = true;
+            oracle_probe_f_ = out_->aux("kf_probe.csv");
+            if (oracle_probe_f_)
+                std::fputs("frame_id,t,want_kf,n_inliers,ref_n3,last_n1,shared_last,n_covis,n_occ,dt_kf,base,rot_deg,flow_p90,lap_var\n",
+                           oracle_probe_f_);
+        }
+        const char *ae = std::getenv("LS_KF_ALLOW");
+        if (ae && *ae) {
+            std::ifstream fin(ae);
+            if (!fin) throw std::runtime_error(std::string("LS_KF_ALLOW: cannot open ") + ae);
+            long fid = 0;
+            while (fin >> fid) oracle_allow_ids_.push_back(fid);
+            std::sort(oracle_allow_ids_.begin(), oracle_allow_ids_.end());
+            oracle_allow_ids_.erase(std::unique(oracle_allow_ids_.begin(), oracle_allow_ids_.end()), oracle_allow_ids_.end());
+            oracle_allow_on_ = true;
+        }
+    }
+    if (!oracle_probe_ && !oracle_allow_on_) return want_kf;
+    bool res = want_kf;
+    if (oracle_allow_on_) {
+        if (oracle_allow_idx_ < oracle_allow_ids_.size() && cur_.id >= oracle_allow_ids_[oracle_allow_idx_]) {
+            res = true;
+            while (oracle_allow_idx_ < oracle_allow_ids_.size() && oracle_allow_ids_[oracle_allow_idx_] <= cur_.id)
+                oracle_allow_idx_++;
+        } else {
+            res = false;
+        }
+    }
+    if (oracle_probe_ && oracle_probe_f_) {
+        std::vector<int> cnt;
+        int n_covis = 0, shared_last = 0;
+        const long last_id = (last_kf_ && !last_kf_->bad) ? last_kf_->id : -1;
+        uint64_t occ = 0;
+        int n_occ = 0;
+        for (size_t i = 0; i < cur_.mps.size(); i++) {
+            const MapPoint *p = cur_.mps[i];
+            if (!p || p->bad || cur_.outlier[i]) continue;
+            if (cur_.f) {
+                const uint64_t bit = uint64_t(1) << dyn_cell(cur_.f->kps[i].pt);
+                if (!(occ & bit)) { occ |= bit; n_occ++; }
+            }
+            for (const auto &o : p->obs) {
+                const KeyFrame *k = o.first;
+                if (!k || k->bad) continue;
+                if (k->id == last_id) shared_last++;
+                const size_t id = (size_t)k->id;
+                if (id >= cnt.size()) cnt.resize(id + 64, 0);
+                if (++cnt[id] == 15) n_covis++;
+            }
+        }
+        const int min_obs = map_.n_keyframes() <= 2 ? 2 : 3;
+        const int ref_n3 = ref_kf_ ? ref_kf_->n_tracked(min_obs) : 0;
+        const int last_n1 = (last_kf_ && !last_kf_->bad) ? last_kf_->n_tracked(1) : 0;
+        double dt_kf = 0.0, base = 0.0, rot_deg = 0.0;
+        if (last_kf_ && !last_kf_->bad) {
+            dt_kf = cur_.t - last_kf_->t;
+            base = (cur_.T_cw.center() - last_kf_->T_cw.center()).norm() / std::max(1e-6, last_kf_->median_depth());
+            const Mat3 dR = cur_.T_cw.R * last_kf_->T_cw.R.transpose();
+            const double c = std::max(-1.0, std::min(1.0, 0.5 * (dR.trace() - 1.0)));
+            rot_deg = std::acos(c) * (180.0 / M_PI);
+        }
+        double lap_var = 0.0;
+        if (!img.empty()) {
+            cv::Mat lap;
+            cv::Laplacian(img, lap, CV_32F);
+            cv::Scalar mu, sd;
+            cv::meanStdDev(lap, mu, sd);
+            lap_var = sd[0] * sd[0];
+        }
+        std::fprintf(oracle_probe_f_, "%ld,%.6f,%d,%d,%d,%d,%d,%d,%d,%.4f,%.4f,%.2f,%.2f,%.1f\n",
+                     cur_.id, cur_.t, res ? 1 : 0, n_inliers_, ref_n3, last_n1, shared_last, n_covis, n_occ,
+                     dt_kf, base, rot_deg, last_flow_p90_, lap_var);
+    }
+    return res;
 }
 
 KeyFrame *System::create_keyframe()
