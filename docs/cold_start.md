@@ -474,14 +474,42 @@ EuRoC/UZH 고동적 opt-in 조합으로만 채택했다.
     - **치명적 버그 적발·수정 (P0, `config/uav_imu_mono.cfg`에 `vi.realign_max_sig=0.06` 채택):** `MH_01_easy t=15s`에서 `vi init` 직후 호버 구간(11 KF)에서 `vi.check_map_ba=1`이 비가관측 `scale=6.39/6.57 (rel_sig=6.69/5.97)`을 출력했을 때 `vi.realign`이 `rel_sig`를 미검사해 정상 맵을 6.57× 폭파(`|ls|_e 932.6%, se3 0.314 m`). `vi.realign_max_sig=0.06` 채택(`vi.gate_max_sig=0.06`과 일치) + low-obs 이벤트 로깅으로 **`MH_01_easy t=15s` `|ls|_i 0.13% → |ls|_e 1.07%, se3 0.0005 m, STABLE/STRICT=1`** 복구(기존 UAV 66회 유효 재정렬 23/23건 전원 `rel_sig ≤ 0.0506`, `MH_01`/`V2_01`/`V2_03`/자식 `uav_imu_stereo`·UGV `office1-4` 100% 바이트 동일 확인).
     - **UGV (`n=37`, `t=0` 8 + rolling 29):** `t=0` `rst 0, |ls|_i p50 4.6%, STABLE 5/8 (62%)` 대비 rolling은 `static=0 s`로 `rst 7(16), |ls|_i p50 8.7%, STABLE 11/29 (38%)`(고속 `18%`, 급회전 `20%`). 단기 파일럿 3종 기각 및 코드 정리: `wheel.realign_agree_both=1`(전역 재정렬이 정확한 초기 10초까지 훼손, `cid_floor13_1 t=45s` `|ls|_e 36.5→60.3%`), `vi.init_bg_huber_deg=0.5`(`cid_apartment1_3 t=15s` `rst 0→6, grav 93°`), `wheel.init_min_m=0.15`(`home1-1 t=60s` `31→2.5%`이나 `apt1_3`/`floor13_1 t=15s` 악화).
 
+### 12.5 2026-12-30 `ep>=1` 고동적 리셋 직후 스케일 tail 근본 원인 규명 및 `submap.reloc_unaligned=1` 채택
+
+- **근본 원인 규명 (포렌식 실측, `cs_uav16` + `cs_uav_pert` 66회 기준선):**
+  - 기존 UAV 66회(`16 클린 + 50 섭동`, `sys.async=0`)에서 `ep>=1` 최악 8건(`|ls|_init = 5.67~28.54%`, `p90 20.29%`) 전원이 `V2_03_difficult` 리셋 직후(`t ≈ 1413394956.5~1413394960.8`) 구간에서 발생했다.
+  - 해당 4.0 s 구간은 저속 병진(`|v| ≈ 0.37 m/s`) + 급회전(`w90 ≈ 84~150 deg/s`) 조건으로, `!vi_done_` 상태에서 IMU 제약 없이 `48~59 KF`(`13~15 KF/s`)를 연속 생성하면서 단기선 단안 삼각측량 근거리 절단 편향(`new_depth_ratio = 0.38~0.63`)이 누적돼 **`vi_init` 발동 전에 이미 내부 시각 스케일이 5×~300× 지수 축소(implosion)** 되는 것이 진짜 원인이었다(예: `clean` 사분위 `Q0=4.43 → Q3=23.88`, `o3_s2` `Q0=3.54 → Q3=26.14`, 마지막 5 KF `s_true=70~734`; 반면 정상 `ep=0`은 `Q3/Q0=0.89~1.01×`).
+  - `t=4.0 s`에 `vi_init_align()`이 단일 전역 스케일 `s`를 적합하면 초기 큰 변위(`Q0`)에 고정돼 최신 프론티어(`Q3`)가 `6×~85×` 과소 스케일로 남고, `vi.init_map_ba=1`이 그 불일치를 허위 `ba_z = +0.37~+0.55 m/s²`(실제 `0.04 m/s²`)로 흡수해 직후 Local VI-BA 붕괴·`17~29%` 스케일 tail을 유발했다.
+- **기각된 대안 (실험 검증 후 코드 원복):**
+  - 전역 `tri.min_parallax_deg=2.0`/`min_baseline=0.06` 강화(조기 `tracking lost` 유발), `vi.init_map_ba=2`(`ba=0`) 단독(여전히 축소 맵 적합 후 `ba reject streak 3` 사망), 단순 `vi.init_s=1.5/2.0`(2초 내에도 `Q3/Q0=8.75×` 축소), 사전 초기화 자이로 Local BA `KImuRot`(`0.05°` 회전 제약으로도 단기선 삼각측량 축소 `Q3/Q0=6.2~7.0×` 불변).
+  - 전/후반 분할 스케일 드리프트 게이트 + 리셋(`vi.init_max_drift=0.50` + `vi.init_slide=3`): `V2_03` 축소 구간은 차단했으나 Rolling-Start 45슬라이스에서 저여기 기동 시 분할 스케일 노이즈로 오발동(`rst 3(12)→6(18)`, `STABLE 34→32/45`, `delay90 6.2→8.4 s`)해 기각 및 코드 원복(`ctest 7/7`).
+- **해법 및 채택 — `submap.reloc_unaligned=1` (`config/uav_imu_mono.cfg` 채택, 기존 `slam/system.cpp:578` 구현 활용, C++ 기본 `0`):**
+  - 기존에는 `NotInit`에서만 동결 서브맵 재위치(`try_reloc_submap`)를 시도해, `init_sfm`이 0.2~0.4 s 만에 미정렬 맵을 만들면 이후 4초 동안 미터 서브맵 복귀 기회를 차단한 채 단안 스케일 축소로 진입했다.
+  - `submap.reloc_unaligned=1`은 `!vi_done_` 키프레임 프레임(`bg_sync()` 이후, `sys.async=1` 스레드 안전)에서 `reloc.pnp4=1`(4-DoF 중력 PnP) + 2프레임 자이로·위치 일관성 + `vi.ba_gap_rec_reloc=1`로 기존 메트릭 서브맵에 즉시 복귀(`init_sfm` 후 0.15~1.2 s, 83~103 inliers)해 4초 단안 축소 구간 자체를 우회한다.
+- **전체 벤치마크 검증 (`tools/cold_start_eval.py`의 `submap merge` 경계 및 `async hand-over` 파싱 수정 포함):**
+
+| 스위트 / 지표 | `base` (`uav16_cmap` / `pert_cmap`) | **`ru` (`submap.reloc_unaligned=1`, 채택)** | 변화 |
+|---|---:|---:|---:|
+| **UAV 66회 (`16+50`, `s0`)** `ep>=1 \|ls\|_init` p50/p90 | 2.74% / 20.29% | **1.01% / 2.60%** (max 2.96%) | **−63% / −87%** |
+| `ep>=1 \|ls\|_seg` p50/p90 | 5.86% / 20.87% | **1.56% / 12.84%** | **−73% / −38%** |
+| `ep>=1` `grav` p50/p90 / `realigns` | 1.68° / 2.85° / 9 | **0.79° / 1.68° / 3** | **−53% / −41% / −67%** |
+| `ALL` `\|ls\|_init` p90 / `grav` p90 | 7.75% / 2.25° | **3.91% / 1.54°** | **−49.5% / −31.6%** |
+| `vi check` 오중력(`>5°`) / `realign` grav 악화 | 0/1,111 (0.0%) / 2 | **0/1,121 (0.0%) / 0** | 악화 0 |
+| **Loop FA (66회 합계)** | 0 / 2,398 (0.0%) | **0 / 2,460 (0.0%)** | **FA 0% 유지 (+62 루프)** |
+| **UAV 16 클린 (`s0`)** `V2_03` `cov / rpe1 / ate6 / se3` | 0.86 / 4.00% / 0.122 / 0.153 | **0.89 / 3.43% / 0.105 / 0.139** | 15/16 바이트 동일, `V2_03` 전 지표 개선 |
+| **UAV 섭동 50 (`s0`)** 붕괴 / `cov` / `rpe1(p90)` / `ate6` | 0 / 0.919 / 3.80%(7.69) / 0.0910 | **0 / 0.925 / 3.71%(7.22) / 0.0903** | 40/50 동일, `V2_03` `rpe1 −11.9%(p90 −27.3%)`, `cov +2.9%p` |
+| **UAV `sys.async=1` (`a150`, `V2_03` 클린+섭동10)** `rst / cov / rpe1 / rev90` | 30 / 0.853 / 3.98% / 0.193 m | **26 / 0.883 / 3.63% / 0.173 m** | `rst −13.3%`, `ep>=1 \|ls\|_init p90 45.63→0.72%`, **FA 0/305(0.0%)** |
+| **Rolling-Start UAV (`n=45`)** | STABLE 33/45 (73%) | **STABLE 34/45 (76%) / STRICT 22/45 (49%)** | 회귀 0 (`45/45` 초기화) |
+| **자식 프리셋 (`uav_imu_stereo` 3종 + `uav_imu_mono_tof` 1종)** | — | **4/4 100% 바이트 동일** | 회귀 0 (`ugv_wheel_imu_mono` 독립·미적용) |
+
+  - 발동 감사: 66회 전체에서 발동된 `reloc_unaligned` **10/10건 전원 83~103 inliers · `grav 0.87~1.24°` · `post-5s |ls| p50 2.45%`** 정상 복귀 확인(오복귀 0건).
+
 ## 13. 남은 과제
 
 1. ~~저여기 중력 check 신뢰성~~ → **해소 (2026-12-29, `vi.check_map_ba=1` + `vi.init_map_huber=3.0` 채택):** UAV 66회(`n=1,111` checks) 오중력 경보 `19→0건 (0.0%)`, `|log(ck/gt)| p90` −15~19%, `>8%` 아웃라이어 −35%.
 2. ~~M7 섭동 cold-start vs reset episode 분리 집계~~ → **해소 (2026-12-29):** [`tools/cold_start_eval.py`](../tools/cold_start_eval.py)로 `ep=0` vs `ep>=1` 및 `vi check`/`realign` GT 감사를 자동화.
 3. ~~저가속 로봇 초기화 가드 일반화~~ → **원인·해법 확정 (2026-12-29):** 하드 `vi.init_guard=1`은 저가속 평면 로봇에 구조적 부적합(`office1-4` 리셋 유발). 비휠 저가속은 `init_guard=0 + init_map_huber + check_map_ba`로 완화(`office1-4 ate6 −41%`), 휠 보유 UGV는 `init.sfm_wheel_*` + `wheel.init_robust=1` + `wheel.realign_mode=2`로 해결.
-4. **잔여 근본 한계 (단안-IMU 물리/관측 경계):**
-   - `ep>=1`(reset 직후 짧은 고동적 창, `rot_rms ≥ 0.4°`)의 잔여 스케일 tail(섭동 `|ls|_init p90 ~21%`, `ep=0`은 `p50 1.19~1.30% / p90 4.0~4.2%`로 안정화) 및 `vi realign` 드문 경계 오차(UGV 휠 미보유 시 `home1-3` 등).
-   - Local BA 고정 KF 스케일 구속은 여기 시 UAV에서 이미 점진 완화되나, 저여기/장거리 단안 복도에서는 삼각측량 편향 억제를 위해 유지가 필요함(`vi.ba_fixed_max=1` 기각 유지).
+4. ~~`ep>=1` 고동적 리셋 직후 스케일 tail~~ → **해소 (2026-12-30, `submap.reloc_unaligned=1` 채택):** UAV 66회 `ep>=1 |ls|_init p50/p90 = 2.74%/20.29% → 1.01%/2.60% (max 2.96%)`, `a150` `45.63→0.72%`, Loop FA `0/2,460 (0.0%)` + `0/305 (0.0%)`. *(미방문 신규 공간에서 동결 서브맵이 없는 리셋 직후 급회전 단안 축소 및 Local BA 고정 KF의 저여기 복도 구속은 단안-IMU 물리 경계로 남으며, 스테레오/ToF/휠 결합으로 우회.)*
 
 ## 14. 재현 자료
 

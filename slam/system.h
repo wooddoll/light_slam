@@ -181,6 +181,7 @@ struct SystemParams {
     double vi_realign_min = 0.08, vi_realign_agree = 0.05, vi_realign_grav = 5.0;
     int vi_realign_keep_g = 0;  // re-alignment keeps the current gravity (M3 5c; 2: scale must agree with the check)
     bool vi_realign_lineage = false;  // M7 §8.25: scope vi_apply scale to active lineage only; keep merged submaps rigid
+    bool vi_realign_local = false;    // regional vi_apply scale: keep confirmed past KFs/MPs rigid, scale only recent check window around continuous anchor (0 = global, 1 = on)
     double vi_realign_cool_s = 0.0;   // min seconds between consecutive vi realigns (0 = off)
     int vi_realign_max = 0;           // max vi realigns per map/submap (0 = unlimited)
     double vi_realign_damp = 1.0;     // damping exponent on log(scale) per vi realign in (0, 1] (1 = full step)
@@ -672,6 +673,7 @@ private:
     double vi_last_realign_t_ = -1e18;  // timestamp of last vi realign (vi.realign_cool_s)
     int vi_realign_count_ = 0;          // number of vi realigns applied in current map (vi.realign_max)
     double vi_last_realign_ls_ = 0.0;   // log of the last realign's undamped scale (vi.realign_damp_rep direction test)
+    double vi_last_ok_t_ = -1.0;        // latest timestamp where scale check was within vi_realign_min (vi.realign_local)
     std::string vi_reset_;          // gate fired: reset at the end of this frame
 
     // KLT bridge state, all belonging to last_ (the image the tracks are in)
@@ -952,8 +954,9 @@ private:
     SE3 bg_kf_T0_;                 // its pose at launch
     bool bg_vi_done0_ = false;     // vi_done_ at launch (the foreground's view while pending)
     size_t bg_n_kfs0_ = 0;
-    double bg_frame_s_ = 1.0;      // backend world change X' = s R X (vi_apply), composed
+    double bg_frame_s_ = 1.0;      // backend world change X' = s R X + t (vi_apply), composed
     Mat3 bg_frame_R_ = Mat3::Identity();
+    Vec3 bg_frame_t_ = Vec3::Zero();
     bool bg_frame_change_ = false;
     bool bg_lidar_reset_ = false;
     std::string bg_frame_what_;

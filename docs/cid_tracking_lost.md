@@ -208,6 +208,20 @@ CID-4 (`cid_apartment1_3`, `cid_apartment2_1`, `cid_floor13_1`, `cid_office_3`, 
 - **원인:** ① `rfuse1`/`rdmag`는 등속 직선 복도(`floor13_1`)에서 저여기 IMU가 `w_scale`보다 뒤처지며 미추종을 유발(`fl13 win20 +44~53%`). ② 비균등 FOE/TTL 검출은 정적·회전 선행·약한 강도·속도 연동·75% 균등 바닥+25% 보너스까지 8종 전부가 `office_3` FA(`0→5~54`)와 `win20`(`+17~105%`)을 악화시키고 리셋도 줄이지 못했다. 순수 Shi-Tomasi 최강 코너(`gftt.n=800, min_dist=8`)가 블러·시점 변화·MIH 재방문 재현성에서 이미 국소 최적이다.
 - **결론:** 단안+IMU+Wheel 파레토 경계 최종 확정. 해당 프로토타입 코드는 전부 원복했다.
 
+### 5.9 2026-12-31 `vi_apply()` 지역 스케일 보정 (`vi.realign_local=1`, opt-in 기본 `0`) 구현 및 검증
+
+- **동기 및 정량 실측:** 기준선(`ugv_base_sync`, `val_eskf_m3_a150`, `wb_par4_fix3_a150`)의 매 `vi realign` 직전 GT 스케일 감사 결과, `t > 30 s` 이후 모든 재정렬에서 과거 영역(`old`)은 이미 `0.96~1.03×` 미터 스케일인 반면 최근 10 s 창(`rec10s`)만 `1.09~1.35×`로 수축해 있었다. 전역 `vi_apply()`가 과거 영역까지 매번 함께 확대해 `prod_s = 1.30~1.80×` 누적 FA(`cid_office_3 s0` 3건, `wb apt1_3` 16건)를 유발함이 재확인됐다.
+- **구현 (`slam/system_vi.cpp`, `slam/system_async.cpp`, `slam/system_reloc.cpp`, `slam/system.{h,cpp}`, `slam/system_params.cpp`, `ctest 7/7`, `office1-4` 기본 `0` 바이트 동일):**
+  - `vi.realign_local=1` (기본 `0`): `"vi realign"` 시점(`lidar2d realign`/`vi init` 제외)에 정상 체크(`|log s| < vi.realign_min`) 이력(`vi_last_ok_t_`)이 있고 동결 가능한 과거 KF(+타 계보)가 `>= 20`개 이상이면, 최근 체크 창 시작 `t_act0 = kfs.front()->t`(단, 현재 프론티어 KF와 `>= 8`점 공시·`< 25 s` 이웃은 활성 집합에 포함) 이전 KF·맵점은 강체(`1.0×`, $X' = R_g X$)로 동결하고 활성 구간만 연속 앵커 $O = c(\text{kf}_{\text{anchor}})$ 기준 균일 Sim(3)($X' = s R_g X + (1-s) R_g O$)로 재스케일한다(양 블록 내부 재투영 오차 `0.000 px`, 경계 $C^0$ 연속, `sys.async=1` `bg_frame_t_` 핸드오버 정밀 합성).
+  - *기각 변종(코드 제거):* 드리프트 시작 시점 역추적(`vi_drift_start_t_`, 과거 20 s 과잉 확대로 `office_3 FA 25/292`), 5초 스무스 램프(`mode=2`, 램프 구간 내 인접 KF 간 스케일 불일치로 `wb apt1_3 FA 5/190, 17.7°`).
+- **전체 검증 결과 (`local=0` vs `local=1`, 동일 바이너리 대조):**
+  - **`wheel_bridge` (`fix=3`, `loop.scale_gate=0`, CID-4 `a150`):** **`rst 21→20`**, `cov 0.867→0.877`, **`ate6 0.280→0.236 m (−15.7% vs base, −21.6% vs sg25)`**, **`Loop FA 16/658 (2.4%) → 0/548 (0.0%, max 0.28 m / 3.2°)`**(`apt1_3` `ate6 0.269→0.145 m`, `FA 16/209→0/180`).
+  - **`wheel_bridge` 12런 쌍체 섭동 (`CID-4 × o0..2, s1, drop 5%, a150`, vs `wb_fix3 + sg25`):** **`FA 39/821 (4.75%, max 1.17 m) → 27/1,431 (1.89%, −60.2% FA율 · 루프 수 +74%, max 0.43 m)`**, **`ate6 0.295→0.264 m (−10.5%, med 0.264→0.203 m −23.1%)`**, `se3 0.336→0.316 m` (`office_3 o2_s1 FA 26/216→0/205`, `apt1_3 o2_s1 7/133→0/105`); 단 `rst 57→62`, `rpe1 5.49→6.95%`, `floor13_1 o1_s1 sd90 37.1%` 1건.
+  - **기본 UGV 21 (`a150`, 동일 바이너리; 11종 0-realign 바이트 동일, 발동 10종):** 가드(`>=20 KF`, `home1-1` `rst 0, ate6 0.132→0.120 m`) 포함 **`rst 27→25` (OpenLORIS 14/14 무리셋)**, **`ate6 gm 0.1494→0.1431 m (−4.2%)`**, `se3 0.1792→0.1736 m`, `|ls| 0.0449→0.0405`, 루프 `671→824 (+22.8%)`; 단 `rpe1 7.05→7.19%`, `sd90 7.09→8.34%`, `apt1_3` 다중 리셋 시퀀스 `FA 0/306→4/249`.
+  - **기본 UGV `s0` (10종):** 무리셋 장기 단일 시퀀스 3종 완승(`cid_office_3` `ate6 0.112→0.099 m, FA 3/126→0/118`; `cid_office_1` `ate6 0.129→0.109 m, FA 0/88`; `apt3_1` `ate6 0.064→0.056 m, FA 0/98`), 단 다중 리셋 `apt1_3 FA 0/156→5/75`·`apt2_1 ate6 0.101→0.195 m` 상충.
+  - **자식 프리셋 & UAV (`s0`):** `ugv_wheel_imu_stereo`(`office1-4`/`home1-3`)·`ugv_wheel_imu_lidar`(`office1-4`) 바이트 동일; UAV 16(`s0`) 15/16 동일 + `V1_03_difficult` **`rpe1 5.83→5.56%, rpe10 1.39→1.05% (−24.5%), ate6 0.136→0.115 m (−15.4%), rev90 0.180→0.150 m, FA 0/65 (0.0%)`**.
+- **판정:** 기본 프리셋(`ugv_wheel_imu_mono.cfg`/`uav_imu_mono.cfg`)은 `0` 유지(다중 리셋 `apt1_3` 상충). 장기 단일-계보 맵 및 `wheel_bridge` 운용 시 **`vi.realign_local=1`**을 권장 opt-in으로 제공한다(`loop.scale_gate=0.25` 없이도 누적 스케일 FA를 근본 제거하며 루프 재현율과 ATE를 동시 개선).
+
 ## 6. 신규·관련 옵션 (전부 기본 off, 기본값에서 출력 바이트 동일)
 
 세부 행은 [`options.md`](options.md).
@@ -218,6 +232,7 @@ CID-4 (`cid_apartment1_3`, `cid_apartment2_1`, `cid_floor13_1`, `cid_office_3`, 
 | `track.wheel_bridge_s`, `track.wheel_bridge_lap` | `0`, `50` | opt-in |
 | `track.wheel_bridge_par`, `track.wheel_bridge_fix` | `1.5`, `0` | opt-in (권장 조합: `s=3.0, par=4.0, tri=35, fix=3, loop.scale_gate=0.25`) |
 | `loop.scale_gate` | `0` | opt-in (`wheel_bridge` 조합 시 `0.25`로 FA `−25~100%`; 단독 기본 채택은 UGV 21·UAV 16 검증 기각) |
+| `vi.realign_local` | `0` | opt-in (§5.9: `1`=과거 영역 강체 유지 + 최근 체크 창 연속 앵커 지역 스케일 보정; 장기 단일-계보·`wheel_bridge` FA 근본 해소 및 ATE/루프 개선) |
 | `track.wheel_bridge_base`, `wheel_bridge_tri`, `wheel_bridge_noloop_s` | `0.08`, `65`, `0` | opt-in(정밀도 손실 억제 실패) |
 | `track.wheel_bridge_zmax` | `12` | 기각 |
 | `klt.retry_min`, `klt.accept_min`, `klt.accept_gate`, `klt.lost_keep/lost_min/lost_pred/lost_gate` | `0` 등 | 기각 |
@@ -230,7 +245,7 @@ CID-4 (`cid_apartment1_3`, `cid_apartment2_1`, `cid_floor13_1`, `cid_office_3`, 
    - **UGV 21 (`a150`, `val_sg25_ugv21_a150` vs `val_eskf_m3_a150`):** OpenLORIS 14/14 동일(`rst 0`, `FA 0/36`). 그러나 `cid_apartment2_1`에서 `t=203 s` 정상 루프+GBA를 기각해 이후 `vi realign 0.5211` 스케일 붕괴를 유발(`ate6 0.162→1.030 m`, `win20 0.138→1.044 m`, `FA 1/35→6/38`), UGV 21 전체 `win20 0.1125→0.3255 m`, FA `7/976(0.72%)→9/727(1.24%)` 악화. 완화값 `0.35`(`val_sg35_cid7_a150`)도 `apt2_1` 붕괴는 피했으나 CID-7 FA `7/919→11/914`(`office_1 4→5`, `office_3 0→4`)로 미개선.
    - **UAV 16 (`s0`, `val_sg25_uav16_s0` vs `val_sg_uav16_base`):** 15/16 동일(기본 FA 이미 `0/428`). 유일하게 발동한 `V1_03_difficult`에서 정상 루프 `86→29` 기각으로 `ate6 0.136→0.180 m (+32.4%)` 악화.
    - **결론:** 단독 기본 채택 부적합(`ugv_wheel_imu_mono.cfg`·`uav_imu_mono.cfg` 모두 `0` 유지). `wheel_bridge` 장기 맵 전용 동반 opt-in으로만 보관한다.
-3. **후속 검토 후보 — `vi_apply()` 과거 영역 비재스케일화:** 장기 단일-lineage 맵에서 `vi realign`이 이미 미터 스케일인 과거 KF까지 누적 확대하는 구조적 원인을 근본 제거하려면 PoseGraph/서브맵 경계 기반 지역 스케일 보정이 필요.
+3. **완료 (2026-12-31, §5.9) — `vi_apply()` 과거 영역 비재스케일화 (`vi.realign_local=1`):** 구현 및 UGV 21(`a150`/`s0`)·`wheel_bridge` 12런 섭동·자식 프리셋·UAV 검증 완료. 기본값 `0` opt-in 확정.
 
 ## 부록 A. DONE.md에서 이관한 상세 기록 (원문)
 

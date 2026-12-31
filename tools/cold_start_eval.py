@@ -27,7 +27,7 @@ RE_INIT_TRY = re.compile(
     r"scale ([0-9.eE+-]+), g ratio ([0-9.eE+-]+), bg ([0-9.eE+-]+) ([0-9.eE+-]+) ([0-9.eE+-]+), "
     r"rot rms ([0-9.eE+-]+) deg, cond ([0-9.eE+-]+), scale sig ([0-9.eE+-]+)"
 )
-RE_FC = re.compile(r"frame change at ([0-9.]+): ([^,]+), scale ([0-9.eE+-]+)")
+RE_FC = re.compile(r"frame change at ([0-9.]+): (.+?), scale ([0-9.eE+-]+)")
 RE_CHECK = re.compile(
     r"vi check at ([0-9.]+): status (-?\d+), (\d+) keyframes over ([0-9.]+) s, "
     r"scale ([0-9.eE+-]+), gravity ([0-9.eE+-]+) deg, g ratio ([0-9.eE+-]+), "
@@ -154,7 +154,7 @@ def analyze_run(rel, seq, dp):
     for ei in range(len(bounds) - 1):
         t0, t1 = bounds[ei], bounds[ei + 1]
         ep_fcs = [f for f in fcs if t0 < f[0] <= t1]
-        vi_inits = [f for f in ep_fcs if f[1] == "vi init"]
+        vi_inits = [f for f in ep_fcs if f[1].startswith("vi init")]
         realigns = [f for f in ep_fcs if "realign" in f[1]]
         end_reset = resets[ei] if ei < len(resets) else None
         quick_fail = (end_reset is not None and end_reset[2] <= 5)
@@ -179,10 +179,10 @@ def analyze_run(rel, seq, dp):
             if best_try and abs(best_try["t"] - ti) < 0.05:
                 ep_rec["cond"] = best_try["cond"]
                 ep_rec["rot_rms"] = best_try["rot_rms"]
-            first_ra_t = realigns[0][0] if realigns else t1
-            s0 = gt_scale_factor(t, P, Pg, ok, ti, min(ti + 5.0, first_ra_t))
-            s1 = gt_scale_factor(t, P, Pg, ok, ti + 15.0, min(ti + 25.0, first_ra_t))
-            ss = sim3_scale_seg(t, P, Pg, ok, ti, min(t1, first_ra_t))
+            next_fc_t = min([f[0] for f in ep_fcs if f[0] > ti + 1e-4], default=t1)
+            s0 = gt_scale_factor(t, P, Pg, ok, ti, min(ti + 5.0, next_fc_t))
+            s1 = gt_scale_factor(t, P, Pg, ok, ti + 15.0, min(ti + 25.0, next_fc_t))
+            ss = sim3_scale_seg(t, P, Pg, ok, ti, min(t1, next_fc_t))
             if math.isfinite(s0):
                 ep_rec["s_init_err"] = abs(math.log(s0))
             if math.isfinite(s1):

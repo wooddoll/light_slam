@@ -365,6 +365,10 @@ void System::vi_step()
                 vi_last_wcheck_ = 0.0;
             }
         }
+        if (p_.vi_realign_local) {
+            const double s_auth = (p_.wheel_realign_mode == 2 && p_.wheel_enable && has_wheel_) ? vi_last_wcheck_ : vi_last_check_;
+            if (s_auth > 0.0 && std::abs(std::log(s_auth)) < p_.vi_realign_min) vi_last_ok_t_ = t_now;
+        }
         if (p_.vi_gate) {
             // results/M3/vi_init.md (3c): the check scale follows the GT local scale (|log| p90 5 %),
             // its gravity does not (low excitation trades it against b_a), so gravity only screens
@@ -865,6 +869,115 @@ void System::vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs,
     vi_scale_ok_ = false;
     const double s = r.scale;
     const Mat3 Rg = r.R_gw;
+    const double t_now = bg_ctx_ ? bg_kf_t_ : cur_.t;
+    bool applied_local = false;
+    const bool is_vi_realign = (std::string(what) == "vi realign");
+    if (p_.vi_realign_local && vi_done_ && is_vi_realign && !kfs.empty()) {
+        const int active_lin = kfs.back()->lineage;
+        std::vector<KeyFrame *> all_kfs = map_.keyframes();
+        std::vector<KeyFrame *> lin_kfs;
+        bool has_other_lin = false;
+        lin_kfs.reserve(all_kfs.size());
+        for (KeyFrame *k : all_kfs) {
+            if (k->lineage == active_lin) lin_kfs.push_back(k);
+            else has_other_lin = true;
+        }
+        std::sort(lin_kfs.begin(), lin_kfs.end(), [](const KeyFrame *a, const KeyFrame *b) { return a->t < b->t; });
+        const double t_win0 = kfs.front()->t;
+        const bool has_ok_past = (vi_last_ok_t_ > 0.0) && !lin_kfs.empty() && (lin_kfs.front()->t < t_win0 - 1e-3);
+        if (!lin_kfs.empty() && (has_ok_past || has_other_lin)) {
+            double t_act0 = lin_kfs.front()->t;
+            if (has_ok_past) {
+                t_act0 = t_win0;
+                // Keep KFs recently covisible with the live frontier inside the uniform-scale active set.
+                KeyFrame *kf_cur = kfs.back();
+                for (const auto &cv : kf_cur->covis) {
+                    KeyFrame *kn = cv.first;
+                    if (kn && !kn->bad && kn->lineage == active_lin && cv.second >= 8 && (kf_cur->t - kn->t) < 25.0)
+                        t_act0 = std::min(t_act0, kn->t);
+                }
+            }
+            // Require >=20 frozen KFs so a tiny young stub is not frozen before scale settles.
+            size_t i0 = 0;
+            while (i0 < lin_kfs.size() && lin_kfs[i0]->t < t_act0 - 1e-6) i0++;
+            const size_t n_other_kfs = all_kfs.size() - lin_kfs.size();
+            if ((i0 + n_other_kfs) >= 20) {
+                const Vec3 O = lin_kfs[i0 < lin_kfs.size() ? i0 : 0]->T_cw.center();
+                const Vec3 dt_act = (1.0 - s) * (Rg * O);
+                std::unordered_set<KeyFrame *> act_kfs;
+                act_kfs.reserve(lin_kfs.size() * 2);
+                for (size_t i = i0; i < lin_kfs.size(); i++) act_kfs.insert(lin_kfs[i]);
+                const int n_frozen = (int)(all_kfs.size() - act_kfs.size());
+                const int n_act = (int)act_kfs.size();
+                for (KeyFrame *k : all_kfs) {
+                    const Mat3 R_new = k->T_cw.R * Rg.transpose();
+                    if (act_kfs.count(k)) {
+                        k->T_cw = SE3(R_new, s * k->T_cw.t - R_new * dt_act);
+                        if (k->has_imu) k->v = s * (Rg * k->v);
+                    } else {
+                        k->T_cw = SE3(R_new, k->T_cw.t);
+                        if (k->has_imu) k->v = Rg * k->v;
+                    }
+                }
+                viz_force_full_map_ = true;
+                for (MapPoint *p : map_.points()) {
+                    if (p->bearing_only) {
+                        p->X = (Rg * p->X).normalized();
+                        p->normal = Rg * p->normal;
+                        for (auto &d : p->descs) d.n = Rg * d.n;
+                        continue;
+                    }
+                    KeyFrame *ref = (p->ref && !p->ref->bad) ? p->ref : nullptr;
+                    if (!ref) {
+                        for (const auto &ob : p->obs) {
+                            if (ob.first && !ob.first->bad && (!ref || ob.first->t < ref->t)) ref = ob.first;
+                        }
+                    }
+                    const bool is_act_mp = ref ? (act_kfs.count(ref) > 0) : (p->lineage == active_lin);
+                    if (is_act_mp) {
+                        p->X = s * (Rg * p->X) + dt_act;
+                        p->min_dist *= s;
+                        p->max_dist *= s;
+                        for (auto &d : p->descs) d.n = Rg * d.n, d.dist *= s;
+                    } else {
+                        p->X = Rg * p->X;
+                        for (auto &d : p->descs) d.n = Rg * d.n;
+                    }
+                    p->normal = Rg * p->normal;
+                }
+                for (auto &c : cands_) {
+                    c.X = s * (Rg * c.X) + dt_act;
+                    c.normal = Rg * c.normal;
+                    c.min_dist *= s;
+                    c.max_dist *= s;
+                }
+                for (size_t i = 0; i < kfs.size(); i++) {
+                    kfs[i]->has_imu = true;
+                    kfs[i]->v = Rg * r.v[i];
+                    kfs[i]->bg = r.bg, kfs[i]->ba = r.ba;
+                }
+                if (bg_ctx_) {
+                    bg_frame_s_ *= s;
+                    bg_frame_R_ = Rg * bg_frame_R_;
+                    bg_frame_t_ = s * (Rg * bg_frame_t_) + dt_act;
+                    bg_frame_change_ = true;
+                } else {
+                    auto pose_act = [&](SE3 &T) {
+                        const Mat3 R = T.R * Rg.transpose();
+                        T = SE3(R, s * T.t - R * dt_act);
+                    };
+                    pose_act(cur_.T_cw);
+                    pose_act(last_.T_cw);
+                    vel_.t *= s;
+                    gb_R_wb_ = Rg * gb_R_wb_;
+                }
+                out_->event("vi realign local: %d frozen, %d active (act %.1f s, s %.4f)\n",
+                            n_frozen, n_act, std::max(0.0, t_now - t_act0), s);
+                applied_local = true;
+            }
+        }
+    }
+    if (!applied_local) {
     auto pose = [&](SE3 &T) { T = SE3(T.R * Rg.transpose(), s * T.t); };
     const bool scope_lin = p_.vi_realign_lineage && !kfs.empty();
     const int active_lin = scope_lin ? kfs.back()->lineage : 0;
@@ -923,6 +1036,7 @@ void System::vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs,
         // the foreground's frames follow at the hand-over
         bg_frame_s_ *= s;
         bg_frame_R_ = Rg * bg_frame_R_;
+        bg_frame_t_ = s * (Rg * bg_frame_t_);
         bg_frame_change_ = true;
     } else {
         pose(cur_.T_cw);
@@ -930,8 +1044,13 @@ void System::vi_apply(const ViInitResult &r, const std::vector<KeyFrame *> &kfs,
         vel_.t *= s;  // relative motion: rotation unchanged
         gb_R_wb_ = Rg * gb_R_wb_;
     }
-    const double t_now = bg_ctx_ ? bg_kf_t_ : cur_.t;
-    if (!vi_done_) vi_init_t_ = t_now;
+    }
+    if (!vi_done_) {
+        vi_init_t_ = t_now;
+        vi_last_ok_t_ = -1.0;
+    } else if (p_.vi_realign_local && applied_local) {
+        vi_last_ok_t_ = t_now;
+    }
     vi_done_ = true;
     vi_next_check_ = t_now + p_.vi_check_s;
     if (std::string(what) == "vi init" && prev_map_.n_keyframes() > 0) discard_prev_map();

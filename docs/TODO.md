@@ -12,15 +12,9 @@
 
 이미 구현·완료(`DONE.md`)됐으나 알려진 결함이 남아 있거나, 기대와 다르게 결과가 나와 구현 버그 점검 또는 개선이 필요한 항목이다.
 
-- [~] **`[개선 완료 · 잔여: ep>=1 고동적 리셋 직후 스케일 tail]` Cold-start / 재정렬 한계 ([`docs/cold_start.md` §12.4, §13](cold_start.md)):**
-  - **2026-12-29 해소 ([`config/uav_imu_mono.cfg`](../config/uav_imu_mono.cfg) 채택, [`docs/DONE.md`](DONE.md) 참조):** `tools/cold_start_eval.py`(`ep=0` vs `ep>=1` 분리 + `vi check`/`realign` GT 감사) 구축, `vi.init_map_huber=3.0` + `vi.check_map_ba=1` 채택으로 UAV 66회(`16+50`) 오중력 경보 **`19→0건 (0.0%, n=1,111)`**, 리셋 **`42→37 (−11.9%)`**, Loop FA **`0/2,398 (0.0%)`**, 섭동 50회 `ate6 −3.8%`·`se3 −3.7%`·`rev90 −7.9%`·`vi check p90 −19.2%` 달성(자식 `uav_imu_stereo` 회귀 0, `ugv_wheel_imu_mono` 현행 유지·바이트 동일). 저가속 비휠 로봇(§13 #4) 및 Local BA 고정 KF 구속(§13 #3) 원인·경계 확정.
-  - **잔여:** `ep>=1`(reset 직후 `rot_rms≥0.4°` 짧은 창) 잔여 스케일 tail(`|ls|_init p90 ~21%`; `ep=0`은 `p50 1.2~1.3% / p90 4.0~4.2%`).
 - [~] **`[개선 완료 · 잔여: office1-2/4/5 lidar2d.ba 저속 구간 튜닝]` `lidar2d.enable=1` 정지 노이즈 · 바닥/문턱 피치 게이트:**
   - **2026-12-29 해결 ([`config/ugv_wheel_imu_lidar.cfg`](../config/ugv_wheel_imu_lidar.cfg) 채택, [`docs/DONE.md`](DONE.md) 참조):** `lidar2d.zupt_gate=1` + `lidar2d.max_tilt_dps=15` 구현·채택으로 OpenLORIS 14종 `rst 0`, Loop FA `0/15 (0.0%)`, `mean_ate6 0.0971→0.0826 m (−14.9%; BASE_mono 0.0940 m 대비 −12.1% 역전)`, `sim3 sdrift90 6.22→3.97% (−36.2%)` 달성(`home1-3` `rpe1 15.81→12.12%, ate6 0.247→0.140 m, sc 1.173→1.051`, `home1-1` `0.196→0.132 m`).
   - **잔여:** `office1-2`(`rpe1 9.17%, ate6 0.047 m`)·`office1-4`(`6.06%, 0.033 m`)·`office1-5`(`5.43%, 0.032 m`)의 저속 주행 구간 `lidar2d.ba` 잔여 열화(소형 스텝 `lidar2d_ba` 최소 이동 거리 게이트 검토).
-- [~] **`[한계 확정 · 권장 opt-in 정제 완료]` CID-SIMS 잔여 `tracking lost` (`sys.async=0` 9종 `rst 32` / 로컬 7종 `26`, `cov 0.900`, `ate6 0.132 m`, FA `4/637`):** 전체 조사 기록은 [`cid_tracking_lost.md`](cid_tracking_lost.md).
-  - **2026-12-30 규명 및 정제 (§5.7~§5.8):** ① 위기 프레임 KLT 이탈의 80.5%가 `fb > 0.5 px`이고 그중 **67.8%가 `> 2.0 px` 블러 오수렴**임을 실측(`klt.hi_fb_px=0.9/1.5` 기각 → 단안 KLT는 `winhi21`이 물리적 한계), ② `wheel_bridge` FA 군집의 진짜 원인이 장기 맵에서의 반복 `vi realign` 전역 재스케일 누적(`1.9~2.4×`)임을 규명하고 **`loop.scale_gate=0.25`**로 FA를 기준선 대비 `−25~38%`(`s0` `0/265`)까지 차단, ③ **`track.wheel_bridge_fix=3`**(`create_points(kf2)` 누수 차단 + `kf2` 동기 백엔드)으로 `apt2_1` 붕괴/열화 완화, ④ `vi realign` 휠-IMU 융합·가변 감쇠 및 비균등 FOE/TTL GFTT 8종까지 전부 기각·원복하여 단안+IMU+Wheel 파레토 경계 최종 확정(기본값 `track.wheel_bridge_s=0` 불변; 권장 opt-in `s=3.0, par=4.0, tri=35, fix=3, loop.scale_gate=0.25`).
-  - **잔여 후속:** ① 능동 깊이/스테레오 결합(`hw.depth=tof`, `hw.lidar=2d`)으로 단안 블러 한계 우회, ② `vi_apply()` 지역 스케일 보정 검토([`cid_tracking_lost.md`](cid_tracking_lost.md) §7; `loop.scale_gate=0.25` 단독 채택은 UGV 21 `apt2_1` 붕괴 및 UAV 16 `V1_03` `+32%` 악화로 기각 완료).
 
 ---
 

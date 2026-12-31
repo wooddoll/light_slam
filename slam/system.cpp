@@ -1665,6 +1665,7 @@ void System::reset(const std::string &reason)
     vi_last_realign_t_ = -1e18;
     vi_realign_count_ = 0;
     vi_last_realign_ls_ = 0.0;
+    vi_last_ok_t_ = -1.0;
     last_flow_p90_ = 0.0;
     klt_inl_prev1_ = -1;
     klt_inl_prev2_ = -1;

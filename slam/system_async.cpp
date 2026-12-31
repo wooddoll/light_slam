@@ -152,6 +152,7 @@ void System::launch_bg(KeyFrame *kf)
     bg_n_kfs0_ = map_.n_keyframes();
     bg_frame_s_ = 1.0;
     bg_frame_R_ = Mat3::Identity();
+    bg_frame_t_.setZero();
     bg_frame_change_ = false;
     bg_lidar_reset_ = false;
     bg_frame_what_.clear();
@@ -211,13 +212,16 @@ void System::bg_handover(double t)
     const bool kf_ok = kf && !kf->bad;
     const double s = bg_frame_s_;
     const Mat3 Rg = bg_frame_R_;
+    const Vec3 bt = bg_frame_t_;
+    const bool has_bt = bt.squaredNorm() > 0.0;
     const SE3 T0i = bg_kf_T0_.inv();
     auto fix = [&](SE3 &T) {
         if (kf_ok) {
             const SE3 rel = T * T0i;
             T = SE3(rel.R, s * rel.t) * kf->T_cw;
         } else if (bg_frame_change_) {
-            T = SE3(T.R * Rg.transpose(), s * T.t);
+            const Mat3 R = T.R * Rg.transpose();
+            T = SE3(R, has_bt ? Vec3(s * T.t - R * bt) : Vec3(s * T.t));
         }
     };
     fix(last_.T_cw);
@@ -240,7 +244,7 @@ void System::bg_handover(double t)
         eskf_.reset();
         svo_sharp_valid_ = false;
         if (p_.klt_revive > 0) {
-            for (Vec3 &X : klt_kf_X_) X = s * (Rg * X);
+            for (Vec3 &X : klt_kf_X_) X = has_bt ? Vec3(s * (Rg * X) + bt) : Vec3(s * (Rg * X));
         }
         out_->event("frame change at %.6f: %s (async hand-over, keyframe %.6f), scale %.4f\n", t, bg_frame_what_.c_str(),
                     kf ? kf->t : -1.0, s);

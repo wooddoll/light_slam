@@ -172,6 +172,7 @@ void SystemParams::declare(Config *c)
     c->declare("vi.realign_keep_g", "0", "vi.realign: keep the current gravity, re-solve velocities and scale with it (1 = on; 2 = only when that scale agrees with the check within vi.realign_agree)");
     c->declare("vi.realign_grav", "5", "vi.realign: check gravity error below this (deg)");
     c->declare("vi.realign_lineage", "0", "M7 §8.25: scope vi_apply scale to the active submap lineage only, keeping merged old submaps rigid (1 = on)");
+    c->declare("vi.realign_local", "0", "regional vi_apply scale: keep confirmed past KFs/MPs rigid and scale only the recent check window around a continuous anchor (0 = global, 1 = on)");
     c->declare("vi.realign_cool_s", "0", "vi.realign: minimum seconds after the previous vi realign before another may fire (0 = off)");
     c->declare("vi.realign_max", "0", "vi.realign: maximum number of vi realigns per map (0 = unlimited)");
     c->declare("vi.realign_damp_rep", "1.0", "vi.realign: damping exponent in (0, 1] for a realign that repeats the previous realign's direction (1.0 = no extra damping)");
@@ -956,6 +957,7 @@ SystemParams SystemParams::from(const Config &c)
     p.vi_realign_grav = c.num("vi.realign_grav");
     p.vi_realign_keep_g = c.integer("vi.realign_keep_g");
     p.vi_realign_lineage = c.integer("vi.realign_lineage") != 0;
+    p.vi_realign_local = c.integer("vi.realign_local") != 0;
     p.vi_realign_cool_s = std::max(0.0, c.num("vi.realign_cool_s"));
     p.vi_realign_max = std::max(0, c.integer("vi.realign_max"));
     p.vi_realign_damp = c.num("vi.realign_damp");

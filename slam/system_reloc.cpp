@@ -215,6 +215,11 @@ bool System::try_reloc_prev(bool from_uninit_map, const cv::Mat *img)
         vi_last_check_ = 0;
         vi_last_wcheck_ = 0;
         vi_scale_ok_ = false;
+        vi_last_ok_t_ = -1.0;
+        if (vi_done_) {
+            for (KeyFrame *mk : map_.keyframes())
+                if (mk->t > vi_last_ok_t_) vi_last_ok_t_ = mk->t;
+        }
         vi_check_after_t_ = cur_.t;
         vi_next_check_ = cur_.t + std::max(p_.vi_check_s, p_.vi_init_s);
         zupt_since_ = -1;
@@ -507,6 +512,11 @@ bool System::try_reloc_submap(const cv::Mat *img, bool from_uninit_map)
             vi_last_check_ = 0;
         vi_last_wcheck_ = 0;
             vi_scale_ok_ = false;
+            vi_last_ok_t_ = -1.0;
+            if (vi_done_) {
+                for (KeyFrame *mk : map_.keyframes())
+                    if (mk->t > vi_last_ok_t_) vi_last_ok_t_ = mk->t;
+            }
             vi_check_after_t_ = cur_.t;
             vi_next_check_ = cur_.t + std::max(p_.vi_check_s, p_.vi_init_s);
             zupt_since_ = -1;
@@ -658,6 +668,7 @@ void System::try_merge_submaps(KeyFrame *kf)
                 if (bg_ctx_) {
                     bg_frame_s_ *= s_on;
                     bg_frame_R_ = R_on * bg_frame_R_;
+                    bg_frame_t_ = s_on * (R_on * bg_frame_t_) + t_on;
                     bg_frame_change_ = true;
                     bg_frame_what_ = "submap merge";
                 } else {
