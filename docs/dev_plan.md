@@ -246,9 +246,9 @@ DSP 위 FreeRTOS 환경에서 전경(High, 30 Hz, IDM)과 Local BA/Pose Graph(Mi
   - OpenLORIS 저속 구간(`office1-*` KF 스텝 64–100% `< 0.15 m`)의 5 cm 복셀 양자화 노이즈 누적을 해소하기 위해 `imu->chain`을 최대 `2.5 s`·회전 `≤ 0.52 rad(≈30°)` 내에서 역추적해 평면 변위 `≥ 0.15 m`인 최근접 LiDAR KF 쌍에 인자를 주입(`0` 기본 시 바이트 동일). OpenLORIS 14종 `sys.async=0` (`rst 0, FA 0/18, rpe1 6.93→6.66%, ate6 0.0480→0.0453 m, sd90 5.88→3.99%`) 및 `sys.async=1(sim_ms=150)` (`rst 0, FA 0/32, rpe5 3.93→3.40%, ate6 0.0456→0.0417 m, se3 0.0759→0.0682 m`) 전 지표 개선 확인(`docs/DONE.md` 참조).
 - **ToF / RGB-D 능동 깊이 주입 (`hw.depth=tof|rgbd`):**
   - `Features::depth` 공통 인터페이스를 Sparse Stereo와 그대로 공유한다. `T_cam_tof` 기반 근거리(`0.3~3.5 m`) 깊이 투영으로 **1-KF 미터 초기화(`initialize_stereo` 경로 재사용), 즉시 3D 점 생성, BA 깊이/가상시차 잔차**를 연결하며, 원거리·유리 반사·무효 깊이 픽셀은 기존 단안 삼각측량으로 자동 폴백한다. 구현 후 `uav_imu_mono_tof.cfg` · `ugv_wheel_imu_tof.cfg` 실측/모의 검증을 수행한다.
-- **`kf.decouple` 근본 수정 (Local BA 자유 KF 창 크기 기반 동적 KF 삽입):**
-  - 기존 `kf.decouple=1`은 `UZH forward_7`에서 KF 빈도가 `17→7/s`로 줄며 Local BA 자유 KF가 `15→5`로 축소돼 `sdrift90 73%` 붕괴를 유발했다.
-  - 단순 시간(`kf.dc_max_s`)·비율 조건 대신 **현재 Local BA 공시 자유 KF 수(`n_free < ba.max_free` 임계) 및 기선/시차 하한**을 KF 승격 조건에 직접 연동해, 정적·저속 구간에서는 BA 부하를 30~50% 절감하면서도 고속 구간에서는 Local BA 창을 꽉 채워 붕괴를 원천 차단한다.
+- **[완료 2026-12-31] `kf.decouple` 근본 수정 (`kf.dc_min_covis=15`, `uav_imu_mono.cfg` 채택 — `stereo`/`tof` 상속, UGV는 `0` 유지):**
+  - 기존 `kf.decouple=1`은 `ref_kf_->n_tracked(3)` 하향 래칫과 공시성 미검증으로 `UZH forward_7` 등에서 `ba_free` 축소·정확도 붕괴를 유발했다. `need_keyframe_dc()`에 현재 프레임과 ≥15개 추적 점을 공유하는 활성 KF 수 하한 `kf.dc_min_covis` 및 기하/복구 가드(`kf.dc_max_base`, `kf.dc_max_rot`, `kf.dc_last_ratio`, `kf.dc_no_gap_rec`, 기본 `0`)를 추가해 검증했다.
+  - `kf.dc_min_covis=15` 적용 시 UAV 16 Mono(s0: `rst 4→4, rpe1 −2.3%, ate6 −8.3%, kf −17.8%, lm_ms −22.0%`), UAV 16 Stereo(s0: `rst 1→1`, EuRoC 11/11 무리셋, `ate6 −1.0%, sd90_max 3.3→2.6%, kf −22.9%, lm_ms −28.4%`), UAV 16 Mono Async(a150: `rst 6→5`, UZH 5/5 무리셋, `ate6 −9.7%, waits −8.8%`), UAV 섭동 50(`rst 34→33, 5/5 rpe1 win, ate6 −8.1%, kf −16.9%`, 98회 누적 Loop FA `0/2,744`) 전면 개선으로 UAV 프리셋 채택; UGV는 OpenLORIS 14에서 `home1-3` 리셋 `0→1`로 기본 `0` 유지(`docs/DONE.md` 참조).
 
 ---
 

@@ -812,7 +812,48 @@ bool System::need_keyframe() const
 bool System::need_keyframe_dc() const
 {
     if (cur_.id - last_kf_frame_ >= p_.kf_max_frames || n_inliers_ < p_.kf_dc_min) return true;
+    if (p_.kf_dc_no_gap_rec && p_.vi_ba_gap_rec_s > 0.0 && vi_gap_rec_until_ > 0.0 && cur_.t <= vi_gap_rec_until_) return true;
     if (p_.kf_dc_max_s > 0.0 && last_kf_ && !last_kf_->bad && cur_.t - last_kf_->t >= p_.kf_dc_max_s) return true;
+    if (p_.kf_dc_max_base > 0.0 || p_.kf_dc_max_rot > 0.0) {
+        if (!last_kf_ || last_kf_->bad) return true;
+        if (p_.kf_dc_max_base > 0.0) {
+            const double b = (cur_.T_cw.center() - last_kf_->T_cw.center()).norm() / std::max(1e-6, last_kf_->median_depth());
+            if (b >= p_.kf_dc_max_base) return true;
+        }
+        if (p_.kf_dc_max_rot > 0.0) {
+            const Mat3 dR = cur_.T_cw.R * last_kf_->T_cw.R.transpose();
+            const double c = std::max(-1.0, std::min(1.0, 0.5 * (dR.trace() - 1.0)));
+            const double rot_deg = std::acos(c) * (180.0 / M_PI);
+            if (rot_deg >= p_.kf_dc_max_rot) return true;
+        }
+    }
+    if (p_.kf_dc_min_covis != 0 || p_.kf_dc_last_ratio > 0.0) {
+        const int target_covis = p_.kf_dc_min_covis < 0 ? p_.ba.max_free : p_.kf_dc_min_covis;
+        std::vector<int> cnt;
+        int n_covis = 0;
+        int shared_last = 0;
+        const long last_id = (last_kf_ && !last_kf_->bad) ? last_kf_->id : -1;
+        for (size_t i = 0; i < cur_.mps.size(); i++) {
+            const MapPoint *p = cur_.mps[i];
+            if (!p || p->bad || cur_.outlier[i]) continue;
+            for (const auto &o : p->obs) {
+                const KeyFrame *k = o.first;
+                if (!k || k->bad) continue;
+                if (k->id == last_id) shared_last++;
+                if (target_covis > 0) {
+                    const size_t id = (size_t)k->id;
+                    if (id >= cnt.size()) cnt.resize(id + 64, 0);
+                    if (++cnt[id] == 15) n_covis++;
+                }
+            }
+        }
+        if (target_covis > 0 && n_covis < target_covis) return true;
+        if (p_.kf_dc_last_ratio > 0.0) {
+            if (!last_kf_ || last_kf_->bad) return true;
+            const int last_n = last_kf_->n_tracked(1);
+            if (shared_last < p_.kf_dc_last_ratio * last_n) return true;
+        }
+    }
     if (p_.kf_dc_min_cells > 0 && cur_.f) {
         uint64_t occ = 0;
         int n_occ = 0;
@@ -827,6 +868,7 @@ bool System::need_keyframe_dc() const
         }
         if (n_occ < p_.kf_dc_min_cells) return true;
     }
+    if (p_.kf_dc_ratio <= 0.0) return false;
     const int min_obs = map_.n_keyframes() <= 2 ? 2 : 3;
     const int ref_n = ref_kf_ ? ref_kf_->n_tracked(min_obs) : 0;
     return n_inliers_ < p_.kf_dc_ratio * ref_n;

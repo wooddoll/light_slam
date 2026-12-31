@@ -133,6 +133,11 @@ struct SystemParams {
     int kf_dc_min = 80;
     double kf_dc_max_s = 0.0;    // kf.decouple: max time between keyframes (s; 0 = off)
     int kf_dc_min_cells = 0;     // kf.decouple: min occupied 8x6 grid cells of tracked inliers (0 = off)
+    int kf_dc_min_covis = 0;     // kf.decouple: min live KFs sharing >=15 inliers with cur_ (-1 = ba.max_free; 0 = off)
+    double kf_dc_max_base = 0.0; // kf.decouple: max baseline / median_depth from last_kf before forcing KF (0 = off)
+    double kf_dc_max_rot = 0.0;  // kf.decouple: max rotation (deg) from last_kf before forcing KF (0 = off)
+    double kf_dc_last_ratio = 0.0; // kf.decouple: min shared inliers with last_kf / last_kf->n_tracked(1) (0 = off)
+    bool kf_dc_no_gap_rec = false; // kf.decouple: disable KF skip while VI gap recovery is active (0 = off)
     int tri_neighbors = 20;
     double tri_min_parallax_deg = 1.0;
     double tri_min_baseline = 0.03, tri_min_baseline_starved = 0.01;

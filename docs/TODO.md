@@ -29,7 +29,7 @@
   - *연속 루프 Coalescing + `gba_dirty_` 누적:* `pg_.add_loop_edge()`/`optimize()`는 즉시 반영하고, GBA 발동만 `debounce_s`(1~2 s) / `max_wait_s`(3 s) 동안 지연해 연속 루프의 `(kf, inliers)`를 `pending_gba_loops_`에 전량 투입; `gba_running_` 중 도착한 루프도 `gba_dirty_`로 누적해 commit 직후 1회 추가 실행.
 - [ ] **1-core DSP KF 절감 보조 기법 (`dev_plan.md` §2.12 #2~3):**
   - *취소형 1-프레임 지연 + Look-behind (`t-1` 승격):* 위기 조건(`n_inliers < klt.min`, 프레임 드롭, 급회전) 외 `klt==1` 시 `t+1` 회복 여부 확인 후 취소 또는 `t-1`/`t` 중 선명 프레임 승격.
-  - *T2 최소 간격(Cooldown) + 급락 예외:* T2 직후 3~4프레임(≈0.1 s) 동안 위기 조건 외 KF 생성 억제. *(1순위 `kf.decouple` 근본 수정은 §3 참조.)*
+  - *T2 최소 간격(Cooldown) + 급락 예외:* T2 직후 3~4프레임(≈0.1 s) 동안 위기 조건 외 KF 생성 억제. *(1순위 `kf.decouple` 공시 창 가드 `kf.dc_min_covis=15`는 2026-12-31 완료·UAV 채택, [`docs/DONE.md`](DONE.md) 참조.)*
 - [ ] **`vi_ms` / `loop_ms` 유휴 양보(Yielding) (`dev_plan.md` §2.11):**
   - `sys.async=1`에서 직전 프레임 대기 발생 또는 `n_inliers / klt_seed_n_` 저하 시 `loop_step`과 비필수 `vi_check`를 1 KF 연기해 p99 tail latency 억제.
 - [ ] **`KeyFrame` 단위 `free2` 에피폴라 격자 캐시 (`dev_plan.md` §2.11):**
@@ -39,7 +39,7 @@
 
 ## 3. 진행 중 단기 작업 (`handoff.md` §8 인계 우선순위)
 
-- [ ] **`kf.decouple` 근본 수정 검토:** stereo UZH `forward_7` 붕괴(`sdrift90` 73%, KF 17→7/s로 local BA 자유 KF 15→5 축소; GBA·루프·병합 꺼도 51.7%) 및 UGV 악화로 현행 UAV/stereo 프리셋은 `kf.decouple=0` 유지. 재도전 시 local BA 창 크기 기반 KF 조건 검토.
+*(현재 미해결 단기 인계 항목 없음 — `kf.decouple` 공시 창 기반 근본 수정(`kf.dc_min_covis=15`, UAV 채택 · UGV opt-in 유지)은 2026-12-31 완료, [`docs/DONE.md`](DONE.md) 참조.)*
 
 ---
 
