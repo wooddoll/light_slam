@@ -35,6 +35,14 @@
 - [ ] **`KeyFrame` 단위 `free2` 에피폴라 격자 캐시 (`dev_plan.md` §2.11):**
   - `Matcher::search_triangulation`의 `32×32` 격자를 매 이웃 호출마다 재구성하지 않고 `KeyFrame`에 1회 캐시(관측 추가 시 `k2.mps[j]`만 스킵).
 
+### 2.3 아키텍처 재조립 — ESKF 척추 + 모드별 Primary Backbone (`dev_plan.md` §2.15, Phase 2)
+*(현행 §2.1~2.2 구성요소 완성·검증 후 착수. 기존 `eskf`, `lidar2d`, `mih`, `pnp4dof`, `pose_graph`, `ba_kernel`, `Features::depth`를 그대로 재사용해 재조립한다.)*
+- [ ] **L0 ESKF 척추 승격 (`slam/eskf.{h,cpp}`):** `odom` 출력 주기를 외수용 센서 주기와 분리; 이방성 2D 포즈 갱신(`x, y, yaw, Λ`) 및 비동기 지연 측정 반영용 상태 버퍼 추가.
+- [ ] **모드별 Primary Frontend 분리 (`sys.mode`):**
+  - `lidar2d_primary`: ESKF(200 Hz) + 2D LiDAR(10 Hz) 메인, Mono는 1~2 Hz MIH/2-pt PnP Kidnap Recovery · 루프 교차검증 · `min_eig_xy` 퇴화 보조 전용으로 경량화(30 Hz KLT/Visual LBA off). OpenLORIS 14종 + Kidnap 시나리오로 현행 `ugv_wheel_imu_lidar.cfg` 대비 정확도·연산량·IDM 정량 대조.
+  - `rgbd_primary`: Sparse RGB-D VO(10~30 Hz 가변) + 저텍스처 경량 Depth 평면/TSDF 보조, 단안 전용 스케일 초기화/재정렬/`Sim3` 비활성화. 현행 `ugv_wheel_imu_tof.cfg` 대비 정량 대조.
+  - `vio_primary` / `vio_lidar_tight`: Phase 1 기준선과 바이트 동일 유지.
+
 ---
 
 ## 3. 진행 중 단기 작업 (`handoff.md` §8 인계 우선순위)

@@ -20,6 +20,7 @@
   1. **실패하지 않는다.** 약간의 지연이나 정확도 손실은 감수하지만, BA 발산이나 추적 붕괴처럼 SLAM으로서 가치가 사라지는 상황은 절대 피한다. 모든 설계·채택 판단에서 정확도 개선보다 실패 방지를 먼저 본다. 발산 징후는 감지해서 안전한 쪽으로 물러나야 하며(이전 해 유지, 갱신 거부, 게이트된 재초기화), 침묵 실패는 허용하지 않는다.
   2. **결과가 비슷하면 비용 효율이 좋은 쪽을 택한다.** ablation 판정에서 정확도 차이가 노이즈 범위 안이면 연산량·메모리가 적은 구성을 채택한다.
   3. **필요 메모리를 작게 유지한다.** DSP에서는 내부 데이터 메모리(IDM, on-chip SRAM)를 최대한 활용하는 편이 단순 연산 속도보다 전체 효율에 유리한 경우가 많다. 그래서 작업 집합(활성 서브맵, BA 문제, 점·descriptor 저장)의 크기 상한을 설계 단계에서 정하고, 같은 정확도라면 메모리가 작은 표현과 구조를 고른다.
+- **멀티센서 아키텍처 진화 전략 (2026-12-31, 상세 §2.15):** 현행 1단계(M0~M7 및 잔여 기능 완성)는 `IMU + Mono [+ Wheel]` VIO 파이프라인을 중심으로 각 센서·커널 구성요소를 개별 완성·검증한다. 구성요소가 모두 갖춰진 2단계에서는 기존 모듈을 재사용해 **ESKF 척추(출력 주기 분리) + HW/동역학별 Primary 백본 선택 + 공통 4-DoF 백엔드** 구조로 재조립한다.
 
 ---
 
@@ -130,7 +131,7 @@ ORB 코너를 장기 KLT로 억지 추적하거나, KLT 코너로 재방문 매�
 - **비활성 KF 압축:** 활성 서브맵 밖의 과거 KF는 원본 이미지를 즉시 폐기하고 `(pose, multi-desc MapPoint, 공시 링크)`만 보관한다.
 
 ### 2.7 착탈식 이종 센서 결합: 30 Hz 카메라 + 10 Hz 2D LiDAR 동작 설계
-단안 VIO 파이프라인의 80% 이상을 유지하면서 이종 주기 센서(예: 카메라 30 Hz, IMU 200 Hz, 2D LiDAR 10 Hz)를 착탈식으로 결합한다. **30 Hz VIO가 고주파 연속 포즈(`odom`)와 스캔 보정을 맡고, 10 Hz 2D LiDAR가 절대 미터 스케일과 평면 기하 앵커를 맡는 비동기 역할 분담**을 원칙으로 한다.
+단안 VIO 파이프라인의 80% 이상을 유지하면서 이종 주기 센서(예: 카메라 30 Hz, IMU 200 Hz, 2D LiDAR 10 Hz)를 착탈식으로 결합한다. **30 Hz VIO가 고주파 연속 포즈(`odom`)와 스캔 보정을 맡고, 10 Hz 2D LiDAR가 절대 미터 스케일과 평면 기하 앵커를 맡는 비동기 역할 분담**을 원칙으로 한다. *(2026-12-31 참고: 본 절은 고성능 고정밀 모드 `vio_lidar_tight`에 해당하며, 1-core DSP 저연산 UGV용 `lidar2d_primary` 재조립 계획은 §2.15를 참조한다.)*
 
 - **전처리 (동기화 및 스캔 왜곡 보정, Deskewing):**
   - 10 Hz 2D LiDAR는 1회전에 100 ms(카메라 3프레임)가 걸려 이동·제자리 회전 중 모션 왜곡이 발생한다.
@@ -249,6 +250,68 @@ DSP 위 FreeRTOS 환경에서 전경(High, 30 Hz, IDM)과 Local BA/Pose Graph(Mi
 - **[완료 2026-12-31] `kf.decouple` 근본 수정 (`kf.dc_min_covis=15`, `uav_imu_mono.cfg` 채택 — `stereo`/`tof` 상속, UGV는 `0` 유지):**
   - 기존 `kf.decouple=1`은 `ref_kf_->n_tracked(3)` 하향 래칫과 공시성 미검증으로 `UZH forward_7` 등에서 `ba_free` 축소·정확도 붕괴를 유발했다. `need_keyframe_dc()`에 현재 프레임과 ≥15개 추적 점을 공유하는 활성 KF 수 하한 `kf.dc_min_covis` 및 기하/복구 가드(`kf.dc_max_base`, `kf.dc_max_rot`, `kf.dc_last_ratio`, `kf.dc_no_gap_rec`, 기본 `0`)를 추가해 검증했다.
   - `kf.dc_min_covis=15` 적용 시 UAV 16 Mono(s0: `rst 4→4, rpe1 −2.3%, ate6 −8.3%, kf −17.8%, lm_ms −22.0%`), UAV 16 Stereo(s0: `rst 1→1`, EuRoC 11/11 무리셋, `ate6 −1.0%, sd90_max 3.3→2.6%, kf −22.9%, lm_ms −28.4%`), UAV 16 Mono Async(a150: `rst 6→5`, UZH 5/5 무리셋, `ate6 −9.7%, waits −8.8%`), UAV 섭동 50(`rst 34→33, 5/5 rpe1 win, ate6 −8.1%, kf −16.9%`, 98회 누적 Loop FA `0/2,744`) 전면 개선으로 UAV 프리셋 채택; UGV는 OpenLORIS 14에서 `home1-3` 리셋 `0→1`로 기본 `0` 유지(`docs/DONE.md` 참조).
+
+### 2.15 차세대 멀티센서 아키텍처 재편 계획: ESKF 척추 + 모드별 Primary Backbone (2026-12-31)
+현행 `light_slam`은 단안 VIO(`IMU + Mono [+ Wheel]`)를 상시 주축으로 두고 2D LiDAR·ToF·ESKF를 보조로 얹는 **Mono-centric 구조**로 발전해 왔다. 그러나 1-core 800 MHz / 256 KB IDM DSP에서 2D LiDAR나 HW Depth 등 더 가볍고 직접적인 메트릭 센서가 장착된 구성까지 30 Hz KLT + Visual Local BA를 상시 구동하는 것은 대원칙 2(비용 효율)와 대원칙 3(작은 메모리)에 어긋난다. 이미 구현된 구성요소 대부분을 그대로 재사용할 수 있으므로, **현행 파이프라인에서 잔여 기능(ToF/RGB-D 깊이 주입, 1-core DSP 스케줄링 등)을 먼저 완성한 뒤(Phase 1), 아래 3계층 구조로 재조립(Phase 2)**한다.
+
+#### 2.15.1 핵심 설계 전환 2축
+1. **출력 주기 분리 (ESKF Proprioceptive Spine):**
+   - 결과 위치 토픽(`odom`) 발행 주기(10 / 30 / 100 / 200 Hz)를 무거운 외수용 센서(카메라·LiDAR) 처리 주기와 분리(Decouple)한다.
+   - 15-state ESKF(`slam/eskf.{h,cpp}`, IMU 전파 + Wheel/NHC + ZUPT, 프레임당 `~0.02 ms`)를 현행 코스트 보조(`track.eskf=3`)에서 **메인 상태 추정기 겸 출력 척추(L0)**로 승격한다.
+   - 휠+IMU UGV에서는 10 Hz LiDAR 업데이트 사이 100 ms 구간을 ESKF 전파로 수 mm 수준 드리프트 내 보간할 수 있으므로, **10 Hz LiDAR 메인으로도 10 Hz뿐 아니라 30~200 Hz 부드러운 `odom` 발행이 가능**하다.
+   - 반대로 30 Hz 고주파 VO가 필수인 조건은 단순 발행 주기가 아니라, **① 휠 없는 고속 기동(UAV)에서 100 ms IMU 적분 오차·지연이 허용치를 초과할 때**, **② 외수용 센서가 카메라뿐이라 KLT 광류 추적이 작은 프레임 간 픽셀 변위를 요구할 때**로 명확히 한정한다.
+2. **하드웨어·동역학·예산 기반 Primary Exteroceptive Backbone 선택:**
+   - 모든 센서 구성을 단안 VIO에 종속시키지 않고, 장착 센서 중 **가장 비용 효율적이고 관측성이 높은 주 외수용 센서**를 Primary Frontend(L1)로 선택하며, 나머지 센서는 고유 약점(Kidnap, 기하 퇴화, 저텍스처) 보완 역할에 집중시킨다.
+
+#### 2.15.2 3계층 목표 아키텍처 (L0 / L1 / L2)
+- **L0. ESKF Spine (상시, 100~200 Hz):**
+  - IMU 적분 + Wheel/NHC 속도 갱신 + ZUPT 갱신.
+  - 외부 제어기용 연속 `odom` 토픽을 요구 주기로 독립 발행.
+  - L1 프론트엔드에 스캔 deskewing 보간 포즈, KLT/ICP 초기 예측 자세, Mahalanobis 게이팅용 공분산 $P$를 일원화해 제공.
+- **L1. Primary Exteroceptive Frontend (HW·모드별 택1):**
+  - **`lidar2d_primary` (`IMU + Wheel + 2D LiDAR [+ Mono]` — DSP 저연산 UGV 주력):**
+    - *메인:* 10 Hz 2D Scan-to-LocalMap(Point-to-Line ICP 또는 §5.4 2D 정수 TSDF 직접 정합) 결과를 이방성 정보행렬 $\Lambda_{3\times 3}$(`x, y, yaw`)과 함께 ESKF에 측정 갱신.
+    - *Mono 카메라 경량화(1~2 Hz 또는 이벤트 구동):* 30 Hz KLT와 Visual Local BA를 비활성화하고, **Kidnap Recovery(MIH + 2-pt 4-DoF PnP)**, **루프 교차검증**, 그리고 LiDAR `min_eig_xy` 급락(긴 복도·유리벽) 시 **선택적 퇴화 보조**만 수행 → 현행 `ugv_wheel_imu_lidar.cfg` 대비 연산량 5~10× 절감 목표.
+  - **`rgbd_primary` (`IMU + HW Depth(ToF/Active Stereo) + Mono/IR [+ Wheel]`):**
+    - *순수 Depth ICP 메인을 채택하지 않는 근거:* 소비자/로봇청소기용 ToF·Active Stereo는 짧은 유효 사거리(`0.3~3.5 m`), 좁은 FoV, 재질 결측(유리·검은 가구·직사광선) 때문에 실내에서 바닥 1면 + 평면 벽 1면만 보이는 **기하 퇴화**가 상시 발생하며, 256 KB IDM에서 Dense 3D ICP는 Sparse RGB-D 대비 연산 효율도 떨어진다.
+    - *메인:* **Sparse RGB-D VO**(시각 특징점 + 근거리 `Features::depth` 즉시 미터화, 원거리/결측은 단안 회전 앵커 폴백) + 흰 벽 코너·저텍스처 구간 보완용 **경량 Depth Point-to-Plane / 로컬 TSDF 보조 잔차**.
+    - *단안 파이프라인 경량화:* 단안 전용 스케일 초기화(`vi_init` 스케일 추정)·`vi_realign`·`Sim3` 서브맵 병합을 비활성화하고, 휠+ESKF 결합 시 시각 처리 주기도 요구 지연·속도에 맞춰 **10~30 Hz 가변 운용**. *(예외: RGB/IR 영상 없는 완전 암실·순수 Depth 전용 구성에서만 Depth ICP 메인 허용.)*
+  - **`vio_primary` (`IMU + Mono / Stereo [+ Wheel]` — UAV 및 카메라 전용 UGV 주력):**
+    - 현행 `light_slam` 파이프라인(`20~30 Hz KLT + 2~5 Hz Covisibility Local BA`). 외수용 센서가 카메라뿐이거나 휠 없는 고속 기동(UAV)에 사용.
+  - **`vio_lidar_tight` (멀티코어 고정밀 선택 모드):**
+    - 현행 §2.7 / `ugv_wheel_imu_lidar.cfg` 구성(30 Hz VIO + 10 Hz LiDAR 동시 결합). 연산 여유가 충분하고 고속·경사·극심한 슬립·유리 혼재 환경에서 최고 정밀도가 필요할 때 사용.
+- **L2. 공통 4-DoF Backend (전 모드 재사용):**
+  - 4-DoF Pose Graph(`slam/pose_graph`) + `map → odom` 좌표계 분리, `MIH` + `pnp4dof` 시각 Kidnap/루프, `Lidar2D` 2D 서브맵 루프, 면적 상한 KF 예산(`kfcull.cell_m`), 지도 직렬화(`LSMAP001`), 서브맵 관리.
+  - `ba_kernel`(Local BA) / `gba_kernel`(Full GBA)는 모드별 선택 결합(`vio_primary` 필수, `rgbd_primary` 경량/선택, `lidar2d_primary` 비활성 또는 2D PG 대체).
+
+#### 2.15.3 센서 · 출력 주기 · 동역학별 모드 선택 매트릭스
+| 플랫폼 / 센서 구성 | 권장 모드 (`sys.mode`) | L0 출력 주기 (`odom`) | L1 메인 갱신 | 보조 센서 역할 | Visual LBA / GBA |
+|---|---|---|---|---|---|
+| **UGV:** IMU + Wheel + 2D LiDAR (+ Mono), DSP 제약 | `lidar2d_primary` | 10~200 Hz (ESKF) | 2D LiDAR 10 Hz ICP/TSDF | Mono 1~2 Hz MIH Kidnap · 퇴화 시 보조 | OFF (4-DoF PG) |
+| **UGV:** IMU + Wheel + 2D LiDAR + Mono, 멀티코어 고정밀 | `vio_lidar_tight` | 30~200 Hz (ESKF/VIO) | VIO 30 Hz + LiDAR 10 Hz | 상호 보완(현행 §2.7) | ON |
+| **UGV / UAV:** IMU + HW Depth(ToF/Active Stereo) + Mono/IR (+ Wheel) | `rgbd_primary` | 10~200 Hz (ESKF) | Sparse RGB-D 10~30 Hz | 경량 Depth 평면/TSDF (저텍스처 보완), 단안 스케일 로직 OFF | 경량 / 선택 |
+| **UGV:** IMU + Wheel + Mono / Stereo | `vio_primary` | 20~200 Hz (ESKF/VIO) | KLT 20~30 Hz + KF 2~5 Hz | Wheel/ZUPT, Sparse Stereo 깊이 | ON |
+| **UAV:** IMU + Mono / Stereo | `vio_primary` | 20~200 Hz (ESKF/VIO) | KLT 20~30 Hz + KF 2~5 Hz | Sparse Stereo 깊이 | ON |
+
+#### 2.15.4 기존 구현 모듈 재사용 매핑
+| 기존 모듈 (`slam/`) | 현행 역할 (Phase 1) | 재조립 후 역할 (Phase 2) |
+|---|---|---|
+| `eskf.{h,cpp}` | `State::Lost` 코스트 보조 (`track.eskf=3`) | **L0 메인 상태 추정기 & `odom` 발행 척추** (+ LiDAR/RGB-D 측정 갱신 추가) |
+| `lidar2d.{h,cpp}` | VIO 약한 프레임 Prior + BA 상대포즈 인자 + 보조 루프 | **`lidar2d_primary` L1 메인 프론트엔드** + L2 2D 서브맵 루프 (공용) |
+| `mih.{h,cpp}`, `pnp4dof.{h,cpp}` | VIO 루프 검출 & `LOST` 재위치 | **전 모드 공용 L2 Kidnap Recovery & 시각 루프 엔진** |
+| `pose_graph.{h,cpp}` | 4-DoF 전역 정합 & `map → odom` 분리 | **전 모드 공용 L2 전역 백엔드** |
+| `feat_kernel`, `klt_kernel`, `svo_align` | 30 Hz VIO 프론트엔드 | `vio_primary`/`rgbd_primary` 프론트엔드, `lidar2d_primary`에서는 1~2 Hz 키프레임/퇴화 시만 선택 호출 |
+| `ba_kernel`, `gba_kernel` | 상시 Local BA / 비동기 Full GBA | `vio_primary` 필수, `rgbd_primary` 경량 옵션, `lidar2d_primary` 비활성 |
+| `Features::depth` / `map.{h,cpp}` (`LSMAP001`) | Stereo/ToF 깊이 공유 & 지도 저장 | 전 모드 공용 지도·직렬화 인터페이스 유지 |
+
+#### 2.15.5 2단계 이행 로드맵 (현행 완성 → 재조립)
+- **Phase 1 (현행 파이프라인 완성, 우선 수행):**
+  - 현행 `System` 구조에서 미구현 핵심 구성요소(`TODO.md` §2.1 ToF/RGB-D `Features::depth` 주입, §2.2 1-core DSP 스케줄링 최적화)를 완성·검증한다.
+  - 이 과정에서 모든 하위 커널·센서 인터페이스의 정확도와 바이트 동일성 기준선을 고정한다.
+- **Phase 2 (ESKF 척추 중심 재조립 및 정량 대조):**
+  1. `eskf`에 이방성 2D 포즈 갱신(`update_pose_2d(x, y, yaw, Lambda)`)과 비동기 지연 측정 처리(롤링 상태 버퍼)를 추가해 L0 척추를 확립한다.
+  2. `System`을 `sys.mode = vio_primary | lidar2d_primary | rgbd_primary | vio_lidar_tight` 진입점으로 분리하고, `vio_primary` / `vio_lidar_tight`는 Phase 1 기준선과 **바이트 동일**을 보장한다.
+  3. OpenLORIS 14종(+ Kidnap 시나리오)에서 `lidar2d_primary` vs 현행 `ugv_wheel_imu_lidar.cfg`, ToF/RGB-D 데이터셋에서 `rgbd_primary` vs 현행 `ugv_wheel_imu_tof.cfg`를 정확도(RPE/ATE)·리셋·Kidnap 복구율·연산량(CPU/IDM)으로 정량 판정한다.
 
 ---
 
