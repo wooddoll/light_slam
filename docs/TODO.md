@@ -12,9 +12,7 @@
 
 이미 구현·완료(`DONE.md`)됐으나 알려진 결함이 남아 있거나, 기대와 다르게 결과가 나와 구현 버그 점검 또는 개선이 필요한 항목이다.
 
-- [~] **`[개선 완료 · 잔여: office1-2/4/5 lidar2d.ba 저속 구간 튜닝]` `lidar2d.enable=1` 정지 노이즈 · 바닥/문턱 피치 게이트:**
-  - **2026-12-29 해결 ([`config/ugv_wheel_imu_lidar.cfg`](../config/ugv_wheel_imu_lidar.cfg) 채택, [`docs/DONE.md`](DONE.md) 참조):** `lidar2d.zupt_gate=1` + `lidar2d.max_tilt_dps=15` 구현·채택으로 OpenLORIS 14종 `rst 0`, Loop FA `0/15 (0.0%)`, `mean_ate6 0.0971→0.0826 m (−14.9%; BASE_mono 0.0940 m 대비 −12.1% 역전)`, `sim3 sdrift90 6.22→3.97% (−36.2%)` 달성(`home1-3` `rpe1 15.81→12.12%, ate6 0.247→0.140 m, sc 1.173→1.051`, `home1-1` `0.196→0.132 m`).
-  - **잔여:** `office1-2`(`rpe1 9.17%, ate6 0.047 m`)·`office1-4`(`6.06%, 0.033 m`)·`office1-5`(`5.43%, 0.032 m`)의 저속 주행 구간 `lidar2d.ba` 잔여 열화(소형 스텝 `lidar2d_ba` 최소 이동 거리 게이트 검토).
+*(현재 미해결 재검증 항목 없음 — 최근 완료 항목은 [`docs/DONE.md`](DONE.md) 참조.)*
 
 ---
 
@@ -24,7 +22,7 @@
 - [ ] **ToF / RGB-D 깊이 주입 (`hw.depth=tof|rgbd`):**
   - `Features::depth` 공통 인터페이스 재사용, `T_cam_tof` 기반 근거리(`0.3~3.5 m`) 1프레임 미터 초기화·삼각측량·BA 깊이/가상시차 잔차 연결(원거리/유리 반사 단안 폴백). 구현 완료 후 `uav_imu_mono_tof.cfg` · `ugv_wheel_imu_tof.cfg` 실측/모의 검증 수행.
 - [ ] **2D LiDAR 잔여 결합 및 3D LiDAR ICP Factor (`hw.lidar=2d|3d`):**
-  - *2D LiDAR (`dev_plan.md` §2.7):* 지연 도착 스캔(1~3프레임)의 과거 KF/포즈 버퍼 연결, 시각 MIH 루프 후보의 2D LiDAR 2차 기하 검증 결합, 및 필요 시 대표 에지 100~150점 `point-to-line` 잔차의 `ba_kernel.cpp` 직접 통합(256 KB IDM 내, 선택). *(저속 `lidar2d.ba` 최소 이동/고유값 게이트는 §1 참조.)*
+  - *2D LiDAR (`dev_plan.md` §2.7):* 지연 도착 스캔(1~3프레임)의 과거 KF/포즈 버퍼 연결, 시각 MIH 루프 후보의 2D LiDAR 2차 기하 검증 결합, 및 필요 시 대표 에지 100~150점 `point-to-line` 잔차의 `ba_kernel.cpp` 직접 통합(256 KB IDM 내, 선택).
   - *3D LiDAR (`hw.lidar=3d`):* 6×6 Hessian 정보 행렬 `Λ` 기반 `RelPoseCost` 확장.
 
 ### 2.2 1-core DSP 스케줄링 · 실시간성 최적화 (`dev_plan.md` 2.11~2.13절)

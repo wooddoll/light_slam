@@ -833,13 +833,42 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
         }
         if (imu->use_lidar2d_ba && imu->lidar2d_ba_sigma > 0.0) {
             const double inv_smin2 = 1.0 / (imu->lidar2d_ba_sigma * imu->lidar2d_ba_sigma);
+            const double min_tr = (imu->lidar2d_ba_span_m > 0.0 && imu->lidar2d_ba_span_max_rot > 0.0 &&
+                                   imu->lidar2d_ba_span_max_rot < M_PI)
+                                      ? (1.0 + 2.0 * std::cos(imu->lidar2d_ba_span_max_rot))
+                                      : -2.0;
             for (size_t i = 1; i < imu->chain.size(); i++) {
-                KeyFrame *ki = imu->chain[i - 1], *kj = imu->chain[i];
-                if (!ki || !kj || ki->bad || kj->bad || kj->imu_break) continue;
-                if (!ki->has_lidar2d || !kj->has_lidar2d) continue;
-                if (kj->t - ki->t <= 0.0 || kj->t - ki->t > 2.5) continue;
-                if (!ci.count(ki) || !ci.count(kj)) continue;
-                if (!is_free[ki] && !is_free[kj]) continue;
+                KeyFrame *kj = imu->chain[i];
+                if (!kj || kj->bad || kj->imu_break || !kj->has_lidar2d || !ci.count(kj)) continue;
+                KeyFrame *ki = nullptr;
+                if (imu->lidar2d_ba_span_m <= 0.0) {
+                    KeyFrame *cand = imu->chain[i - 1];
+                    if (!cand || cand->bad || !cand->has_lidar2d || !ci.count(cand)) continue;
+                    if (kj->t - cand->t <= 0.0 || kj->t - cand->t > 2.5) continue;
+                    if (!is_free[cand] && !is_free[kj]) continue;
+                    ki = cand;
+                } else {
+                    for (int k = (int)i - 1; k >= 0; k--) {
+                        KeyFrame *cand = imu->chain[(size_t)k];
+                        if (!cand || cand->bad) break;
+                        if (kj->t - cand->t > 2.5) break;
+                        if (cand->has_lidar2d) {
+                            if (min_tr > -1.5) {
+                                const double tr = (cand->T_wb_lidar.R.transpose() * kj->T_wb_lidar.R).trace();
+                                if (tr < min_tr) break;
+                            }
+                            if (ci.count(cand) && (is_free[cand] || is_free[kj])) {
+                                const Vec3 dp0 = cand->T_wb_lidar.R.transpose() * (kj->T_wb_lidar.t - cand->T_wb_lidar.t);
+                                if (dp0.allFinite() && dp0.norm() <= 3.0 && dp0.head<2>().norm() >= imu->lidar2d_ba_span_m) {
+                                    ki = cand;
+                                    break;
+                                }
+                            }
+                        }
+                        if (cand->imu_break) break;
+                    }
+                    if (!ki) continue;
+                }
                 const Vec3 dp = ki->T_wb_lidar.R.transpose() * (kj->T_wb_lidar.t - ki->T_wb_lidar.t);
                 if (!dp.allFinite() || dp.norm() > 3.0) continue;
                 // Planar 2x2 ICP Hessian embedded in 3x3 (z unconstrained for VIO), rotated to body_i

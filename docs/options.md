@@ -548,7 +548,7 @@
 
 ---
 
-### 4.11 2D LiDAR 이종 결합 (`lidar2d.*` — 11개, `4.11.1`–`4.11.1.8`)
+### 4.11 2D LiDAR 이종 결합 (`lidar2d.*` — 15개, `4.11.1`–`4.11.1.10`)
 
 `hw.lidar=2d`가 설정되어 있어야 활성화할 수 있다(`Config::requires`). OpenLORIS 원본 rosbag에서 `tools/extract_openloris_lidar.py`로 추출한 `.l2d` 바이너리를 입력받는다.
 
@@ -564,6 +564,8 @@
 | `4.11.1.7` | ↳ `lidar2d.ba` | `1` | `1` / `1` / `1` | `기본(인프라)` | 자체 `ba_kernel` Local BA에 이방성 2D ICP Hessian $\Lambda_{xy}$ `RelPoseCost` 주입 (`1`=on) | `slam/kernel/ba_kernel.{h,cpp}`; `slam/optimizer.cpp`; `slam/system_mapping.cpp` | z축 개방, 복도 퇴화 방향 고유값 자동 감쇠. |
 | `4.11.1.7.1` | &nbsp;&nbsp;&nbsp;&nbsp;↳ `lidar2d.ba_sigma` | `0.05` | `0.05` / `0.05` / `0.05` | `기본(인프라)` | `lidar2d.ba` 고유방향별 최소 위치 표준편차 상한 (m) | `slam/optimizer.cpp`: `run_ba_kern` | `lidar2d.ba` 하위 파라미터. |
 | `4.11.1.7.2` | &nbsp;&nbsp;&nbsp;&nbsp;↳ `lidar2d.ba_huber` | `2.0` | `2.0` / `2.0` / `2.0` | `기본(인프라)` | `lidar2d.ba` Huber 손실 임계값 (sigma) | `slam/optimizer.cpp`: `run_ba_kern` | `lidar2d.ba` 하위 파라미터. |
+| `4.11.1.7.3` | &nbsp;&nbsp;&nbsp;&nbsp;↳ `lidar2d.ba_span_m` | `0` | `0` / `0` / `0` | `채택(UGV LiDAR)` | `lidar2d.ba` 거리 목표 다중 홉 스팬 (m, `≤2.5 s`; `0`=인접 KF 쌍만) | `slam/optimizer.cpp`: `run_ba_kern`; `slam/system_mapping.cpp`: `local_mapping` | **2026-12-31 (`ugv_wheel_imu_lidar.cfg` 채택 `0.15, max_rot=0.52`, OpenLORIS 14종):** `sys.async=0` **`rst 0`, FA `0/18(0.0%)`, `rpe1 6.93→6.66% (−3.9%; ba=0 6.82% 역전)`**, `rpe5 3.58→3.49%`, **`ate6 0.0480→0.0453 m (−5.6%)`**, **`se3 0.0704→0.0663 m (−5.8%)`**, **`sim3 sdrift90 5.88→3.99% (−32.1%)`**, `office1-1..7` `rpe1 4.20→4.03% / ate6 0.0168→0.0157 m / se3 0.0329→0.0292 m`. `sys.async=1(sim_ms=150)` **`rst 0`, FA `0/32(0.0%)`, `rpe1 6.95→6.88%`, `rpe5 3.93→3.40% (−13.5%)`, `ate6 0.0456→0.0417 m (−8.6%, mean 0.0783→0.0718 m)`, `se3 0.0759→0.0682 m (−10.1%)`, `|log(s)| 0.0355→0.0273 (−23.1%)`**, `office1-1..7` `4.67→4.53% / 0.0158→0.0140 m / 0.0370→0.0335 m`. |
+| `4.11.1.7.4` | &nbsp;&nbsp;&nbsp;&nbsp;↳ `lidar2d.ba_span_max_rot` | `0.52` | `0.52` / `0.52` / `0.52` | `기본(인프라)` | `lidar2d.ba_span_m` 다중 홉 확장 시 허용 회전 상한 (rad; `0`=무제한, 기본 `0.52 rad ≈ 30°`) | `slam/optimizer.cpp`: `run_ba_kern` | 급회전 구간의 슬라이딩 윈도우 ICP 요 드리프트 유입 차단 (`office1-4` `ate6 0.054→0.027 m`, `home1-4` 리셋 차단). |
 | `4.11.1.8` | ↳ `lidar2d.loop` | `1` | `1` / `1` / `1` | `기본(인프라)` | 시각 MIH 미검출 시 과거 KF ±3 2D 서브맵 ICP로 4-DoF PG 기하 루프 클로저 수행 (`1`=on) | `slam/system_loop.cpp`: `loop_step` | `home1-1`(15건)·`home1-2`(11건) 등 반대 방향(160–178°) 재방문 루프 검출. |
 | `4.11.1.9` | ↳ `lidar2d.zupt_gate` | `0` | `0` / `0` / `0` | `채택(UGV LiDAR)` | 정지 구간(ZUPT 또는 휠 정지 `|vx|<0.015, |wz|<0.03`)에서 2D LiDAR ICP prior/BA/경로 누적 억제 (`1`=on) | `slam/system.cpp`: `track` | **2026-12-29 (`ugv_wheel_imu_lidar.cfg` 채택, `+max_tilt_dps=15`, OpenLORIS 14종):** `rst 0`, FA **`0/15(0.0%)`**, **`mean_ate6 0.0971→0.0826 m (−14.9%; mono 0.0940 m 역전)`**, `|s−1| 0.0471→0.0400`, **`sim3 sdrift90 6.22→3.97% (−36.2%)`**, `home1-3 ate6 0.247→0.140 m (−43%)`. |
 | `4.11.1.10` | ↳ `lidar2d.max_tilt_dps` | `0` | `0` / `0` / `0` | `채택(UGV LiDAR)` | 바디 pitch/roll 각속도가 이 값(deg/s) 초과 시 2D LiDAR 스캔 기각 (문턱/카펫 바닥 스캔 차단; `0`=off) | `slam/system.cpp`: `track` | **2026-12-29 (`ugv_wheel_imu_lidar.cfg` 채택 `15`):** `home1-4` `ate6 0.116→0.109 m`, `sc 1.038→1.019`, `sd90 6.2→4.6%` 추가 개선. |

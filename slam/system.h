@@ -465,8 +465,10 @@ struct SystemParams {
     double lidar2d_prior_r = 1.0;     // ICP prior rotation sigma (deg)
     bool lidar2d_init_scale = true;   // use 2D LiDAR metric path length for vi_init scale
     bool lidar2d_ba = true;           // inject 2D LiDAR Hessian RelPoseCost into Local BA (own kernel)
-    double lidar2d_ba_sigma = 0.05;   // min position sigma cap (m) for 2D LiDAR BA factor
-    double lidar2d_ba_huber = 2.0;    // Huber threshold (sigma) for 2D LiDAR BA factor
+    double lidar2d_ba_sigma = 0.05;        // min position sigma cap (m) for 2D LiDAR BA factor
+    double lidar2d_ba_huber = 2.0;         // Huber threshold (sigma) for 2D LiDAR BA factor
+    double lidar2d_ba_span_m = 0.0;        // > 0: distance-targeted multi-hop span (m, <=2.5 s) for 2D LiDAR BA (0 = adjacent only)
+    double lidar2d_ba_span_max_rot = 0.52; // > 0: max rotation (rad) along multi-hop 2D LiDAR BA span (0 = unlimited)
     bool lidar2d_loop = true;         // 2D LiDAR submap ICP geometric loop closure in 4-DoF Pose Graph
     bool lidar2d_zupt_gate = false;   // suppress 2D LiDAR ICP prior/BA/path accumulation while stationary (1 = on)
     double lidar2d_max_tilt_dps = 0.0; // > 0: reject 2D LiDAR scan when body pitch/roll rate exceeds this (deg/s)

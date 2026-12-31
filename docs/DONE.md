@@ -5,7 +5,15 @@
 
 ---
 
-## M7 후속 완료 과제 (2026-12-13 ~ 2026-12-30)
+## M7 후속 완료 과제 (2026-12-13 ~ 2026-12-31)
+
+### `lidar2d.ba` 저속 구간 다중 홉 스팬 (`lidar2d.ba_span_m=0.15`, `lidar2d.ba_span_max_rot=0.52`) 구현 및 UGV LiDAR 채택 (2026-12-31)
+- [x] **근본 원인 규명 및 채택 (`slam/optimizer.{h,cpp}`, `slam/system.h`, `slam/system_params.cpp`, `slam/system_mapping.cpp`, [`config/ugv_wheel_imu_lidar.cfg`](../config/ugv_wheel_imu_lidar.cfg), `ctest 7/7`, 기본 `0` 100% 바이트 동일):**
+  - *원인:* OpenLORIS 저속 구간(`office1-1..7` KF 스텝의 64–100%, `home1-5`의 83%가 `< 0.15 m`, p50 `0.044–0.131 m`)에서 2D ICP 복셀 양자화 오차(`kVoxelM=0.05 m`)가 인접 KF마다 고정 `sigma=0.05 m`로 누적 주입되어 `lidar2d.ba=1`이 `ba=0` 대비 10/13 시퀀스의 `rpe1` 및 `office1-2/5`의 `se3`를 열화시킴.
+  - *대안 기각 (코드 정리):* 단순 인접 스킵(`skip15/25`)·인접 거리 비례 감쇠(`sqrt`/`linear`)는 `home1-3` 스케일 앵커 약화(리셋 또는 `ate6 0.641 m`), 무제한 다중 홉(`span15`/`span25`)은 급회전 시 슬라이딩 윈도우 ICP 요 드리프트 유입(`office1-4 ate6 0.023→0.054 m`, `home1-4` 리셋 1건), `ba_sigma=0.10`은 `home1-3`/`office1-4` 악화.
+  - *해결 (`lidar2d.ba_span_m=0.15`, `lidar2d.ba_span_max_rot=0.52` ≈ 30°):* `imu->chain`을 최대 `2.5 s` 역추적하되 회전 `> 0.52 rad` 또는 `imu_break`에서 중단하고 평면 변위 `≥ 0.15 m`인 최근접 2D LiDAR KF 쌍에 인자를 주입(소형 스텝 복셀 노이즈 제거 + 메트릭 스케일 앵커 보존 + 급회전 요 드리프트 차단).
+  - *OpenLORIS 14종 A/B (`sys.async=0`, `ba=1 → ba_span_m=0.15, max_rot=0.52`):* **`rst 0→0`**, **Loop FA `0/18 (0.0%)`**, **`rpe1 6.93→6.66% (−3.9%, mean 7.98→7.72%; ba=0 6.82% 역전, 11/13 개선)`**, **`rpe5 3.58→3.49%`**, **`ate6 0.0480→0.0453 m (−5.6%, mean 0.0803→0.0792 m)`**, **`se3 0.0704→0.0663 m (−5.8%)`**, **`sim3 sdrift90 5.88→3.99% (−32.1%)`**; 저속 타깃 `office1-1..7` **`rpe1 4.20→4.03% / ate6 0.0168→0.0157 m / se3 0.0329→0.0292 m`**(`office1-2 se3 0.051→0.041`, `office1-5 rpe1 3.74→3.33% · se3 0.036→0.023`, `home1-5 ate6 0.096→0.060 m`).
+  - *OpenLORIS 14종 A/B (`sys.async=1, sim_ms=150`, 기본 실시간 모드):* **`rst 0→0`**, **Loop FA `0/32 (0.0%)`**, **`rpe1 6.95→6.88%`**, **`rpe5 3.93→3.40% (−13.5%)`**, **`ate6 0.0456→0.0417 m (−8.6%, mean 0.0783→0.0718 m)`**, **`se3 0.0759→0.0682 m (−10.1%, mean 0.1032→0.0918 m)`**, **`|log(scale)| 0.0355→0.0273 (−23.1%)`**, `sim3 sdrift90 6.46→5.93%`; `office1-1..7` **`rpe1 4.67→4.53% / ate6 0.0158→0.0140 m / se3 0.0370→0.0335 m`**(`office1-2 se3 0.056→0.028`, `office1-4 ate6 0.041→0.017`).
 
 ### `vi_apply()` 지역 스케일 보정 (`vi.realign_local=1`, opt-in) 구현 및 검증 (2026-12-31)
 - [x] **구현 및 전 플랫폼 검증 (`slam/system_vi.cpp`, `system_async.cpp`, `system_reloc.cpp`, `system.{h,cpp}`, `system_params.cpp`, `docs/cid_tracking_lost.md` §5.9, `ctest 7/7`, 기본 `0` `office1-4` 바이트 동일):**

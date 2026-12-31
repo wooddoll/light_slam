@@ -110,6 +110,8 @@ struct ImuBa {
     bool use_lidar2d_ba = false;
     double lidar2d_ba_sigma = 0.05;
     double lidar2d_ba_huber = 2.0;
+    double lidar2d_ba_span_m = 0.0;        // > 0: distance-targeted multi-hop span (m, <=2.5 s) for 2D LiDAR BA (0 = adjacent only)
+    double lidar2d_ba_span_max_rot = 0.52; // > 0: max rotation (rad) along multi-hop 2D LiDAR BA span (0 = unlimited)
 };
 
 struct BaStats {

@@ -470,6 +470,8 @@ void SystemParams::declare(Config *c)
     c->declare("lidar2d.ba", "1", "lidar2d: inject 2D LiDAR ICP Hessian RelPoseCost into Local BA (own kernel; 1 = on)");
     c->declare("lidar2d.ba_sigma", "0.05", "lidar2d.ba: minimum position sigma cap (m) per eigen-direction");
     c->declare("lidar2d.ba_huber", "2.0", "lidar2d.ba: Huber threshold (sigma)");
+    c->declare("lidar2d.ba_span_m", "0", "lidar2d.ba: distance-targeted multi-hop planar span (m, <=2.5 s; 0 = adjacent KF pair only)");
+    c->declare("lidar2d.ba_span_max_rot", "0.52", "lidar2d.ba_span_m: max rotation (rad) along multi-hop span (0 = unlimited)");
     c->declare("lidar2d.loop", "1", "lidar2d: 2D LiDAR submap ICP loop closure in 4-DoF Pose Graph (1 = on)");
     c->declare("lidar2d.zupt_gate", "0", "lidar2d: suppress ICP prior/BA/path accumulation when stationary (ZUPT or wheel stopped; 1 = on)");
     c->declare("lidar2d.max_tilt_dps", "0", "lidar2d: reject 2D scan when body pitch/roll angular rate exceeds this (deg/s; 0 = off)");
@@ -826,6 +828,8 @@ SystemParams SystemParams::from(const Config &c)
     p.lidar2d_ba = c.integer("lidar2d.ba") != 0;
     p.lidar2d_ba_sigma = c.num("lidar2d.ba_sigma");
     p.lidar2d_ba_huber = c.num("lidar2d.ba_huber");
+    p.lidar2d_ba_span_m = std::max(0.0, c.num("lidar2d.ba_span_m"));
+    p.lidar2d_ba_span_max_rot = std::max(0.0, c.num("lidar2d.ba_span_max_rot"));
     p.lidar2d_loop = c.integer("lidar2d.loop") != 0;
     p.lidar2d_zupt_gate = c.integer("lidar2d.zupt_gate") != 0;
     p.lidar2d_max_tilt_dps = std::max(0.0, c.num("lidar2d.max_tilt_dps"));

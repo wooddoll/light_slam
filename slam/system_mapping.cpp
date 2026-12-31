@@ -187,6 +187,8 @@ void System::local_mapping(KeyFrame *kf)
                 ib.use_lidar2d_ba = true;
                 ib.lidar2d_ba_sigma = p_.lidar2d_ba_sigma;
                 ib.lidar2d_ba_huber = p_.lidar2d_ba_huber;
+                ib.lidar2d_ba_span_m = p_.lidar2d_ba_span_m;
+                ib.lidar2d_ba_span_max_rot = p_.lidar2d_ba_span_max_rot;
             }
         }
         const BaStats st = local_ba(map_, kf, cam_, pyr_, p_.ba, use_imu ? &ib : nullptr);
