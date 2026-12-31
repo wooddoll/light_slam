@@ -4,7 +4,7 @@
 완료된 마일스톤(M0~M7)과 종료된 Ablation 아카이브는 [`docs/DONE.md`](DONE.md)를 참조한다.
 
 - `docs/considerations.md`는 별도 관리 주체의 읽기 전용 리뷰 문서다. 개발 측은 수정하지 않고, 반영할 내용만 이 파일·`dev_plan.md`·`reports/`로 옮긴다.
-- `docs/dev_plan.md` 5절(5.1 제품 시스템 연동: 360° 제자리 회전 누적 재위치·들림 감지·충전 도크 지도 컴팩션, 5.2 DSP 실기 이식·저수준 SIMD/언롤/FreeRTOS 연동, 5.3 제품 하드웨어 확정 후 보정·튜닝)은 SLAM 코어 범위 밖·실기 확정 후 항목으로 별도 관리한다.
+- `docs/dev_plan.md` 5절(5.1 제품 시스템 연동: 360° 제자리 회전 누적 재위치·들림 감지·충전 도크 지도 컴팩션, 5.2 DSP 실기 이식·저수준 SIMD/언롤/FreeRTOS 연동, 5.3 제품 하드웨어 확정 후 보정·튜닝, 5.4 코어 분리형 정수 TSDF/ESDF, 5.5 2D LiDAR 실기 고도화 잔여 항목)은 SLAM 코어 범위 밖·실기/제품화 단계 항목으로 별도 관리한다.
 
 ---
 
@@ -18,12 +18,10 @@
 
 ## 2. `dev_plan.md` 기반 신규 · 미구현 핵심 과제
 
-### 2.1 다중 센서 확장 (`dev_plan.md` 2.7, 2.14절)
+### 2.1 다중 센서 확장 (`dev_plan.md` 2.14절)
 - [ ] **ToF / RGB-D 깊이 주입 (`hw.depth=tof|rgbd`):**
   - `Features::depth` 공통 인터페이스 재사용, `T_cam_tof` 기반 근거리(`0.3~3.5 m`) 1프레임 미터 초기화·삼각측량·BA 깊이/가상시차 잔차 연결(원거리/유리 반사 단안 폴백). 구현 완료 후 `uav_imu_mono_tof.cfg` · `ugv_wheel_imu_tof.cfg` 실측/모의 검증 수행.
-- [ ] **2D LiDAR 잔여 결합 및 3D LiDAR ICP Factor (`hw.lidar=2d|3d`):**
-  - *2D LiDAR (`dev_plan.md` §2.7):* 지연 도착 스캔(1~3프레임)의 과거 KF/포즈 버퍼 연결, 시각 MIH 루프 후보의 2D LiDAR 2차 기하 검증 결합, 및 필요 시 대표 에지 100~150점 `point-to-line` 잔차의 `ba_kernel.cpp` 직접 통합(256 KB IDM 내, 선택).
-  - *3D LiDAR (`hw.lidar=3d`):* 6×6 Hessian 정보 행렬 `Λ` 기반 `RelPoseCost` 확장.
+  - *(2D LiDAR 실기 잔여 결합·Full Deskewing 및 코어 분리형 정수 TSDF/ESDF는 `dev_plan.md` §5.4~5.5로 이관; 고가 3D LiDAR `hw.lidar=3d`는 제품 범위에서 제외.)*
 
 ### 2.2 1-core DSP 스케줄링 · 실시간성 최적화 (`dev_plan.md` 2.11~2.13절)
 - [ ] **GBA·LBA 협조 스케줄링 및 연속 루프 Coalescing (`dev_plan.md` §2.13):**

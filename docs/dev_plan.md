@@ -350,3 +350,13 @@ DSP 위 FreeRTOS 환경에서 전경(High, 30 Hz, IDM)과 Local BA/Pose Graph(Mi
   - **UGV 2D 정수 TSDF + ESDF (2D LiDAR / 2D 투영 Depth):** 로컬 롤링 창 $10\text{ m}\times 10\text{ m}$ @ $5\text{ cm}$ ($200\times 200$, `int16` TSDF + `uint8/uint16` 가중치 = 4 B/셀 → **160 KB**, IDM 상주 가능). 표면 truncation band($\pm 3$셀)만 정수 브레젠험 + 시프트 EMA 갱신(`~0.1~0.2 ms`)하고, 정수 제곱거리 2-pass 1D EDT 또는 변경 셀 증분 전파로 2D ESDF 생성(`~0.5~1.5 ms`, 5~10 Hz). *(선택적 2단계: 2D Point-to-TSDF 정수 쌍선형 보간 정합으로 기존 2D ICP의 `5 cm` 양자화 계단 노이즈와 최근접점 탐색 제거 검토 가능.)*
   - **로컬 3D 정수 TSDF + ESDF (ToF / Active Illumination Stereo):** 로컬 회피용 링버퍼 $6\times 6\times 3\text{ m}$ @ $10\text{ cm}$ ($60\times 60\times 30 = 108\text{k}$ 복셀, `int8` TSDF + `uint8` 가중치 = 2 B/복셀 → **216 KB**). 다운샘플 정수 투영 + 증분 정수 제곱거리 버킷 큐 ESDF로 **5~10 Hz 기준 ~2~5 ms** 목표.
 - **FreeRTOS 태스크 우선순위:** `SLAM 프론트엔드 (30 Hz) > SLAM 백엔드 (LBA/VI) > 로컬 정수 TSDF/ESDF (5~10 Hz 유휴 실행)`으로 분리해 포어그라운드 실시간성 간섭을 차단한다.
+
+### 5.5 2D LiDAR 실기 고도화 잔여 항목 (2026-12-31, `TODO.md`에서 이관)
+2D LiDAR 핵심 결합(10 Hz ICP · 약한 프레임 Prior · `init_scale` · 이방성 Hessian Local BA + 저속 다중 홉 스팬 `ba_span_m=0.15` · 보조 2D 루프 · ZUPT/기울기 게이트)은 완료됐으며, 실기 적용·제품 고도화 단계에서 추가할 항목을 보관한다. *(고가 3D LiDAR `hw.lidar=3d`는 제품 대상에서 제외.)*
+
+- **Full SE(2) 스캔 왜곡 보정 (Deskewing 고도화):**
+  - 현재 `Lidar2DIcp::scan_to_body()`는 스캔 끝 시점 단일 스칼라 자이로(`wz`)에 의한 **회전 왜곡 1차 보정만** 수행하며, 병진 속도(`v_b * dt`) 보정은 미포함이다.
+  - OpenLORIS 원본(40 Hz, 스윕 25 ms)에서는 병진 왜곡이 `~1 cm` 수준이지만, 양산 10 Hz 회전 LiDAR(스윕 **100 ms**)에서는 `0.5~1.0 m/s` 주행 시 **`5~10 cm` 늘어짐(이중벽/형상 찌그러짐)**이 발생하므로, 실기 적용 시 **200 Hz IMU 구간 적분 + 휠/VIO 속도 `v_b` 보간**으로 각 빔 $t_i$를 스캔 기준 시각으로 완전 보정한다.
+- **지연 도착 스캔(1~3프레임)의 과거 KF/포즈 버퍼 연결 (2.7절 참조):** 실기 통신/수집 지연(30~100 ms) 시 과거 포즈 링버퍼에서 `T_wb(t_L)`을 조회해 비동기 ICP 후 보정분을 반영(전경 30 Hz 무블로킹).
+- **시각 MIH 루프 후보의 2D LiDAR 2차 기하 검증 결합 (2.7절 참조):** 현재는 시각 루프 실패 시 보조(`!vis_loop_accepted`)로만 동작; 유사 복도·반복 텍스처 환경의 시각 FA 원천 차단을 위해 시각 루프 수락 전 2D LiDAR 교차 검증 게이트 추가.
+- *(선택)* **대표 에지 100~150점 `point-to-line` 잔차의 `ba_kernel.cpp` 직접 통합:** 현행 Factor 결합(`RelPoseCost`)만으로 목표 정확도가 충족되지 않을 때 256 KB IDM 범위 내에서 검토.
