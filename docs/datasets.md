@@ -9,7 +9,16 @@ light_slam이 개발·판정에 쓰는 데이터셋의 특징, 바꾼 것, 주�
 | 깨끗한 세트 | EuRoC 11개 시퀀스 | 11 | 정확도(ATE, RPE, 재방문, 스케일), 비용, 기본값 바이트 동일성 |
 | 섭동 세트 | EuRoC 5개 × 시작 오프셋 0~4 s × 드롭 시드 1~4 | 100 | 안정성(붕괴, 리셋). 대원칙 1 판정 |
 | 제품 대리 세트 | OpenLORIS-Scene t265 14개 | 14 | 지상 로봇 조건(평면, 저가속, 정지, 제자리 회전). M3부터 판정에 포함 |
-| 제품 대리 세트 (CID-SIMS) | CID-SIMS 9개 | 9 | 바닥 가까운 지상 로봇, 긴 주행(2~6분), 잦은 제자리 회전, 진동. M3부터 판정에 포함 |
+| 제품 대리 세트 (CID-SIMS) | CID-SIMS 7개 *(원본 9종 중 7종 보유)* | 7 | 바닥 가까운 지상 로봇, 긴 주행(2~6분), 잦은 제자리 회전, 진동. M3부터 판정에 포함 |
+
+### 1.1 센서 모달리티 보유·추출 현황
+
+| 데이터셋 | 카메라 / 스테레오 | IMU | 휠 (`odom0`) | 2D LiDAR | HW Depth (Active Stereo / RGB-D) |
+|---|---|---|---|---|---|
+| **EuRoC MAV (11)** | 752×480 GS 스테레오 (20 Hz, radtan) | 200 Hz | 없음 | 없음 | 없음 |
+| **UZH-FPV (5)** | 640×480 어안 스테레오 (30 Hz, KB4) | 500 Hz | 없음 | 없음 | 없음 |
+| **OpenLORIS-Scene (14)** | T265 848×800 어안 스테레오 (30 Hz, KB4) | 200 Hz | 있음 (`mav0/odom0`) | **추출 완료** (`/scan` Hokuyo 40 Hz → `data/openloris_lidar/*.l2d`, 10 Hz 사용) | **추출 완료** (RealSense D435i `/d400/depth/image_raw` 848×480 30 Hz 16-bit mm → `mav0/depth0`) |
+| **CID-SIMS (7)** | RealSense 640×480 단안 (30 Hz, radtan) | 200 Hz | 있음 (`mav0/odom0`) | 없음 | **추출 완료** (RealSense 640×480 30 Hz 16-bit mm, `T_DtoC=I` → `mav0/depth0`; `mask/`는 원본 zip 보관) |
 
 - **데이터 위치:** `~/Workspace/vio_data` (컨테이너 안에서는 `/data`, `LS_DATA`).
 - **캘리브레이션·GT 원본:** `~/Workspace/open_vins/config/<데이터셋>`, `ov_data`. **읽기 전용**으로 쓰고 고치지 않는다.
@@ -87,7 +96,7 @@ light_slam이 개발·판정에 쓰는 데이터셋의 특징, 바꾼 것, 주�
 
 ### 3.1 구성
 
-- **기체·센서:** 실내 휠 로봇. RealSense T265 어안 스테레오 848×800, 30 Hz(`cam0`), KB4 왜곡이다. IMU는 200 Hz이고, 휠 오도메트리(`odom0`)가 있다.
+- **기체·센서:** 실내 휠 로봇. RealSense T265 어안 스테레오 848×800, 30 Hz(`cam0`/`cam1`), KB4 왜곡, IMU 200 Hz, 휠 오도메트리(`odom0`), **2D LiDAR(Hokuyo UTM-30LX, `/scan` 40 Hz)**, **RealSense D435i RGB-D(`/d400/depth/image_raw` 848×480 30 Hz, `K=[422.14, 422.14, 427.01, 245.22]`)**가 탑재돼 있다.
 - **카메라 높이:** 바닥에서 약 0.90 m다(`T_base_cam0`의 z). 로봇청소기보다 훨씬 높다.
 - **시퀀스와 GT:**
 
@@ -102,6 +111,8 @@ light_slam이 개발·판정에 쓰는 데이터셋의 특징, 바꾼 것, 주�
 ### 3.2 바꾼 것
 
 - **ASL 레이아웃으로 변환했다.** `vio_test` `scripts/convert_openloris.sh`를 썼다. 결과는 `calib.yaml`, `gt_imu.csv`(IMU 자세 GT), `gt_base.txt`, `mav0/{cam0,cam1,imu0,odom0}`이다.
+- **2D LiDAR 추출 (`tools/extract_openloris_lidar.py`):** 원본 ROS1 bag의 `/scan` 및 `/tf_static`(`T_imu_laser`)을 14종 모두 `data/openloris_lidar/<seq>.l2d`(총 ~91 MB)로 추출했다(`lidar2d.rate_hz=10.0`으로 10 Hz 다운샘플 사용).
+- **HW Depth 추출 (`tools/extract_ugv_depth.py --dataset openloris`):** 원본 ROS1 bag의 `/d400/depth/image_raw` 및 `/d400/depth/camera_info`를 `mav0/depth0/{data/<ns>.png, data.csv, sensor.yaml}`(16-bit mm PNG, `depth_factor=1000`, `T_cam0_depth`/`T_imu_depth` 포함)로 추출했다. *(참고: 원본 bag의 `/d400/depth/image_raw`는 `header.frame_id`가 `d400_color`로 잘못 찍혀 있으나 실제 광학 프레임은 넓은 시야각의 `d400_depth`이며, `sensor.yaml`에는 `d400_depth` 내부/외부 파라미터를 기록한다.)*
 - **카메라-IMU 시간 오프셋:** 영상 시각이 IMU보다 7.1 ms 이르다. 상관 0.83 이상인 10개 시퀀스의 중앙값이고, 범위는 6.3~7.9 ms다. 로더 `imu.td`의 기본값 `auto`가 IMU 시각을 −7.1 ms 옮긴다. EuRoC는 0이다.
 - **평가기:** GT 주기가 낮은 home에서 최근접 GT를 쓰면 RPE가 0이 되지 않아(GT를 그대로 넣은 실행에서도 1 m RPE 0.44%), slerp 보간으로 고쳤다(`reports/M0.md`).
 
@@ -139,7 +150,8 @@ light_slam이 개발·판정에 쓰는 데이터셋의 특징, 바꾼 것, 주�
 
 - **ASL 레이아웃으로 변환했다.** `tools/cidsims_to_asl.py`를 썼다. 결과는 `~/Workspace/vio_data/cid_sims/<시퀀스>/`의 `calib.yaml`, `gt_imu.csv`, `mav0/{cam0,imu0,odom0}`이다.
   - **카메라 마운트:** `calibration.yaml`의 `T_CHtoW`/`T_CLtoW`로 `--mount high|low`를 정한다. **`cid_apartment1_1`, `cid_apartment2_1`, `cid_apartment3_1`은 lower mount(`T_CLtoW`, `--mount low`)를 쓰고, `cid_apartment1_2`, `cid_apartment1_3`, `cid_office_1`, `cid_office_2`, `cid_office_3`, `cid_floor13_1`은 high mount(`T_CHtoW`, `--mount high`)를 쓴다.** (`GT_z`, `odom`–`GT` 회전 레버 암, IMU/GT 중력 틸트, 깊이+마스크 바닥 평면 높이로 확인: low군은 레버 암 ~0.35 m·카메라 바닥 높이 ~0.03–0.05 m·pitch 틸트 `GT_up_in_I.z` +0.044~+0.050, high군은 레버 암 ~0.27 m·높이 ~0.24–0.26 m·`GT_up_in_I.z` +0.011~+0.015.)
-  - 컬러 영상은 8비트 그레이로 바꿨다. 깊이·마스크는 옮기지 않았다.
+  - 컬러 영상은 8비트 그레이로 바꿨다.
+  - **HW Depth 추출 (`tools/extract_ugv_depth.py --dataset cidsims`):** 원본 zip의 `depth/*.png`(640×480 16-bit mm, `depth_factor=1000`, `T_DtoC=I`로 `cam0`와 픽셀 정렬)를 재인코딩 없이 `mav0/depth0/{data/<ns>.png, data.csv, sensor.yaml}`로 추출했다(`mask/`는 원본 zip에 유지).
   - `calib.yaml`은 OpenLORIS 형식에 `dataset: cidsims`, `imu_td:` 줄을 더했다. 로더는 이 표시로 종류를 `cidsims`로 정한다.
   - `T_imu_cam0`는 원본 `T_ItoC`(IMU→카메라 점 변환)의 역행렬이다.
   - 시퀀스 이름 앞에 `cid_`를 붙였다. `office_3`가 OpenLORIS `office*` 매핑과 겹치기 때문이다.
