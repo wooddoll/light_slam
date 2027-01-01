@@ -33,7 +33,7 @@
   - *연속 루프 Coalescing + `gba_dirty_` 누적:* `pg_.add_loop_edge()`/`optimize()`는 즉시 반영하고, GBA 발동만 `debounce_s`(1~2 s) / `max_wait_s`(3 s) 동안 지연해 연속 루프의 `(kf, inliers)`를 `pending_gba_loops_`에 전량 투입; `gba_running_` 중 도착한 루프도 `gba_dirty_`로 누적해 commit 직후 1회 추가 실행.
 - [ ] **1-core DSP KF 절감 보조 기법 (`dev_plan.md` §2.12 #3):**
   - *T2 최소 간격(Cooldown) + 급락 예외:* T2 직후 3~4프레임(≈0.1 s) 동안 위기 조건 외 KF 생성 억제. *(1순위 `kf.decouple` 공시 창 가드 `kf.dc_min_covis=15` UAV 채택 및 2순위 선명도 유예/선점 `kf.dc_blur_ratio`/`kf.dc_sharp_pre` 1-core DSP opt-in 검증은 2026-12-31 완료, [`docs/DONE.md`](DONE.md) 참조.)*
-  - *그리드 밀도·활성 텍스처 커버리지 KF 정책 (`kf.dc_grid_mode=1/2`, `kf.dc_grid_cap`):* UZH-FPV `indoor_forward_7` 파일럿 완료(`sph m1 r=0.75`: KF `923→367`, `lm_s −65%`, `ATE_SE3 0.135→0.097 m`, `RPE5 1.36→0.89%`). UAV 16종·OpenLORIS 14종 다중 시퀀스 검증 및 `sph` 루프 급감 원인 점검 대기. 기능별 정리: [`docs/kf_decouple.md`](kf_decouple.md)
+  - *그리드 밀도·활성 텍스처 커버리지 KF 정책 (`kf.dc_grid_mode=9`, `kf.dc_grid_cap=3`):* 2027-01-01 `6×4` 포화 커버리지 + 2D 단축 분산 가드(`mode=9`)를 `uav_imu_mono.cfg`(`r=0.85`)·`ugv_wheel_imu_mono.cfg`(`r=0.88, dc_max_s=0.3`)에 기본 채택 완료(KF −24~−44%, `lm_s` −33~−59%). 기능별 정리: [`docs/kf_decouple.md`](kf_decouple.md)
 - [ ] **`vi_ms` / `loop_ms` 유휴 양보(Yielding) (`dev_plan.md` §2.11):**
   - `sys.async=1`에서 직전 프레임 대기 발생 또는 `n_inliers / klt_seed_n_` 저하 시 `loop_step`과 비필수 `vi_check`를 1 KF 연기해 p99 tail latency 억제.
 - [ ] **`KeyFrame` 단위 `free2` 에피폴라 격자 캐시 (`dev_plan.md` §2.11):**
@@ -79,4 +79,4 @@
   - **M1:** KF culling ORB-SLAM3 정렬(최근 KF 보호, 4개 이상 중복) + 삼각측량/fuse 이웃 수(30/20) ablation; ORB-SLAM3 단안 기준선 한가한 머신 재실행; 순수 단안 `tri.min_baseline` MH 회귀 및 빠른 회전 스케일 수축 2차 기제 분석.
   - **M2:** Local BA 관측 가중치 차등 재검토(KLT/ORB 구분 제거 후).
   - **M3:** `m5g` `V2_03` 섭동 `sdrift90` 구간 길이 분리; VI 초기화 전환 조건 튜닝 및 초기화 검증 구간; 고정 KF 없는 관성 Local BA 사전적분 보관 비용 확인; 섭동 리셋 2/110 목표 추가 축소.
-  - **M4:** 재방문 약한 구간 원인 분석(`V1_03` 74%, `home1-1` 38%, `home1-4` 59%, `results/M4/csv/rv_*_pairs.csv`).
+  - **M4 (2027-01-01 완료):** GT 재방문 에피소드 감사 + 퍼널 진단 + UGV 루프 패키지 채택(`loop.anchor_near=1, loop.max_dp=2.5, loop.scale_gate=0.20, loop.mih_rep_desc=0`). UAV 16종은 드리프트 미검출 `0`건 확인으로 기본 유지, OpenLORIS `home1-1/2/4` 미검출은 문틀 통과 시점의 물리적 비매칭(스케일 3.5–4×, 정적 중첩 <15%)으로 확인, CID-7 FA `24→1(gross 0)`·OL14 4스위트 루프 +92~+275%(`FA 0%`) 달성. 상세: [`docs/loop_revisit.md`](loop_revisit.md).

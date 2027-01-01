@@ -409,7 +409,10 @@ void SystemParams::declare(Config *c)
     c->declare("loop.consist_pos", "0.15", "loop: position agreement tolerance between consecutive detections (m)");
     c->declare("loop.consist_yaw_deg", "2.0", "loop: yaw agreement tolerance between consecutive detections (deg)");
     c->declare("loop.yaw_gate_deg", "2.0", "loop: max yaw innovation against current pose graph (deg; 0 = off)");
+    c->declare("loop.yaw_gate_dps", "0.0", "loop: drift-aware yaw gate slope added per second of loop dt, capped at 15 deg (deg/s; 0 = fixed loop.yaw_gate_deg)");
     c->declare("loop.scale_gate", "0.0", "loop: reject 4-DoF loop if |log(median(z_cur/z_old))| over >=8 matched map points exceeds gate (0 = off)");
+    c->declare("loop.anchor_near", "0", "loop: among old KFs observing >=75% of max PnP inliers, pick closest to PnP pose to minimize lever-arm / scale error (1 = on)");
+    c->declare("loop.dc_confirm", "0", "loop: under kf.decouple, promote 1 confirmation KF when a valid PnP candidate is waiting for loop.consist confirmation (1 = on)");
     c->declare("loop.pg_loop_sp", "0.05", "loop: 4-DoF pose graph loop edge position sigma (m)");
     c->declare("loop.pg_loop_sth_deg", "3.0", "loop: 4-DoF pose graph loop edge yaw sigma (deg)");
     c->declare("loop.pg_seq_sth_deg", "0.1", "loop: 4-DoF pose graph sequential edge yaw sigma (deg/m)");
@@ -725,7 +728,10 @@ SystemParams SystemParams::from(const Config &c)
     p.loop_consist_pos = c.num("loop.consist_pos");
     p.loop_consist_yaw_deg = c.num("loop.consist_yaw_deg");
     p.loop_yaw_gate_deg = c.num("loop.yaw_gate_deg");
+    p.loop_yaw_gate_dps = std::max(0.0, c.num("loop.yaw_gate_dps"));
     p.loop_scale_gate = std::max(0.0, c.num("loop.scale_gate"));
+    p.loop_anchor_near = c.integer("loop.anchor_near") != 0;
+    p.loop_dc_confirm = c.integer("loop.dc_confirm") != 0;
     p.loop_pg_loop_sp = c.num("loop.pg_loop_sp");
     p.loop_pg_loop_sth_deg = c.num("loop.pg_loop_sth_deg");
     p.loop_pg_seq_sth_deg = c.num("loop.pg_seq_sth_deg");

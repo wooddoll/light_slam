@@ -1053,10 +1053,24 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
                 else dc_sharp_ema_ = 0.9 * dc_sharp_ema_ + 0.1 * cur_sharp;
                 if (p_.kf_dc_sharp_pre > 0.0 && cur_sharp >= dc_sharp_ema_) sharp_scale = p_.kf_dc_sharp_pre;
             }
-            if (!need_keyframe_dc(sharp_scale)) {
+            bool dc_loop_confirm = false;
+            if (p_.loop_dc_confirm && p_.loop_enable && p_.loop_consist > 1 &&
+                loop_confirm_pending_.load(std::memory_order_relaxed) != 0) {
+                const double ct = loop_confirm_t_.load(std::memory_order_relaxed);
+                const double dt_c = cur_.t - ct;
+                if (dt_c > p_.loop_consist_s) {
+                    loop_confirm_pending_.store(0, std::memory_order_relaxed);
+                } else if (dt_c >= 0.08 && (!last_kf_ || last_kf_->bad || (cur_.t - last_kf_->t) >= 0.08)) {
+                    if (loop_confirm_pending_.exchange(0, std::memory_order_relaxed) != 0) {
+                        dc_loop_confirm = true;
+                        n_dc_loop_confirm_++;
+                    }
+                }
+            }
+            if (!dc_loop_confirm && !need_keyframe_dc(sharp_scale)) {
                 want_kf = false;
                 n_dc_skip_++;
-            } else if (p_.kf_dc_blur_ratio > 0.0 && dc_sharp_ema_ > 0.0 && cur_sharp < p_.kf_dc_blur_ratio * dc_sharp_ema_) {
+            } else if (!dc_loop_confirm && p_.kf_dc_blur_ratio > 0.0 && dc_sharp_ema_ > 0.0 && cur_sharp < p_.kf_dc_blur_ratio * dc_sharp_ema_) {
                 const double dt_kf = (last_kf_ && !last_kf_->bad) ? (cur_.t - last_kf_->t) : 1e9;
                 const double dt_cap = p_.kf_dc_max_s > 0.0 ? std::min(0.8, std::max(0.5, 1.5 * p_.kf_dc_max_s)) : 0.6;
                 if (dc_blur_defer_n_ < p_.kf_dc_blur_max && n_inliers_ >= std::max(p_.klt_min, 40) && dt_kf < dt_cap) {
@@ -1554,6 +1568,8 @@ void System::reset(const std::string &reason)
     pg_.clear();
     loop_cand_valid_ = false;
     loop_cand_streak_ = 0;
+    loop_confirm_pending_.store(0, std::memory_order_relaxed);
+    loop_confirm_t_.store(-1.0, std::memory_order_relaxed);
     out_->reset(cur_.t, reason + ", " + std::to_string(map_.n_keyframes()) + " keyframes");
     const bool gate_reset = !vi_reset_.empty();
     if (p_.vi_reset_carry && vi_done_ && !gate_reset) {
@@ -1798,6 +1814,11 @@ void System::finish()
             out_->event("loop: %d accepted (%d pnp_ok / %d tries, reject rival=%d yaw=%d spread=%d)\n",
                         n_loop_accepted_, n_loop_pnp_ok_, n_loop_tries_, n_loop_reject_rival_,
                         n_loop_reject_yaw_, n_loop_reject_spread_);
+        out_->event("loop diag: mih_hit=%d match_ok=%d pnp_rej(inl=%d tilt=%d ref=%d) rej_dp=%d consist(start=%d brk_pos=%d brk_yaw=%d) pend_cull=%d dc_cfm=%d\n",
+                    n_loop_mih_hit_, n_loop_match_ok_, n_loop_pnp_rej_inl_, n_loop_pnp_rej_tilt_,
+                    n_loop_pnp_rej_ref_, n_loop_rej_dp_, n_loop_consist_start_,
+                    n_loop_consist_break_pos_, n_loop_consist_break_yaw_, n_loop_pending_culled_,
+                    n_dc_loop_confirm_);
     }
     if (p_.loop_gba > 0)
         out_->event("loop gba: %d launched, %d committed, %d rejected, %d discarded (total %.1f ms, sim %.0f ms, thread %d)\n",

@@ -299,7 +299,10 @@ struct SystemParams {
     double loop_consist_pos = 0.15;
     double loop_consist_yaw_deg = 2.0;
     double loop_yaw_gate_deg = 2.0;
-    double loop_scale_gate = 0.0;  // > 0: reject 4-DoF loop if |log(median(z_cur/z_old))| > gate (0 = off)
+    double loop_yaw_gate_dps = 0.0;  // > 0: drift-aware yaw gate slope (deg/s of dt_loop, capped at 15 deg)
+    double loop_scale_gate = 0.0;    // > 0: reject 4-DoF loop if |log(median(z_cur/z_old))| > gate (0 = off)
+    bool loop_anchor_near = false;   // among old KFs observing >=75% of max inliers, pick closest to PnP pose
+    bool loop_dc_confirm = false;    // kf.decouple: promote 1 confirmation KF when loop_cand_streak_ > 0
     double loop_pg_loop_sp = 0.05;
     double loop_pg_loop_sth_deg = 3.0;
     double loop_pg_seq_sth_deg = 0.1;
@@ -840,6 +843,9 @@ private:
     Vec3 loop_cand_t_mo_ = Vec3::Zero();
     double loop_cand_yaw_mo_ = 0.0;
     int loop_cand_streak_ = 0;
+    std::atomic<int> loop_confirm_pending_{0};
+    std::atomic<double> loop_confirm_t_{-1.0};
+    int n_dc_loop_confirm_ = 0;
     int n_loop_tries_ = 0;
     int n_loop_pnp_ok_ = 0;
     int n_loop_accepted_ = 0;
@@ -847,6 +853,16 @@ private:
     int n_loop_reject_yaw_ = 0;
     int n_loop_reject_scale_ = 0;
     int n_loop_reject_spread_ = 0;
+    int n_loop_mih_hit_ = 0;
+    int n_loop_match_ok_ = 0;
+    int n_loop_pnp_rej_inl_ = 0;
+    int n_loop_pnp_rej_tilt_ = 0;
+    int n_loop_pnp_rej_ref_ = 0;
+    int n_loop_rej_dp_ = 0;
+    int n_loop_consist_start_ = 0;
+    int n_loop_consist_break_pos_ = 0;
+    int n_loop_consist_break_yaw_ = 0;
+    int n_loop_pending_culled_ = 0;
     // Delayed snapshot Full Global BA (loop.gba, dev_plan 2.8)
     bool gba_pending_ = false;
     int gba_epoch_ = 0;

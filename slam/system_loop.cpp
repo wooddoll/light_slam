@@ -43,6 +43,8 @@ void System::loop_init_from_map()
     gba_commit_pg_loops_ = 0;
     loop_cand_valid_ = false;
     loop_cand_streak_ = 0;
+    loop_confirm_pending_.store(0, std::memory_order_relaxed);
+    loop_confirm_t_.store(-1.0, std::memory_order_relaxed);
     std::vector<KeyFrame *> kfs = map_.keyframes();
     if (p_.submap_max_count > 0)
         std::sort(kfs.begin(), kfs.end(), [](const KeyFrame *a, const KeyFrame *b) { return a->t < b->t; });
@@ -102,7 +104,10 @@ void System::loop_step(KeyFrame *kf)
         const auto &front = loop_pending_kfs_.front();
         if (cur_idx - front.first < p_.loop_min_kf_gap) break;
         if (kf->t - front.second->t < p_.loop_min_time_gap) break;
-        if (front.second && !front.second->bad && !front.second->loop_skip) loop_mih_.add_keyframe(front.second);
+        if (front.second && !front.second->bad && !front.second->loop_skip)
+            loop_mih_.add_keyframe(front.second);
+        else if (front.second && front.second->bad)
+            n_loop_pending_culled_++;
         loop_pending_kfs_.pop_front();
     }
 
@@ -141,6 +146,7 @@ void System::loop_step(KeyFrame *kf)
         int best_votes = 0;
         n_loop_tries_++;
         const std::vector<KeyFrame *> cands = loop_mih_.query_excluding(*kf->f, mp, exclude, &best_votes);
+        if (!cands.empty()) n_loop_mih_hit_++;
 
         Pnp4Options pnp_opt;
         pnp_opt.reproj_px = p_.loop_pnp_px;
@@ -161,12 +167,16 @@ void System::loop_step(KeyFrame *kf)
             std::vector<std::pair<int, MapPoint *>> matches;
             MihIndex::match_neighborhood(*kf->f, kb, mp, &matches);
             if ((int)matches.size() < p_.loop_min_inl) continue;
+            n_loop_match_ok_++;
 
             const uint64_t seed = (uint64_t)kf->id * 2654435761ULL + (uint64_t)kb->id * 31ULL + 7ULL;
             const Pnp4Result res = solve_pnp_4dof(*kf->f, matches, cam_, pyr_, up_c, pnp_opt, seed);
             if (!res.ok) {
                 if (res.reject_reason == 3) n_loop_reject_rival_++;
                 else if (res.reject_reason == 6) n_loop_reject_spread_++;
+                else if (res.reject_reason == 5) n_loop_pnp_rej_tilt_++;
+                else if (res.reject_reason == 4) n_loop_pnp_rej_ref_++;
+                else n_loop_pnp_rej_inl_++;
                 continue;
             }
             n_loop_pnp_ok_++;
@@ -226,14 +236,32 @@ void System::loop_step(KeyFrame *kf)
                 }
                 int best_cnt = -1;
                 double best_dist = 1e30;
-                for (const auto &kv : obs_cnt) {
-                    KeyFrame *ok = kf_ptr[kv.first];
-                    const double dist = ((ok->T_cw.inv() * cam_.T_bc.inv()).t - T_wb_pnp.t).norm();
-                    if (kv.second > best_cnt || (kv.second == best_cnt && dist < best_dist - 1e-6)) {
-                        best_cnt = kv.second;
-                        best_dist = dist;
-                        anchor = ok;
-                        anchor_idx = pg_.find_node(ok->id);
+                if (p_.loop_anchor_near) {
+                    int max_cnt = 0;
+                    for (const auto &kv : obs_cnt)
+                        if (kv.second > max_cnt) max_cnt = kv.second;
+                    const int min_ok = std::max(p_.loop_min_inl / 2, (int)std::ceil(0.75 * max_cnt));
+                    for (const auto &kv : obs_cnt) {
+                        if (kv.second < min_ok) continue;
+                        KeyFrame *ok = kf_ptr[kv.first];
+                        const double dist = ((ok->T_cw.inv() * cam_.T_bc.inv()).t - T_wb_pnp.t).norm();
+                        if (dist < best_dist - 1e-6 || (std::abs(dist - best_dist) <= 1e-6 && kv.second > best_cnt)) {
+                            best_dist = dist;
+                            best_cnt = kv.second;
+                            anchor = ok;
+                            anchor_idx = pg_.find_node(ok->id);
+                        }
+                    }
+                } else {
+                    for (const auto &kv : obs_cnt) {
+                        KeyFrame *ok = kf_ptr[kv.first];
+                        const double dist = ((ok->T_cw.inv() * cam_.T_bc.inv()).t - T_wb_pnp.t).norm();
+                        if (kv.second > best_cnt || (kv.second == best_cnt && dist < best_dist - 1e-6)) {
+                            best_cnt = kv.second;
+                            best_dist = dist;
+                            anchor = ok;
+                            anchor_idx = pg_.find_node(ok->id);
+                        }
                     }
                 }
             }
@@ -248,13 +276,20 @@ void System::loop_step(KeyFrame *kf)
             const double th_pnp = PoseGraph::wrap_angle(th_raw + yaw_mo);
             const Vec3 dp = PoseGraph::Rz(-th_old) * (T_wb_pnp.t - T_wb_old.t);
             const double dth = PoseGraph::wrap_angle(th_pnp - th_old);
-            if (p_.loop_max_dp > 0.0 && dp.norm() > p_.loop_max_dp) continue;
+            if (p_.loop_max_dp > 0.0 && dp.norm() > p_.loop_max_dp) {
+                n_loop_rej_dp_++;
+                continue;
+            }
 
-            // Yaw consistency gate against current pose-graph estimate.
+            // Yaw consistency gate against current pose-graph estimate (optionally drift-aware).
             if (p_.loop_yaw_gate_deg > 0.0) {
                 const double dth_pg = PoseGraph::wrap_angle(pg_.node(cur_idx).th - pg_.node(anchor_idx).th);
                 const double yaw_innov_deg = std::abs(PoseGraph::wrap_angle(dth - dth_pg)) * 180.0 / M_PI;
-                if (yaw_innov_deg > p_.loop_yaw_gate_deg) {
+                const double dt_loop = std::max(0.0, kf->t - anchor->t);
+                const double yaw_lim = p_.loop_yaw_gate_dps > 0.0
+                                           ? std::min(15.0, p_.loop_yaw_gate_deg + p_.loop_yaw_gate_dps * dt_loop)
+                                           : p_.loop_yaw_gate_deg;
+                if (yaw_innov_deg > yaw_lim) {
                     n_loop_reject_yaw_++;
                     continue;
                 }
@@ -268,19 +303,28 @@ void System::loop_step(KeyFrame *kf)
             } else if (loop_cand_valid_ && (kf->t - loop_cand_t_) <= p_.loop_consist_s) {
                 const double dpos = (t_mo - loop_cand_t_mo_).norm();
                 const double dyaw_deg = std::abs(PoseGraph::wrap_angle(yaw_mo - loop_cand_yaw_mo_)) * 180.0 / M_PI;
-                if (dpos <= p_.loop_consist_pos && dyaw_deg <= p_.loop_consist_yaw_deg)
+                if (dpos <= p_.loop_consist_pos && dyaw_deg <= p_.loop_consist_yaw_deg) {
                     loop_cand_streak_++;
-                else
+                } else {
+                    if (dpos > p_.loop_consist_pos) n_loop_consist_break_pos_++;
+                    if (dyaw_deg > p_.loop_consist_yaw_deg) n_loop_consist_break_yaw_++;
                     loop_cand_streak_ = 1;
+                }
             } else {
+                n_loop_consist_start_++;
                 loop_cand_streak_ = 1;
             }
             loop_cand_valid_ = true;
             loop_cand_t_ = kf->t;
             loop_cand_t_mo_ = t_mo;
             loop_cand_yaw_mo_ = yaw_mo;
+            if (loop_cand_streak_ < p_.loop_consist) {
+                loop_confirm_t_.store(kf->t, std::memory_order_relaxed);
+                loop_confirm_pending_.store(1, std::memory_order_relaxed);
+            }
 
             if (loop_cand_streak_ >= p_.loop_consist) {
+                loop_confirm_pending_.store(0, std::memory_order_relaxed);
                 const auto t_pg = std::chrono::steady_clock::now();
                 pg_.add_loop_edge(anchor_idx, cur_idx, dp, dth, pg_p);
                 const bool pg_ok = pg_.optimize(pg_p);
