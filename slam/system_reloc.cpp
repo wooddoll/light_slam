@@ -61,6 +61,7 @@ void System::discard_prev_map()
     prev_map_.clear();
     prev_mih_.clear();
     prev_vi_done_ = false;
+    prev_depth_metric_map_ = false;
     prev_map_no_ = -1;
     prev_has_bias_ = false;
     prev_reloc_streak_ = 0;
@@ -177,11 +178,13 @@ bool System::try_reloc_prev(bool from_uninit_map, const cv::Mat *img)
             if (stereo_on_ && img && !img->empty()) stereo_depth(qf_mut.get(), *img);
             cur_.f = qf;
         }
+        inject_reloc_depth(qf_mut, prev_vi_done_ || prev_depth_metric_map_);
         map_.clear();
         std::swap(map_, prev_map_);
         prev_mih_.clear();
         vi_done_ = prev_vi_done_;
-        prev_vi_done_ = false;
+        depth_metric_map_ = prev_depth_metric_map_;
+        prev_vi_done_ = prev_depth_metric_map_ = false;
         vi_prov_ = false;
         map_no_ = prev_map_no_;
         prev_map_no_ = -1;
@@ -355,6 +358,7 @@ bool System::try_reloc_lost(const cv::Mat *img)
             continue;
         }
         if (qf_mut && stereo_on_ && img && !img->empty()) stereo_depth(qf_mut.get(), *img);
+        inject_reloc_depth(qf_mut, depth_map_usable());
 
         lost_reloc_v_.setZero();
         if (p_.reloc_prev_consist >= 2 && cur_.t - old_t > 1e-3 && cur_.t - old_t < 0.5) {
@@ -471,10 +475,12 @@ bool System::try_reloc_submap(const cv::Mat *img, bool from_uninit_map)
                 if (stereo_on_ && img && !img->empty()) stereo_depth(qf_mut.get(), *img);
                 cur_.f = qf;
             }
+            inject_reloc_depth(qf_mut, sm->vi_done || sm->depth_metric);
             map_.clear();
             std::swap(map_, sm->map);
             active_submap_id_ = sm->id;
             vi_done_ = sm->vi_done;
+            depth_metric_map_ = sm->depth_metric;
             vi_prov_ = false;
             map_no_ = sm->map_no;
             prev_ba_ = sm->ba;

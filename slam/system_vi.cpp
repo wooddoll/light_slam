@@ -33,7 +33,7 @@ void System::vi_step()
     }
     const double t_now = bg_ctx_ ? bg_kf_t_ : cur_.t;
     const bool check = vi_done_;
-    const bool st_fast_init = !check && stereo_on_ && p_.vi_stereo_init_s > 0.0;
+    const bool st_fast_init = !check && metric_depth_scale_known() && p_.vi_stereo_init_s > 0.0;
     const double init_s_eff = st_fast_init ? p_.vi_stereo_init_s : p_.vi_init_s;
     const int min_kfs_eff = st_fast_init ? std::min(p_.vi_min_kfs, 5) : p_.vi_min_kfs;
     if (!check && (int)all.size() < min_kfs_eff) return;
@@ -156,7 +156,7 @@ void System::vi_step()
         else o.ba0 = Vec3::Zero();
         o.bg0 = !bgx.empty() ? Vec3(med_v(bgx), med_v(bgy), med_v(bgz)) : gyro_bias_;
     }
-    if (stereo_on_) o.scale_known = true, o.scale0 = 1.0;  // the stereo map is metric
+    if (metric_depth_scale_known()) o.scale_known = true, o.scale0 = 1.0;
     bool used_static = false;
     if (!check && p_.vi_static && vi_static_end_ - vi_static_ref_ >= p_.vi_static_min_s &&
         all.front()->t >= vi_static_ref_ - 1e-6 && all.front()->t <= vi_static_end_ + 1e-6) {
@@ -288,8 +288,8 @@ void System::vi_step()
     if (!check && p_.vi_init_guard && !used_static && !o.scale_known && kfs.size() >= 2 &&
         (kfs[1]->t - kfs[0]->t > 1.0) && (kfs.back()->t - kfs[1]->t < std::min(p_.vi_init_s, 2.0)))
         return;
-    // vi.init_sig: the wheel gives the scale, so its window keeps the default timing
-    if (sig_mode && o.scale_known && map_age < p_.vi_init_s) return;
+    // Keep the original wheel/stereo timing and honor the HW metric map's short window.
+    if (sig_mode && o.scale_known && map_age < (depth_metric_map_ ? init_s_eff : p_.vi_init_s)) return;
     const std::vector<ImuSample> imu = vi_imu_to(t_now);
     bool used_carry = false;
     double carry_age = 0.0;

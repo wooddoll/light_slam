@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <map>
+#include <sstream>
 #include <stdexcept>
 
 #include "kernel/opcount.h"
@@ -22,7 +23,7 @@ void SystemParams::declare(Config *c)
     c->declare("hw.camera", "auto", "HW camera config: auto | mono | stereo");
     c->declare("hw.imu", "auto", "HW IMU presence: auto | 0 | 1");
     c->declare("hw.wheel", "auto", "HW wheel encoder presence: auto | 0 | 1");
-    c->declare("hw.depth", "none", "HW active depth sensor: none | tof | rgbd (future)");
+    c->declare("hw.depth", "none", "HW depth sensor: none | passive_stereo | active_stereo | tof");
     c->declare("hw.lidar", "none", "HW LiDAR sensor: none | 2d | 3d (future)");
 
     c->declare("orb.n_features", "1000", "ORB features per image");
@@ -497,6 +498,30 @@ void SystemParams::declare(Config *c)
     c->declare("lidar2d.max_tilt_dps", "0", "lidar2d: reject 2D scan when body pitch/roll angular rate exceeds this (deg/s; 0 = off)");
 
     // --- Declarative hardware & feature dependency rules ---
+    c->declare("depth.enable", "0", "Use hardware depth maps for metric initialization and keyframe depth");
+    c->declare("depth.min_m", "0.3", "Minimum valid optical-axis distance (m)");
+    c->declare("depth.max_m", "3.5", "Maximum valid distance (m); defaults to 5.0 for hardware stereo");
+    c->declare("depth.max_dt_s", "0.025", "Maximum time difference between cam0 and depth0 (s)");
+    c->declare("depth.rate_hz", "0", "Limit depth input rate (Hz; 0 = native)");
+    c->declare("depth.patch", "3", "Patch width for median and edge rejection: 1 | 3 | 5");
+    c->declare("depth.edge_rel", "0.06", "Maximum relative depth spread in a patch (0 = skip edge check)");
+    c->declare("depth.ba", "1", "Use virtual right-camera residuals in local BA and pose-only optimization");
+    c->declare("depth.ba_sigma", "1", "Weight right residuals with depth uncertainty (0 = pyramid weight only)");
+    c->declare("depth.virtual_b", "0.08", "Virtual stereo baseline (m)");
+    c->declare("depth.sigma_0", "0.01", "Constant depth noise term (m)");
+    c->declare("depth.sigma_z", "0.01", "Linear depth noise term");
+    c->declare("depth.sigma_z2", "0.005", "Quadratic depth noise term (1/m)");
+    c->declare("depth.init_min", "60", "Minimum keypoints with depth for one-keyframe metric initialization");
+    c->declare("depth.new_max", "0", "Maximum new depth points per keyframe (0 = unlimited)");
+    c->declare("depth.new_bal", "2", "Depth point selection: 0 = nearest, 1 = 8x6 grid, 2 = grid with depth balance");
+    c->declare("depth.lost_bridge_s", "0", "Maximum IMU coast gap for one-frame depth recovery (s; 0 = off)");
+    c->declare("depth.klt_gate", "0", "Reject suspect KLT tracks with inconsistent inverse depth");
+    c->declare("depth.gyro_comp", "1", "Use IMU rotation between cam0 and depth0 timestamps");
+    c->declare("depth.registration", "ray", "Unaligned depth lookup: ray | zbuffer (host-side reference)");
+    c->declare("depth.blackout", "", "Depth-only blackout windows relative to sequence start: start,duration pairs separated by spaces");
+    c->declare("depth.time_offset_s", "0", "Shift depth timestamps for synchronization tests (s)");
+    c->requires("depth.enable", "hw.depth", "passive_stereo|active_stereo|tof");
+    c->requires("depth.enable", "stereo.enable", "0");
     c->requires("stereo.enable", "hw.camera", "auto|stereo");
     c->requires("stereo.klt_gate", "stereo.enable");
     c->requires("stereo.lost_bridge_s", "stereo.enable");
@@ -826,8 +851,8 @@ SystemParams SystemParams::from(const Config &c)
         throw std::runtime_error("hw.imu: auto | 0 | 1");
     if (p.hw_wheel != "auto" && p.hw_wheel != "0" && p.hw_wheel != "1")
         throw std::runtime_error("hw.wheel: auto | 0 | 1");
-    if (p.hw_depth != "none" && p.hw_depth != "tof" && p.hw_depth != "rgbd")
-        throw std::runtime_error("hw.depth: none | tof | rgbd");
+    if (p.hw_depth != "none" && p.hw_depth != "tof" && p.hw_depth != "active_stereo" && p.hw_depth != "passive_stereo")
+        throw std::runtime_error("hw.depth must be none, tof, active_stereo or passive_stereo");
     if (p.hw_lidar != "none" && p.hw_lidar != "2d" && p.hw_lidar != "3d")
         throw std::runtime_error("hw.lidar: none | 2d | 3d");
     p.stereo = c.integer("stereo.enable") != 0;
@@ -866,6 +891,52 @@ SystemParams SystemParams::from(const Config &c)
     p.stereo_klt_gate_px = c.num("stereo.klt_gate_px");
     p.stereo_klt_gate_id = c.num("stereo.klt_gate_id");
     p.stereo_lost_bridge_s = std::max(0.0, c.num("stereo.lost_bridge_s"));
+    auto &d = p.depth;
+    d.input.enable = c.flag("depth.enable");
+    d.input.max_dt_s = c.num("depth.max_dt_s");
+    d.input.rate_hz = c.num("depth.rate_hz");
+    d.input.time_offset_s = c.num("depth.time_offset_s");
+    const bool hw_stereo = p.hw_depth == "active_stereo" || p.hw_depth == "passive_stereo";
+    d.min_m = c.num("depth.min_m");
+    d.max_m = hw_stereo && !c.is_set("depth.max_m") ? 5.0 : c.num("depth.max_m");
+    d.patch = c.integer("depth.patch");
+    d.edge_rel = hw_stereo && !c.is_set("depth.edge_rel") ? 0.08 : c.num("depth.edge_rel");
+    d.ba = c.flag("depth.ba");
+    d.ba_sigma = c.flag("depth.ba_sigma");
+    d.virtual_b = c.num("depth.virtual_b");
+    d.sigma_0 = hw_stereo && !c.is_set("depth.sigma_0") ? 0.005 : c.num("depth.sigma_0");
+    d.sigma_z = hw_stereo && !c.is_set("depth.sigma_z") ? 0.0 : c.num("depth.sigma_z");
+    d.sigma_z2 = hw_stereo && !c.is_set("depth.sigma_z2") ?
+        (p.hw_depth == "active_stereo" ? 0.008 : 0.01) : c.num("depth.sigma_z2");
+    d.init_min = c.integer("depth.init_min");
+    d.new_max = c.integer("depth.new_max");
+    d.new_bal = c.integer("depth.new_bal");
+    d.lost_bridge_s = c.num("depth.lost_bridge_s");
+    d.klt_gate = c.flag("depth.klt_gate");
+    d.gyro_comp = c.flag("depth.gyro_comp");
+    const std::string registration = c.str("depth.registration");
+    if (registration != "ray" && registration != "zbuffer")
+        throw std::runtime_error("depth.registration must be ray or zbuffer");
+    d.zbuffer = registration == "zbuffer";
+    for (double value : {d.min_m, d.max_m, d.virtual_b, d.input.max_dt_s, d.input.rate_hz,
+                         d.input.time_offset_s, d.edge_rel, d.sigma_0, d.sigma_z, d.sigma_z2, d.lost_bridge_s})
+        if (!std::isfinite(value)) throw std::runtime_error("depth parameters must be finite");
+    if (!(d.min_m > 0 && d.max_m >= d.min_m && d.virtual_b > 0 &&
+          d.input.max_dt_s >= 0 && d.input.rate_hz >= 0 && d.edge_rel >= 0 &&
+          d.sigma_0 >= 0 && d.sigma_z >= 0 && d.sigma_z2 >= 0 && d.lost_bridge_s >= 0))
+        throw std::runtime_error("invalid depth distance, timing, patch spread, baseline or noise parameter");
+    if ((d.patch != 1 && d.patch != 3 && d.patch != 5) || d.init_min <= 0 || d.new_max < 0 ||
+        d.new_bal < 0 || d.new_bal > 2)
+        throw std::runtime_error("invalid depth patch or point selection parameters");
+    std::istringstream blackouts(c.str("depth.blackout"));
+    for (std::string window; blackouts >> window;) {
+        double start, duration;
+        char extra;
+        if (std::sscanf(window.c_str(), "%lf,%lf%c", &start, &duration, &extra) != 2 ||
+            !std::isfinite(start) || !std::isfinite(duration) || start < 0 || duration <= 0)
+            throw std::runtime_error("depth.blackout expects start,duration pairs in seconds");
+        d.input.blackouts.emplace_back(start, duration);
+    }
     p.lidar2d_enable = c.integer("lidar2d.enable") != 0;
     p.lidar2d_file = c.str("lidar2d.file");
     p.lidar2d_rate_hz = std::max(0.5, c.num("lidar2d.rate_hz"));

@@ -19,8 +19,8 @@
 ## 2. `dev_plan.md` 기반 신규 · 미구현 핵심 과제
 
 ### 2.1 다중 센서 확장 (`dev_plan.md` 2.14절)
-- [ ] **ToF / RGB-D 깊이 주입 (`hw.depth=tof|rgbd`):**
-  - `Features::depth` 공통 인터페이스 재사용, `T_cam_tof` 기반 근거리(`0.3~3.5 m`) 1프레임 미터 초기화·삼각측량·BA 깊이/가상시차 잔차 연결(원거리/유리 반사 단안 폴백). 구현 완료 후 `uav_imu_mono_tof.cfg` · `ugv_wheel_imu_tof.cfg` 실측/모의 검증 수행.
+- [ ] **HW 깊이 주입의 전체 벤치마크 및 자원 검증**
+  - ASL 깊이 입력, 비정렬 깊이 조회, 1-KF 메트릭 초기화와 가상 스테레오 잔차 경로를 구현했다. 센서별 설정과 입력 형식은 [옵션 문서](options.md#4106-hw-깊이-주입-depth), 검증 범위와 결과는 [HW 깊이 보고서](../reports/hw_depth.md)에 정리했다.
   - *(2D LiDAR 실기 잔여 결합·Full Deskewing 및 코어 분리형 정수 TSDF/ESDF는 `dev_plan.md` §5.4~5.5로 이관; 고가 3D LiDAR `hw.lidar=3d`는 제품 범위에서 제외.)*
 
 - [x] **T265 KB4 심한 어안 구형 접평면 패치 + 실효 피라미드 옥타브 매핑** (`gftt.kb4_spherical_patch=1`, **UGV KB4 기본 채택**)

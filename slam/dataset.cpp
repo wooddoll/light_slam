@@ -1,6 +1,8 @@
 #include "dataset.h"
 
 #include <algorithm>
+#include <cctype>
+#include <climits>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
@@ -118,6 +120,84 @@ std::vector<std::pair<double, std::string>> read_images(const std::string &cam_d
     return out;
 }
 
+std::string yaml_field(const std::string &yaml, const std::string &key)
+{
+    const std::string tag = key + ":";
+    size_t start = yaml.compare(0, tag.size(), tag) == 0 ? 0 : yaml.find("\n" + tag);
+    if (start == std::string::npos) return "";
+    if (yaml[start] == '\n') start++;
+    size_t end = yaml.find('\n', start);
+    while (end != std::string::npos && end + 1 < yaml.size() &&
+           (std::isspace(static_cast<unsigned char>(yaml[end + 1])) || yaml[end + 1] == ']'))
+        end = yaml.find('\n', end + 1);
+    return yaml.substr(start + tag.size(), end == std::string::npos ? end : end - start - tag.size());
+}
+
+bool same_intrinsics(const Camera &a, const Camera &b)
+{
+    const auto pinhole = [](const Camera &c) {
+        if (c.model == CamModel::KB4) return false;
+        for (double d : c.d)
+            if (std::abs(d) > 1e-8) return false;
+        return true;
+    };
+    if (a.width != b.width || a.height != b.height ||
+        (a.model != b.model && !(pinhole(a) && pinhole(b)))) return false;
+    if (std::abs(a.fx - b.fx) > 1e-3 || std::abs(a.fy - b.fy) > 1e-3 ||
+        std::abs(a.cx - b.cx) > 1e-3 || std::abs(a.cy - b.cy) > 1e-3) return false;
+    for (int i = 0; i < 4; i++)
+        if (std::abs(a.d[i] - b.d[i]) > 1e-6) return false;
+    return true;
+}
+
+bool read_depth_camera(const std::string &path, const Camera &cam0, DepthCamera *cam)
+{
+    const std::string yaml = read_all(path);
+    if (yaml.empty()) return false;
+    const auto list = [&](const std::string &key, size_t n) {
+        return nums_after(yaml_field(yaml, key), "", n);
+    };
+    const auto size = list("resolution", 2), k = list("intrinsics", 4);
+    if (size.empty() || k.empty() || !(size[0] >= 1 && size[0] <= INT_MAX && size[1] >= 1 && size[1] <= INT_MAX) ||
+        !(k[0] > 0 && k[1] > 0) || !std::all_of(k.begin(), k.end(), [](double x) { return std::isfinite(x); })) return false;
+    cam->width = (int)size[0], cam->height = (int)size[1];
+    cam->fx = k[0], cam->fy = k[1], cam->cx = k[2], cam->cy = k[3];
+    std::string model = yaml_field(yaml, "distortion_model");
+    model.resize(std::min(model.size(), model.find('#')));
+    std::transform(model.begin(), model.end(), model.begin(), [](unsigned char c) { return std::tolower(c); });
+    auto d = list("distortion", 4);
+    if (d.empty()) d = list("distortion_coefficients", 4);
+    if (model.find("equidistant") != std::string::npos || model.find("kannala") != std::string::npos ||
+        model.find("kb4") != std::string::npos) cam->model = CamModel::KB4;
+    else if (model.find("radtan") != std::string::npos || model.find("brown") != std::string::npos ||
+             model.find("radial") != std::string::npos) cam->model = CamModel::Radtan;
+    else if (trim(model).empty() || model.find("none") != std::string::npos)
+        cam->model = !d.empty() && trim(model).empty() ? CamModel::Radtan : CamModel::None;
+    else return false;
+    if (cam->model != CamModel::None) {
+        if (d.empty() || !std::all_of(d.begin(), d.end(), [](double x) { return std::isfinite(x); })) return false;
+        std::copy(d.begin(), d.end(), cam->d);
+        if (cam->model == CamModel::Radtan && std::all_of(d.begin(), d.end(), [](double x) { return x == 0; }))
+            cam->model = CamModel::None;
+    }
+    const std::string factor = yaml_field(yaml, "depth_factor");
+    if (!factor.empty()) cam->depth_factor = std::atof(factor.c_str());
+    if (!(cam->depth_factor > 0 && std::isfinite(cam->depth_factor))) return false;
+    auto t = list("T_cam0_depth", 16);
+    if (t.empty()) {
+        t = list("T_imu_depth", 16);
+        if (t.empty()) return false;
+        cam->T_cam0_depth = SE3::from_rowmajor(cam0.T_bc).inv() * SE3::from_rowmajor(t.data());
+    } else {
+        cam->T_cam0_depth = SE3::from_rowmajor(t.data());
+    }
+    const SE3 &T = cam->T_cam0_depth;
+    if (!T.R.allFinite() || !T.t.allFinite() || (T.R.transpose() * T.R - Mat3::Identity()).norm() > 1e-3 ||
+        std::abs(T.R.determinant() - 1) > 1e-3) return false;
+    cam->check_alignment(cam0);
+    return true;
+}
+
 // EuRoC-style csv: t[ns], p xyz, q wxyz [, v xyz, bg xyz, ba xyz]
 std::vector<GtPose> read_gt_csv(const std::string &path)
 {
@@ -162,6 +242,12 @@ void slerp(const double *a, const double *b, double s, double *q)
 }
 }  // namespace
 
+void DepthCamera::check_alignment(const Camera &cam0)
+{
+    is_aligned = T_cam0_depth.t.norm() < 1e-3 && (T_cam0_depth.R - Mat3::Identity()).norm() < 1e-3 &&
+                 same_intrinsics(*this, cam0);
+}
+
 bool Sequence::open(const std::string &dir, const Perturb &pt, std::string *err)
 {
     if (dir.find(',') != std::string::npos) {
@@ -197,8 +283,26 @@ bool Sequence::open_concat(const std::vector<std::string> &dirs, const Perturb &
             *err = "non-monotonic timestamps in concat: " + dirs[i];
             return false;
         }
+        if (sub.has_depth_) {
+            const auto &a = depth_camera_, &b = sub.depth_camera_;
+            if (has_depth_ && (!same_intrinsics(a, b) || a.depth_factor != b.depth_factor ||
+                               (a.T_cam0_depth.R - b.T_cam0_depth.R).norm() > 1e-3 ||
+                               (a.T_cam0_depth.t - b.T_cam0_depth.t).norm() > 1e-3)) {
+                *err = "incompatible depth calibration in concat: " + dirs[i];
+                return false;
+            }
+            if (!has_depth_) {
+                depth_camera_ = b;
+                depth_matches_.resize(img_.size());
+                has_depth_ = true;
+            }
+        }
         img_.insert(img_.end(), sub.img_.begin(), sub.img_.end());
         img1_.insert(img1_.end(), sub.img1_.begin(), sub.img1_.end());
+        if (has_depth_) {
+            depth_matches_.insert(depth_matches_.end(), sub.depth_matches_.begin(), sub.depth_matches_.end());
+            depth_matches_.resize(img_.size());
+        }
         for (const auto &s : sub.imu_)
             if (imu_.empty() || s.t > imu_.back().t) imu_.push_back(s);
         for (const auto &o : sub.odom_)
@@ -213,6 +317,8 @@ bool Sequence::open_concat(const std::vector<std::string> &dirs, const Perturb &
 
 bool Sequence::open_single(const std::string &dir, const Perturb &pt, std::string *err)
 {
+    imu_.clear();
+    img1_.clear();
     std::string d = dir;
     while (!d.empty() && d.back() == '/') d.pop_back();
     name_ = d.substr(d.find_last_of('/') + 1);
@@ -330,6 +436,65 @@ bool Sequence::open_single(const std::string &dir, const Perturb &pt, std::strin
         *err = "no images left after perturbation";
         return false;
     }
+    return read_depth(d + "/mav0/depth0", pt, first_t, err);
+}
+
+bool Sequence::read_depth(const std::string &dir, const Perturb &pt, double first_t, std::string *err)
+{
+    has_depth_ = false;
+    depth_matches_.clear();
+    if (!pt.depth.enable || !exists(dir + "/data.csv")) return true;
+    auto images = read_images(dir);
+    if (images.empty()) return true;
+    if (!read_depth_camera(dir + "/sensor.yaml", cam_[0], &depth_camera_)) {
+        *err = "invalid depth calibration: " + dir + "/sensor.yaml";
+        return false;
+    }
+    has_depth_ = true;
+    const double period = pt.depth.rate_hz > 0 ? 1.0 / pt.depth.rate_hz : 0.0;
+    const double gap_start = first_t + pt.gap_t, gap_end = gap_start + pt.gap_d;
+    const auto omitted = [&](double t) {
+        if (pt.gap_t >= 0 && t >= gap_start && t < gap_end) return true;
+        for (const auto &b : pt.depth.blackouts)
+            if (t >= first_t + b.first && t < first_t + b.first + b.second) return true;
+        return false;
+    };
+    std::sort(images.begin(), images.end());
+    double last_kept = -std::numeric_limits<double>::infinity();
+    size_t kept = 0;
+    for (auto &image : images) {
+        image.first += pt.depth.time_offset_s;
+        if (omitted(image.first) || image.first <= last_kept || image.first - last_kept + 1e-6 < period) continue;
+        last_kept = image.first;
+        if (&image != &images[kept]) images[kept] = std::move(image);
+        kept++;
+    }
+    images.resize(kept);
+    depth_matches_.resize(img_.size());
+    if (images.empty()) return true;
+    const auto nearest = [](const auto &index, size_t i, double t) {
+        while (i + 1 < index.size() && std::abs(index[i + 1].first - t) < std::abs(index[i].first - t)) i++;
+        return i;
+    };
+    // For a rate-limited stream, assign each measurement to its closest camera frame once.
+    if (period > 0) {
+        size_t cam = 0;
+        for (const auto &image : images) {
+            cam = nearest(img_, cam, image.first);
+            const double t = img_[cam].first, dt = std::abs(image.first - t);
+            auto &match = depth_matches_[cam];
+            if (!omitted(t) && dt <= pt.depth.max_dt_s + 1e-6 &&
+                (match.path.empty() || dt < std::abs(match.t - t))) match = {image.second, image.first};
+        }
+    } else {
+        size_t depth = 0;
+        for (size_t cam = 0; cam < img_.size(); cam++) {
+            const double t = img_[cam].first;
+            depth = nearest(images, depth, t);
+            if (!omitted(t) && std::abs(images[depth].first - t) <= pt.depth.max_dt_s + 1e-6)
+                depth_matches_[cam] = {images[depth].second, images[depth].first};
+        }
+    }
     return true;
 }
 
@@ -355,6 +520,25 @@ bool Sequence::next(InputFrame *f)
         if (f->t >= b.first && f->t < b.second) {
             f->blackout = true;
             break;
+        }
+    }
+    f->depth_path.clear();
+    f->depth_t = -1;
+    f->depth_imu.clear();
+    if (has_depth_ && !f->blackout) {
+        const DepthMatch &match = depth_matches_[ki_];
+        f->depth_path = match.path;
+        if (!match.path.empty()) {
+            f->depth_t = match.t;
+            if (std::abs(match.t - f->t) > 0.001) {
+                auto first = std::lower_bound(imu_.begin(), imu_.end(), std::min(match.t, f->t),
+                                              [](const ImuSample &s, double t) { return s.t < t; });
+                if (first != imu_.begin()) --first;
+                auto last = std::lower_bound(first, imu_.end(), std::max(match.t, f->t),
+                                             [](const ImuSample &s, double t) { return s.t < t; });
+                if (last != imu_.end()) ++last;
+                f->depth_imu.assign(first, last);
+            }
         }
     }
     ki_++;

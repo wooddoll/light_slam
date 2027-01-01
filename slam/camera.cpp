@@ -19,7 +19,7 @@ void PinholeCamera::init(const Camera &c, const std::string &kernel, bool kb4_lu
     kb4_lut_.clear();
     width = c.width, height = c.height;
     fx = c.fx, fy = c.fy, cx = c.cx, cy = c.cy;
-    for (int i = 0; i < 4; i++) d_[i] = c.d[i];
+    for (int i = 0; i < 4; i++) d_[i] = model_ == CamModel::None ? 0.0 : c.d[i];
     valid_r_px_ = 0.0;
     if (model_ == CamModel::KB4) {
         double td_lim = 0.0;
@@ -68,7 +68,7 @@ void PinholeCamera::init(const Camera &c, const std::string &kernel, bool kb4_lu
         }
     }
     K_ = (cv::Mat_<double>(3, 3) << fx, 0, cx, 0, fy, cy, 0, 0, 1);
-    D_ = (cv::Mat_<double>(1, 4) << c.d[0], c.d[1], c.d[2], c.d[3]);
+    D_ = (cv::Mat_<double>(1, 4) << d_[0], d_[1], d_[2], d_[3]);
     T_bc = SE3::from_rowmajor(c.T_bc);
     // bounds: undistort points along the image border
     std::vector<cv::KeyPoint> border;
@@ -229,6 +229,7 @@ SearchProjection PinholeCamera::search_projection(const Vec3 &Xc) const
 
 Vec2 PinholeCamera::project_distorted(const Vec3 &Xc) const
 {
+    if (model_ == CamModel::None) return project(Xc);
     const double x = Xc.x() / Xc.z(), y = Xc.y() / Xc.z();
     const double r2 = x * x + y * y;
     if (model_ == CamModel::KB4) {

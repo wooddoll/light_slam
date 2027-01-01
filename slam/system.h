@@ -24,6 +24,7 @@
 #include "camera.h"
 #include "config.h"
 #include "dataset.h"
+#include "depth.h"
 #include "eskf.h"
 #include "frame.h"
 #include "kernel/klt_kernel.h"
@@ -488,6 +489,8 @@ struct SystemParams {
     bool lidar2d_zupt_gate = false;   // suppress 2D LiDAR ICP prior/BA/path accumulation while stationary (1 = on)
     double lidar2d_max_tilt_dps = 0.0; // > 0: reject 2D LiDAR scan when body pitch/roll rate exceeds this (deg/s)
 
+    DepthParams depth;
+
     static void declare(Config *c);
     static SystemParams from(const Config &c);
 };
@@ -507,6 +510,10 @@ public:
     // stereo.enable: cam1 calibration (once), and the right image of the next track() call
     void set_stereo_camera(const Camera &cam1);
     void set_right(const cv::Mat &img1);
+    // Calibration is set once. The image and optional confidence mask belong to the next track().
+    void set_depth_sensor(const DepthCamera &sensor);
+    void set_depth(const cv::Mat &img, double t, const cv::Mat &confidence = cv::Mat(),
+                   const std::vector<ImuSample> &sync_imu = {});
     // lidar2d.enable: T_imu_laser extrinsics (once), and the latest 2D LiDAR scan for the next track() call
     void set_lidar2d_extrinsics(const SE3 &T_il);
     void set_lidar2d_scan(const Lidar2DScan *scan);
@@ -516,7 +523,7 @@ public:
     // FreeRTOS-style 1-core DSP simulation: pin Frontend(High) > LocalBA(Mid) > GBA(Low) to one CPU core
     void set_dsp_sim_core(int core);
 
-    static std::vector<std::string> timing_columns();
+    static std::vector<std::string> timing_columns(bool depth = false);
 
 private:
     enum class State { NotInit, Ok, Lost };
@@ -527,6 +534,7 @@ private:
         Map map;
         MihIndex mih;
         bool vi_done = false;
+        bool depth_metric = false;
         bool has_bias = false;
         Vec3 ba = Vec3::Zero(), bg = Vec3::Zero();
         double last_t = 0.0;
@@ -536,8 +544,29 @@ private:
     // M8 sparse stereo (system_stereo.cpp)
     void stereo_depth(Features *f, const cv::Mat &left, const Frame *hint_frame = nullptr);
     bool stereo_klt_gate(const SE3 &Tp, SE3 *T_out);
-    int create_stereo_points(KeyFrame *kf);
-    void initialize_stereo();
+    int create_depth_points(KeyFrame *kf);
+    void initialize_metric_depth();
+    bool metric_depth_on() const { return stereo_on_ || depth_on_; }
+    bool metric_depth_scale_known() const { return metric_depth_on() && (stereo_on_ || depth_metric_map_); }
+    bool depth_map_usable() const { return depth_on_ && (depth_metric_map_ || vi_done_fg()); }
+    int metric_depth_init_min() const { return stereo_on_ ? p_.stereo_init_min : p_.depth.init_min; }
+    int metric_depth_new_max() const { return stereo_on_ ? p_.stereo_new_max : p_.depth.new_max; }
+    bool depth_ready() const;
+    SE3 depth_transform() const;
+    int inject_depth(Features *f);
+    void inject_reloc_depth(const std::shared_ptr<Features> &f, bool target_metric);
+    void depth_klt_gate(const SE3 &Tp, double max_px, double max_rel_id);
+    struct DepthFrame {
+        cv::Mat image, confidence;
+        double t = -1;
+        std::vector<ImuSample> imu;
+    } pending_depth_, depth_frame_;
+    bool depth_on_ = false, depth_metric_map_ = false, prev_depth_metric_map_ = false;
+    double depth_ms_ = 0.0;
+    DepthCamera depth_sensor_;
+    PinholeCamera depth_cam_;
+    cv::Mat depth_rays_;  // host-only lookup for the optional Z-buffer reference
+    long n_depth_gate_checked_ = 0, n_depth_gate_dropped_ = 0;
     bool stereo_on_ = false;
     PinholeCamera cam1_;
     SE3 T_rl_;  // right <- left camera

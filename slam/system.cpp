@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <map>
 #include <stdexcept>
+#include <utility>
 
 #include "kernel/opcount.h"
 #include "kernel/pnp_kernel.h"
@@ -17,10 +18,12 @@
 
 namespace ls {
 
-std::vector<std::string> System::timing_columns()
+std::vector<std::string> System::timing_columns(bool depth)
 {
-    return {"orb_ms", "track_ms", "lm_ms", "tri_ms", "fuse_ms", "ba_ms", "kfcull_ms", "n_kp", "n_inliers", "n_local_kf", "n_local_mp", "n_new_mp", "ba_free", "ba_fixed",
+    std::vector<std::string> cols = {"orb_ms", "track_ms", "lm_ms", "tri_ms", "fuse_ms", "ba_ms", "kfcull_ms", "n_kp", "n_inliers", "n_local_kf", "n_local_mp", "n_new_mp", "ba_free", "ba_fixed",
             "ba_pts", "ba_obs", "ba_outliers", "ba_reject", "ba_scale", "new_depth_ratio", "new_near_frac", "n_kfs", "track_path", "lkf_age_med", "lkf_age_max", "ref_age", "tri_starved", "suspect", "gyro_err_deg", "gyro_bias_dps", "klt_gain", "klt", "klt_ms", "n_klt", "n_klt_inl", "n_seed", "n_seed_m", "lk_ms", "pyr_ms", "n_carry", "n_klt_all", "vi_ms", "ba_imu", "flow_med", "flow_p90", "still", "loop_ms", "pg_ms", "ba_iters", "ba_dim", "ba_arena_kb", "ba_idm_kb", "pose_iters", "pose_calls", "ops_pose", "ops_ba_lin", "ops_ba_schur", "ops_ba_solve", "ops_ba_backsub", "ops_ba_eval", "ops_ba_imu", "ops_klt_pyr", "ops_klt_track", "ops_feat_det", "ops_feat_desc", "n_stereo", "stereo_ms", "vi_pred_dp", "klt_retry", "coast_wheel", "cst_kp", "cst_pts", "cst_n", "cst_inl", "cst_nw", "cst_dpw", "cst_lm", "cst_inlw", "cst_lmw", "klt_gate", "klt_lost"};
+    if (depth) cols.insert(cols.end(), {"depth_ms", "n_depth"});
+    return cols;
 }
 
 void System::kernel_report()
@@ -276,6 +279,10 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     cur_ = Frame();
     cur_.id = frame_id_++;
     cur_.t = t;
+    if (depth_on_) {
+        depth_frame_ = std::exchange(pending_depth_, DepthFrame{});
+        depth_ms_ = 0.0;
+    }
     if (have_last_) {
         const double dt_f = cur_.t - last_.t;
         if (dt_f > 0.005 && dt_f < 0.2) fg_dt_ema_ = fg_dt_ema_ <= 0.0 ? dt_f : (0.9 * fg_dt_ema_ + 0.1 * dt_f);
@@ -396,6 +403,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
             }
             if (stereo_on_ && !(p_.stereo_skip_lost && state_ == State::Lost))
                 stereo_depth(nf.get(), img, (klt == 1 && p_.stereo_klt_init_tp > 0) ? &cur_ : nullptr);
+            if (state_ != State::NotInit && depth_map_usable()) inject_depth(nf.get());
             cur_.f = nf;
             cur_.reset_matches();
             for (size_t i = 0; i < ti.size(); i++)
@@ -405,6 +413,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
             std::shared_ptr<Features> nf = extract_orb(img, cam_, p_.orb);
             if (stereo_on_ && !(p_.stereo_skip_lost && state_ == State::Lost))
                 stereo_depth(nf.get(), img, (klt == 1 && p_.stereo_klt_init_tp > 0) ? &cur_ : nullptr);
+            if (state_ != State::NotInit && depth_map_usable()) inject_depth(nf.get());
             cur_.f = nf;
             cur_.reset_matches();
             out_->value("orb_ms", ms_since(te));
@@ -557,9 +566,11 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
             if (viz_) viz_emit_frame(true, true, *T_wb);
             return true;
         }
-        if (stereo_on_) initialize_stereo();
-        else if (p_.init_sfm) initialize_sfm(pyr, img);
-        else initialize();
+        if (metric_depth_on()) initialize_metric_depth();
+        if (!stereo_on_ && state_ != State::Ok) {
+            if (p_.init_sfm) initialize_sfm(pyr, img);
+            else initialize();
+        }
         ok = state_ == State::Ok;
         out_->value("track_ms", ms_since(t1));
         if (ok) {
@@ -619,6 +630,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
     bool seeded_ok = false;  // kf.decouple: the KLT-due frame re-found its map points directly
     bool wb_pose_ok = false;
     bool wb_bootstrapped_frame = false;
+    bool hw_depth_bridge = false;
     SE3 wb_Twb_cur;
     double wb_dt_cur = 0.0;
     double wb_dist_cur = 0.0;
@@ -732,16 +744,19 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
             if (!tracked && p_.reloc_kfs > 0) tracked = relocalize();
             if (!tracked && p_.reloc_lost && (p_.reloc_lost != 2 || vi_done_fg()) && (int)map_.n_keyframes() >= p_.reloc_prev_min_kfs) tracked = try_reloc_lost(&img);
         }
-        // Stereo 1-frame IMU bridge (stereo.lost_bridge_s): on the first sharp frame within the short
-        // IMU coast window, compute single-frame stereo depth and spawn a metric KF anchored by IMU.
-        if (!tracked && stereo_on_ && p_.stereo_lost_bridge_s > 0.0 && vi_done_ && !bg_pending_ && pred_ok_ &&
-            lost_count_ >= 2 && cur_.t > fr_t_ && (cur_.t - fr_t_) <= p_.stereo_lost_bridge_s &&
-            (cur_.t - st_last_bridge_t_) >= 2.0 && cur_.f && (int)cur_.f->size() >= 100 && !right_img_.empty()) {
+        // Recover from IMU coast with a well-spread set of new metric points in one frame.
+        const double bridge_s = stereo_on_ ? p_.stereo_lost_bridge_s : p_.depth.lost_bridge_s;
+        if (!tracked && metric_depth_on() && bridge_s > 0.0 && vi_done_ && !bg_pending_ && pred_ok_ &&
+            lost_count_ >= 2 && cur_.t > fr_t_ && (cur_.t - fr_t_) <= bridge_s &&
+            (cur_.t - st_last_bridge_t_) >= 2.0 && cur_.f &&
+            (int)cur_.f->size() >= (stereo_on_ ? 100 : metric_depth_init_min()) &&
+            (stereo_on_ ? !right_img_.empty() : depth_ready())) {
             std::shared_ptr<Features> nf;
             const Features *fp = cur_.f.get();
             if (cur_.f->depth.empty()) {
                 nf = std::make_shared<Features>(*cur_.f);
-                stereo_depth(nf.get(), img);
+                if (stereo_on_) stereo_depth(nf.get(), img);
+                else inject_depth(nf.get());
                 fp = nf.get();
             }
             int n_st = 0;
@@ -754,17 +769,21 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
             }
             const double spread = n_st > 1 ? std::sqrt(std::max(0.0, su2 / n_st - (su / n_st) * (su / n_st)) +
                                                        std::max(0.0, sv2 / n_st - (sv / n_st) * (sv / n_st))) : 0.0;
-            if (n_st >= std::max(80, p_.stereo_init_min) && spread >= 60.0) {
+            const int min_points = stereo_on_ ? std::max(80, metric_depth_init_min()) : metric_depth_init_min();
+            const double min_spread = stereo_on_ ? 60.0 : 0.125 * std::min(cam_.width, cam_.height);
+            if (n_st >= min_points && spread >= min_spread) {
                 if (nf) cur_.f = nf;
                 cur_.T_cw = pred_prior_.T_cw;
                 cur_.reset_matches();
-                n_inliers_ = p_.stereo_new_max > 0 ? std::min(n_st, p_.stereo_new_max) : n_st;
+                const int max_points = metric_depth_new_max();
+                n_inliers_ = max_points > 0 ? std::min(n_st, max_points) : n_st;
                 tracked = true;
                 coast_rec = true;
                 st_last_bridge_t_ = cur_.t;
                 n_st_bridge_++;
-                out_->event("stereo lost bridge at %.6f: gap %.2fs n_st %d spread %.1f\n",
-                            cur_.t, cur_.t - fr_t_, n_st, spread);
+                hw_depth_bridge = depth_on_;
+                out_->event("%s lost bridge at %.6f: gap %.2fs n_st %d spread %.1f\n",
+                            stereo_on_ ? "stereo" : "depth", cur_.t, cur_.t - fr_t_, n_st, spread);
                 out_->value("track_path", 9);
             }
         }
@@ -1088,7 +1107,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
             if (want_kf && !new_want) n_dc_skip_++;
             want_kf = new_want;
         }
-        if (want_kf) {
+        if (want_kf || hw_depth_bridge) {
             dc_blur_defer_n_ = 0;
             dc_blur_pending_ = false;
             auto t2 = std::chrono::steady_clock::now();
@@ -1595,6 +1614,7 @@ void System::reset(const std::string &reason)
             sm->id = active_submap_id_;
             sm->map_no = map_no_;
             sm->vi_done = vi_done_;
+            sm->depth_metric = depth_metric_map_;
             sm->last_t = cur_.t;
             sm->map.params = p_.map;
             const std::vector<KeyFrame *> kfs = map_.keyframes();
@@ -1652,6 +1672,7 @@ void System::reset(const std::string &reason)
             }
             std::swap(prev_map_, map_);
             prev_vi_done_ = vi_done_;
+            prev_depth_metric_map_ = depth_metric_map_;
             prev_map_no_ = map_no_;
             prev_mih_.set_chunk_bits(p_.loop_mih_bits);
             prev_mih_.build(prev_map_);
@@ -1686,6 +1707,7 @@ void System::reset(const std::string &reason)
     gba_last_launch_t_ = -1e9;
     gba_commit_pg_loops_ = 0;
     state_ = State::NotInit;
+    depth_metric_map_ = false;
     have_last_ = have_vel_ = have_init_ref_ = false;
     ref_kf_ = nullptr;
     last_kf_ = nullptr;
@@ -1881,6 +1903,10 @@ void System::finish()
                     n_st_gate_checked_, n_st_gate_dropped_, n_st_gate_ransac_);
     if (p_.stereo_lost_bridge_s > 0.0 && stereo_on_)
         out_->event("stereo lost bridge: %d bridged\n", n_st_bridge_);
+    if (p_.depth.lost_bridge_s > 0.0 && depth_on_)
+        out_->event("depth lost bridge: %d bridged\n", n_st_bridge_);
+    if (p_.depth.klt_gate && depth_on_)
+        out_->event("depth KLT gate: %ld checked, %ld dropped\n", n_depth_gate_checked_, n_depth_gate_dropped_);
     if (p_.track_wheel_bridge_s > 0.0)
         out_->event("wheel bridge: %d bootstrapped, %d reattached\n", n_wheel_bridge_, n_wheel_bridge_reattach_);
     if (p_.track_eskf > 0)

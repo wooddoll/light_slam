@@ -63,10 +63,11 @@ struct Features {
     // single-level keypoints (unified detector): level filters of in_area are ignored and map
     // points take a scale range around their observed distance (no octave)
     bool single_level = false;
-    // per-keypoint depth (stereo.enable; empty without a depth sensor): left-camera z (m), <= 0 none;
+    // Per-keypoint depth from stereo or a hardware depth sensor: cam0 z (m), <= 0 for missing.
     // kpr: the stereo right observation on the cam0 pinhole (cam0 K x right normalized coordinates)
     std::vector<float> depth;
     std::vector<Vec2> kpr;
+    std::vector<float> depth_sigma; // HW depth standard deviation (m), empty for sparse stereo
 
     bool raw_grid = false;
     Vec2 grid_point(int i) const { return raw_grid ? Vec2(kps[i].pt.x, kps[i].pt.y) : kpu[i]; }

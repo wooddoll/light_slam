@@ -539,8 +539,8 @@
 | `4.9.1.4` | ↳ `stereo.win` | `21` | `21` / `21` / `21` | `기본(인프라)` | 스테레오 KLT 윈도우 (px) | `slam/system_stereo.cpp`: `stereo_depth` | `stereo.enable` 하위 파라미터. |
 | `4.9.1.5` | ↳ `stereo.levels` | `4` | `4` / `4` / `4` | `기본(인프라)` | 스테레오 KLT 피라미드 레벨 수 | `slam/system_stereo.cpp`: `stereo_depth` | `stereo.enable` 하위 파라미터. |
 | `4.9.1.6` | ↳ `stereo.ba` | `1` | `1` / `1` / `1` | `기본(인프라)` | 자체 커널 local BA·pose-only에 오른쪽 카메라 잔차 추가 (`1`=on) | `slam/optimizer.cpp`: `set_stereo`, `run_ba_kern`, `optimize_pose_kern`; `slam/kernel/ba_kernel.cpp` | **M7 §8.26**: `MH_03 o3_s2` 재실행에서 `0`은 drop 뒤 이탈 1.5 m(`1`은 11 m). 전체 세트 A/B는 미실시. |
-| `4.9.1.7` | ↳ `stereo.init_min` | `80` | `80` / `80` / `80` | `기본(인프라)` | 1-KF 초기화에 필요한 깊이 있는 키포인트 수 | `slam/system_stereo.cpp`: `initialize_stereo` | `stereo.enable` 하위 파라미터. |
-| `4.9.1.8` | ↳ `stereo.new_max` | `0` | `0` / `0` / `0` | `기본(인프라)` | KF당 깊이로 만드는 점 수 상한, 가까운 순 (`0`=전부) | `slam/system_stereo.cpp`: `create_stereo_points` | BA 비용 절감 후보. 미판정. |
+| `4.9.1.7` | ↳ `stereo.init_min` | `80` | `80` / `80` / `80` | `기본(인프라)` | 1-KF 초기화에 필요한 깊이 있는 키포인트 수 | `slam/system_depth.cpp`: `initialize_metric_depth` | `stereo.enable` 하위 파라미터. |
+| `4.9.1.8` | ↳ `stereo.new_max` | `0` | `0` / `0` / `0` | `기본(인프라)` | KF당 깊이로 만드는 점 수 상한, 가까운 순 (`0`=전부) | `slam/system_depth.cpp`: `create_depth_points` | BA 비용 절감 후보. 미판정. |
 | `4.9.1.9` | ↳ `stereo.klt_gate` | `0` | `0` / `0` / `0` | `opt-in` | 예측 대비 의심 KLT 점(`> stereo.klt_gate_px`) cam1 깊이 검증 (`0`=off, `1`=4레벨 KLT, `2`=1D `epi` ZNCC 게이트, `3`=KLT+`fb_levels/max_iters`; `stereo.enable` 필요) | `slam/system_stereo.cpp`: `stereo_klt_gate`; `slam/system_track.cpp`: `klt_track` | `8753d55`: `1`은 `V2_03` 리셋 2→1(`uav_imu_stereo.cfg` 채택). **2026-12-29:** `2`(`epi` 게이트)는 `UZH f7` 게이트 오버헤드 **4.60×↓**(`klt p99 63→31 ms`)·`ate6 −45%`; `epi` DSP 모드 권장. |
 | `4.9.1.9.1` | &nbsp;&nbsp;&nbsp;&nbsp;↳ `stereo.klt_gate_px` | `4.0` | `4.0` / `4.0` / `4.0` | `기본(인프라)` | `stereo.klt_gate`: cam1 깊이 검사를 트리거하는 예측 2D 잔차 임계 (px) | `slam/system_stereo.cpp`: `stereo_klt_gate` | `stereo.klt_gate` 하위 파라미터. |
 | `4.9.1.9.2` | &nbsp;&nbsp;&nbsp;&nbsp;↳ `stereo.klt_gate_id` | `0.15` | `0.15` / `0.15` / `0.15` | `기본(인프라)` | `stereo.klt_gate`: 허용 최대 상대 역깊이 불일치 `\|1/Zs - 1/Zp\|/(1/Zp)` | `slam/system_stereo.cpp`: `stereo_klt_gate` | `stereo.klt_gate` 하위 파라미터. |
@@ -558,8 +558,27 @@
 | `4.10.1` | `hw.camera` | `auto` | `auto` / `auto` / `auto` | `기본(인프라)` | HW 카메라 구성 (`auto` \| `mono` \| `stereo`). `mono` 지정 시 `stereo.enable=1` 거부 | `slam/system_params.cpp`; `slam/config.cpp`: `validate` | `8753d55`: 선언적 HW 게이트. `auto`는 하위 호환 유지. |
 | `4.10.2` | `hw.imu` | `auto` | `auto` / `auto` / `auto` | `기본(인프라)` | HW IMU 유무 (`auto` \| `0` \| `1`). `0` 지정 시 `vi.init`, `track.gyro_pred` 등 거부 | `slam/system_params.cpp`; `slam/config.cpp`: `validate` | `8753d55`: 선언적 HW 게이트. |
 | `4.10.3` | `hw.wheel` | `auto` | `auto` / `auto` / `auto` | `기본(인프라)` | HW 휠 엔코더 유무 (`auto` \| `0` \| `1`). `0` 지정 시 `wheel.enable` 등 거부 | `slam/system_params.cpp`; `slam/config.cpp`: `validate` | `8753d55`: 선언적 HW 게이트. |
-| `4.10.4` | `hw.depth` | `none` | `none` / `none` / `none` | `기본(인프라)` | HW 능동 깊이 센서 (`none` \| `tof` \| `rgbd`, 향후 확장용) | `slam/system_params.cpp` | ToF/RGB-D 착탈식 결합 대비 예약 키. |
+| `4.10.4` | `hw.depth` | `none` | `none` / `none` / `none` | `opt-in` | HW 깊이 측정 방식 (`none` \| `passive_stereo` \| `active_stereo` \| `tof`) | `slam/system_params.cpp` | `depth.enable=1`에서 프로파일 선택. |
 | `4.10.5` | `hw.lidar` | `none` | `none` / `none` / `none` | `기본(인프라)` | HW LiDAR 센서 (`none` \| `2d` \| `3d`, 향후 확장용) | `slam/system_params.cpp` | `dev_plan` 2.7절 2D/3D LiDAR 결합 대비 예약 키. |
+
+#### 4.10.6 HW 깊이 주입 (`depth.*`)
+
+`mav0/depth0`의 `sensor.yaml`, `data.csv`, 16비트 단일 채널 PNG를 사용한다. 깊이값을 `depth_factor`로 나누면 센서 광축 방향 거리(m)가 된다. `T_cam0_depth`는 depth에서 cam0로 변환하는 외참이며, `T_imu_depth`만 있으면 cam0 외참과 합성한다. 최근접 매칭에 실패하거나 깊이 차단 구간에 들어가면 기존 단안 경로를 사용한다. 단안으로 먼저 초기화된 지도는 VI로 미터 스케일을 얻은 뒤 깊이를 사용한다.
+
+| 옵션 | 기본값 | 동작 |
+| --- | --- | --- |
+| `depth.enable` | `0` | HW 깊이 활성화. `hw.depth`로 센서 방식을 선택하며 `stereo.enable=1`과 동시에 사용할 수 없다. |
+| `depth.min_m`, `depth.max_m` | `0.3`, ToF `3.5` / HW stereo `5.0` | 유효 거리 범위(m). |
+| `depth.max_dt_s`, `depth.rate_hz` | `0.025`, `0` | 최대 시각 차이(s) 및 깊이 율 제한(Hz). 제한을 두면 각 깊이 프레임을 가장 가까운 cam0 프레임에 한 번만 배정한다. |
+| `depth.patch`, `depth.edge_rel` | `3`, ToF `0.06` / HW stereo `0.08` | 유효 픽셀이 5/9 이상인 1, 3, 5픽셀 패치의 중앙값을 사용한다. 산포가 중앙값의 지정 비율을 초과하면 배제한다. `edge_rel=0`은 산포 검사 해제. |
+| `depth.ba`, `depth.ba_sigma`, `depth.virtual_b` | `1`, `1`, `0.08` | 로컬 BA 및 pose-only에 가상 우측 관측을 넣고, 잡음 모델로 가중한다. 베이스라인 단위는 m. |
+| `depth.sigma_0`, `depth.sigma_z`, `depth.sigma_z2` | ToF `0.01 / 0.01 / 0.005`, Active `0.005 / 0 / 0.008`, Passive `0.005 / 0 / 0.01` | `σ_z = σ_0 + k_1 z + k_2 z²`. 두 ToF 프리셋의 2차 항은 `0.003`. |
+| `depth.init_min`, `depth.new_max`, `depth.new_bal` | `60`, `0`, `2` | 1-KF 초기화 최소 키포인트 수, KF당 신규 깊이 점 상한(0은 전량), 선택 방식(0은 가까운 순, 1은 8×6 격자, 2는 격자 내 깊이 균형). |
+| `depth.lost_bridge_s`, `depth.klt_gate` | `0`, `0` | IMU 코스트 중 깊이로 KF를 복구할 수 있는 시간(s), 의심 KLT 점의 상대 역깊이 게이트. 게이트 임계값은 `stereo.klt_gate_px`와 `stereo.klt_gate_id`를 사용한다. |
+| `depth.gyro_comp`, `depth.registration` | `1`, `ray` | 비동기 프레임 사이 회전 보상, 비정렬 깊이 조회 방식. `zbuffer`는 호스트 측 비교용이다. |
+| `depth.blackout`, `depth.time_offset_s` | 빈 문자열, `0` | 깊이 전용 차단 구간(예: `"8,7 30,5"`), 깊이 타임스탬프 오프셋(s). |
+
+`uav_imu_mono_tof.cfg`와 `ugv_wheel_imu_tof.cfg`에서 ToF를 활성화한다. 기존 `hw.depth=rgbd` 설정은 센서의 측정 방식에 맞는 값으로 바꾼다. RealSense 깊이를 평가할 때는 단안 프리셋에 `--set hw.depth=active_stereo --set depth.enable=1`을 추가한다. `timing.csv`의 `depth_ms`와 `n_depth`로 주입 시간과 유효 키포인트 수를 확인할 수 있다.
 
 ---
 

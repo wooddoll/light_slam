@@ -21,7 +21,7 @@ std::string trim(const std::string &s)
 void Config::declare(const std::string &key, const std::string &def, const std::string &help)
 {
     Entry &x = e_[key];
-    if (!x.declared && x.value.empty()) x.value = def;
+    if (!x.declared && !x.assigned) x.value = def;
     x.def = def;
     x.help = help;
     x.declared = true;
@@ -73,6 +73,12 @@ bool Config::is_default(const std::string &key) const
 {
     auto it = e_.find(key);
     return it == e_.end() || it->second.value == it->second.def;
+}
+
+bool Config::is_set(const std::string &key) const
+{
+    auto it = e_.find(key);
+    return it != e_.end() && it->second.assigned;
 }
 
 bool Config::validate(std::string *err, std::vector<std::string> *warnings) const
@@ -152,6 +158,7 @@ bool Config::set(const std::string &kv, std::string *err)
         return false;
     }
     e_[k].value = v;
+    e_[k].assigned = true;
     return true;
 }
 

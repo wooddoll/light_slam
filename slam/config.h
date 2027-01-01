@@ -33,6 +33,7 @@ public:
     bool check_unknown(std::string *err) const;
     bool validate(std::string *err, std::vector<std::string> *warnings = nullptr) const;
     bool is_default(const std::string &key) const;
+    bool is_set(const std::string &key) const;
 
     // num/integer/flag exit(2) with a message on malformed values (no silent 0 / false).
     std::string str(const std::string &key) const;
@@ -46,7 +47,7 @@ public:
 private:
     struct Entry {
         std::string value, def, help;
-        bool declared = false;
+        bool declared = false, assigned = false;
     };
     struct ReqRule {
         std::string key, dep_key, dep_cond;

@@ -98,6 +98,15 @@ int main(int argc, char **argv)
     }
     cv::setNumThreads(cfg.integer("run.cv_threads"));
     if (cfg.str("imu.td") != "auto") pt.imu_td = cfg.num("imu.td");
+    SystemParams params;
+    if (mode == "slam") {
+        try {
+            params = SystemParams::from(cfg);
+        } catch (const std::exception &e) {
+            return std::fprintf(stderr, "config: %s\n", e.what()), 2;
+        }
+        pt.depth = params.depth.input;
+    }
 
     Sequence seq;
     if (!seq.open(seq_dir, pt, &err)) return std::fprintf(stderr, "%s\n", err.c_str()), 1;
@@ -125,6 +134,7 @@ int main(int argc, char **argv)
     std::vector<std::string> cols = {"io_ms", "total_ms", "n_imu"};
     std::unique_ptr<System> sys;
     const bool stereo = mode == "slam" && cfg.flag("stereo.enable");
+    const bool depth = pt.depth.enable && seq.has_depth();
     const bool use_lidar2d = mode == "slam" && cfg.flag("lidar2d.enable");
     Lidar2DLog lidar_log;
     if (use_lidar2d) {
@@ -139,11 +149,13 @@ int main(int argc, char **argv)
         }
     }
     if (stereo && !seq.has_cam1()) out.event("stereo.enable: %s has no cam1, monocular run\n", seq.name().c_str());
+    if (pt.depth.enable && !depth) out.event("depth.enable: %s has no depth0 stream, monocular run\n", seq.name().c_str());
     if (mode == "slam") {
-        for (auto &c : System::timing_columns()) cols.push_back(c);
-        sys.reset(new System(seq.cam0(), SystemParams::from(cfg), &out));
+        for (auto &c : System::timing_columns(pt.depth.enable)) cols.push_back(c);
+        sys.reset(new System(seq.cam0(), params, &out));
         if (seq.has_odom()) sys->set_wheel_extrinsics(seq.T_base_imu());
         if (stereo && seq.has_cam1()) sys->set_stereo_camera(seq.cam1());
+        if (depth) sys->set_depth_sensor(seq.depth_camera());
         if (!lidar_log.empty()) sys->set_lidar2d_extrinsics(lidar_log.T_imu_laser());
     }
     out.declare_columns(cols);
@@ -161,6 +173,8 @@ int main(int argc, char **argv)
     const double pace_hz = cfg.num("run.pace_hz");
     const auto pace_period = pace_hz > 0.0 ? std::chrono::duration<double>(1.0 / pace_hz) : std::chrono::duration<double>(0.0);
     auto next_tick = std::chrono::steady_clock::now();
+    std::string last_depth_path;
+    cv::Mat last_depth_img;
     while (seq.next(&f)) {
         if (max_frames > 0 && n >= max_frames) break;
         if (pace_hz > 0.0) {
@@ -175,6 +189,7 @@ int main(int argc, char **argv)
         const bool is_kf = (n % kf_every) == 0;
         out.begin_frame(f.t, is_kf);
         cv::Mat img, img1;
+        const bool load_depth = depth && !f.blackout && !f.depth_path.empty();
         if (load) {  // image I/O is timed apart: total_ms is the algorithm cost only
             PhaseTimer io(&out, "io_ms");
             if (f.blackout) {
@@ -187,12 +202,23 @@ int main(int argc, char **argv)
                     img1 = cv::imread(f.path1, cv::IMREAD_GRAYSCALE);
                     if (img1.empty()) out.event("cannot read %s\n", f.path1.c_str());
                 }
+                if (load_depth && last_depth_path != f.depth_path) {
+                    last_depth_path = f.depth_path;
+                    last_depth_img = cv::imread(f.depth_path, cv::IMREAD_UNCHANGED);
+                    if (last_depth_img.empty() || last_depth_img.type() != CV_16UC1 ||
+                        last_depth_img.cols != seq.depth_camera().width || last_depth_img.rows != seq.depth_camera().height) {
+                        out.event("invalid depth image %s (expected %dx%d 16-bit grayscale)\n", f.depth_path.c_str(),
+                                  seq.depth_camera().width, seq.depth_camera().height);
+                        last_depth_img.release();
+                    }
+                }
             }
         }
         if (sys) {
             PhaseTimer total(&out, "total_ms");
             SE3 Twb;
             if (stereo) sys->set_right(img1);
+            if (depth) sys->set_depth(load_depth ? last_depth_img : cv::Mat(), f.depth_t, cv::Mat(), f.depth_imu);
             if (!lidar_log.empty()) {
                 const auto &sc = lidar_log.scans();
                 const Lidar2DScan *picked = nullptr;

@@ -64,10 +64,10 @@ struct Proj {
     double inv_s, fx, fy, cx, cy;
     bool spherical;
     Vec3 obs, e1, e2;
-    double fs;
-    Proj(const Vec2 &u, double inv_s, const PinholeCamera &c)
+    double fs, shift_x;
+    Proj(const Vec2 &u, double inv_s, const PinholeCamera &c, double shift_x = 0.0)
         : u(u), inv_s(inv_s), fx(c.fx), fy(c.fy), cx(c.cx), cy(c.cy), spherical(c.spherical_residual()),
-          fs(std::sqrt(fx * fy))
+          fs(std::sqrt(fx * fy)), shift_x(shift_x)
     {
         if (!spherical) return;
         obs = Vec3((u.x() - cx) / fx, (u.y() - cy) / fy, 1.0).normalized();
@@ -77,8 +77,10 @@ struct Proj {
         e2 = obs.cross(e1);
     }
     // residual and d r / d Xc (2x3)
-    void eval(const Vec3 &Xc, double *r, Eigen::Matrix<double, 2, 3> *J) const
+    void eval(const Vec3 &point, double *r, Eigen::Matrix<double, 2, 3> *J) const
     {
+        Vec3 Xc = point;
+        if (shift_x != 0) Xc.x() += shift_x;
         if (spherical) {
             const double n = Xc.norm();
             const Vec3 ray = Xc / n;
@@ -223,6 +225,28 @@ public:
         if (J[2]) {
             Eigen::Map<Eigen::Vector2d> Jr(J[2]);
             Jr = Jp * RRh * (-b_ / (rho * rho));
+        }
+        return true;
+    }
+
+private:
+    Proj p_;
+    Vec3 b_;
+};
+
+// Virtual right observation in the inverse-depth host, where the left ray is fixed.
+class ReprojHostDepth : public ceres::SizedCostFunction<2, 1> {
+public:
+    ReprojHostDepth(const Proj &p, const Vec3 &b) : p_(p), b_(b) {}
+    bool Evaluate(double const *const *x, double *r, double **J) const override
+    {
+        const double rho = x[0][0];
+        if (rho <= 0) return false;
+        Eigen::Matrix<double, 2, 3> Jp;
+        p_.eval(b_ / rho, r, J && J[0] ? &Jp : nullptr);
+        if (J && J[0]) {
+            Eigen::Map<Vec2> jr(J[0]);
+            jr = Jp * (-b_ / (rho * rho));
         }
         return true;
     }

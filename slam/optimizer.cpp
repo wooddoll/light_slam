@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <stdexcept>
+#include <unordered_set>
 
 #include <ceres/ceres.h>
 #include <Eigen/Cholesky>
@@ -35,6 +36,42 @@ double g_stereo_ba_max_z = 0.0;  // stereo.ba_max_depth_b * baseline (0 = no cut
 double g_stereo_ba_weight_z = 0.0;  // stereo.ba_weight_depth_b * baseline (0 = uniform)
 int g_kb4_radial_weight = 0;        // ba.kb4_radial_weight (0=off, 1=BA, 2=BA+pose)
 SE3 g_T_rl;
+
+double depth_inv_s(const PinholeCamera &cam, const Features &f, int i, double pyramid_scale)
+{
+    const double z = f.depth[i];
+    const double sigma_px = cam.fx * std::abs(g_T_rl.t.x()) * f.depth_sigma[i] / (z * z);
+    return 1.0 / std::max(sigma_px, pyramid_scale);
+}
+
+bool has_hw_right(const Features &f, int i)
+{
+    return g_stereo && !f.depth_sigma.empty() && f.has_depth(i);
+}
+
+// The BA kernel packs the scale index into six bits. Keep exact weights when
+// they fit and otherwise give the host observations a shared logarithmic table.
+void fit_depth_weights(std::vector<kern::KObs> *obs)
+{
+    constexpr size_t bins = 64;
+    std::unordered_set<double> unique;
+    for (const auto &o : *obs) {
+        unique.insert(o.inv_s);
+        if (unique.size() > bins) break;
+    }
+    if (unique.size() <= bins) return;
+    const auto limits = std::minmax_element(obs->begin(), obs->end(),
+                                            [](const auto &a, const auto &b) { return a.inv_s < b.inv_s; });
+    const double lo = std::log(limits.first->inv_s);
+    const double step = (std::log(limits.second->inv_s) - lo) / (bins - 1);
+    if (step <= 0) return;
+    std::array<double, bins> weights;
+    for (size_t i = 0; i < bins; i++) weights[i] = std::exp(lo + i * step);
+    for (auto &o : *obs) {
+        const auto bin = std::clamp(std::lround((std::log(o.inv_s) - lo) / step), 0L, (long)bins - 1);
+        o.inv_s = weights[bin];
+    }
+}
 
 int kernel_code(const std::string &k)
 {
@@ -138,6 +175,7 @@ struct ObsRef {
     MapPoint *p;
     KeyFrame *k;
     int idx;
+    bool right = false;
 };
 
 bool ba_preintegrate(const ImuBa &imu, const KeyFrame &ki, const KeyFrame &kj, BaStats &st, ImuPreint *pre)
@@ -250,7 +288,9 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
         for (auto &o : so) {
             auto it = poses.find(o.first);
             if (it == poses.end()) continue;
-            if (inv && o.first == host[i]) continue;
+            const bool host_obs = inv && o.first == host[i];
+            const bool hw_right = has_hw_right(*o.first->f, o.second);
+            if (host_obs && !hw_right) continue;
             // a view with the start point behind it would make the initial cost not evaluable:
             // that observation is dropped as an outlier up front
             if ((o.first->T_cw * X0).z() < 1e-6) {
@@ -262,14 +302,28 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
             const double rw = p.kb4_radial_weight > 0 ? kb4_radial_weight(cam, u) : 1.0;
             PoseBlock *pb = it->second.get();
             ceres::ResidualBlockId id;
-            if (inv) {
-                PoseBlock *hb = poses[host[i]].get();
-                id = prob.AddResidualBlock(new ReprojInvDepth(Proj(u, rw / pyr.s[oc], cam), bearing[i]), loss, hb->x, pb->x, &rho[i]);
-            } else {
-                id = prob.AddResidualBlock(new ReprojXYZ(Proj(u, rw / pyr.s[oc], cam)), loss, pb->x, X[i].data());
+            if (!host_obs) {
+                if (inv) {
+                    PoseBlock *hb = poses[host[i]].get();
+                    id = prob.AddResidualBlock(new ReprojInvDepth(Proj(u, rw / pyr.s[oc], cam), bearing[i]), loss, hb->x, pb->x, &rho[i]);
+                } else {
+                    id = prob.AddResidualBlock(new ReprojXYZ(Proj(u, rw / pyr.s[oc], cam)), loss, pb->x, X[i].data());
+                }
+                obs.push_back({id, mp, o.first, o.second});
+                n_res++;
             }
-            obs.push_back({id, mp, o.first, o.second});
-            n_res++;
+            if (hw_right) {
+                const Features &f = *o.first->f;
+                const Proj proj(f.kpr[o.second], depth_inv_s(cam, f, o.second, pyr.s[oc]), cam, g_T_rl.t.x());
+                if (host_obs)
+                    id = prob.AddResidualBlock(new ReprojHostDepth(proj, bearing[i]), loss, &rho[i]);
+                else if (inv)
+                    id = prob.AddResidualBlock(new ReprojInvDepth(proj, bearing[i]), loss, poses[host[i]]->x, pb->x, &rho[i]);
+                else
+                    id = prob.AddResidualBlock(new ReprojXYZ(proj), loss, pb->x, X[i].data());
+                obs.push_back({id, mp, o.first, o.second, true});
+                n_res++;
+            }
         }
         if (n_res == 0) {
             if (inv) host[i] = nullptr;
@@ -358,6 +412,11 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
         const Vec3 Xc = T * point_of(pidx[o.p]);
         if (Xc.z() <= 0) return true;
         const int oc = o.k->f->kps[o.idx].octave;
+        if (o.right) {
+            const Features &f = *o.k->f;
+            return visual_chi2(cam, f.kpr[o.idx], g_T_rl * Xc, depth_inv_s(cam, f, o.idx, pyr.s[oc])) >
+                   p.outlier_px * p.outlier_px;
+        }
         return visual_chi2(cam, o.k->f->kpu[o.idx], Xc, 1.0 / pyr.s[oc]) > p.outlier_px * p.outlier_px;
     };
 
@@ -432,6 +491,7 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
         if (Xn.allFinite()) pts[i]->X = Xn;
     }
     for (size_t j = 0; j < obs.size(); j++) {
+        if (obs[j].right) continue;  // Keep the left observation when only depth disagrees.
         if (!out[j]) {
             const Vec3 Xc = obs[j].k->T_cw * obs[j].p->X;
             const int oc = obs[j].k->f->kps[obs[j].idx].octave;
@@ -498,6 +558,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
     };
     std::vector<ORef> obs;
     std::vector<char> obs_right;  // parallel to obs / P.obs: stereo right observation
+    bool has_hw_obs = false;
     std::vector<std::pair<int, size_t>> held_out;
     KeyFrame *holdout_kf = imu && imu->recovery_holdout ? free_kfs.back() : nullptr;
     std::vector<std::pair<MapPoint *, KeyFrame *>> pre_out;
@@ -593,7 +654,11 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
                 const double z_r = o.first->f->depth[o.second];
                 const double zw = (g_stereo_ba_weight_z > 0.0 && z_r > g_stereo_ba_weight_z) ? (g_stereo_ba_weight_z / z_r) : 1.0;
                 const double rw_r = p.kb4_radial_weight > 0 ? kb4_radial_weight(cam, ur) : 1.0;
-                ko.u = ur.x(), ko.v = ur.y(), ko.right = 1, ko.inv_s = zw * rw_r / pyr.s[oc];
+                const Features &f = *o.first->f;
+                const bool hw = !f.depth_sigma.empty();
+                has_hw_obs |= hw;
+                ko.u = ur.x(), ko.v = ur.y(), ko.right = 1;
+                ko.inv_s = hw ? depth_inv_s(cam, f, o.second, pyr.s[oc]) : zw * rw_r / pyr.s[oc];
                 P.obs.push_back(ko);
                 obs.push_back({mp, o.first, o.second, i});
                 obs_right.push_back(1);
@@ -609,6 +674,7 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
         st.n_points++;
     }
     st.n_obs = (int)obs.size();
+    if (has_hw_obs) fit_depth_weights(&P.obs);
     // IMU factors: free keyframe <- time predecessor
     FlatIdMap<KeyFrame, int> vbi;
     FlatIdMap<KeyFrame, KeyFrame *> imu_pred;
@@ -957,7 +1023,10 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
         const Vec3 Xc = pose_of(o.k) * point_of(o.pi_idx);
         if (Xc.z() <= 0) return true;
         const int oc = o.k->f->kps[o.idx].octave;
-        if (obs_right[j]) return right_chi2(pose_of(o.k), point_of(o.pi_idx), o.k, o.idx, 1.0 / pyr.s[oc]) > p.outlier_px * p.outlier_px;
+        if (obs_right[j]) {
+            const double scale = o.k->f->depth_sigma.empty() ? 1.0 / pyr.s[oc] : P.obs[j].inv_s;
+            return right_chi2(pose_of(o.k), point_of(o.pi_idx), o.k, o.idx, scale) > p.outlier_px * p.outlier_px;
+        }
         return visual_chi2(cam, o.k->f->kpu[o.idx], Xc, 1.0 / pyr.s[oc]) > p.outlier_px * p.outlier_px;
     };
 
@@ -1075,7 +1144,8 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             const Vec3 Xc = T * point;
             const int oc = o.k->f->kps[o.idx].octave;
             const bool bad = Xc.z() <= 0 || (obs_right[j]
-                ? right_chi2(T, point, o.k, o.idx, 1.0 / pyr.s[oc]) > p.outlier_px * p.outlier_px
+                ? right_chi2(T, point, o.k, o.idx, o.k->f->depth_sigma.empty() ? 1.0 / pyr.s[oc] : trial.obs[j].inv_s) >
+                      p.outlier_px * p.outlier_px
                 : visual_chi2(cam, o.k->f->kpu[o.idx], Xc, 1.0 / pyr.s[oc]) > p.outlier_px * p.outlier_px);
             if (bad) trial.obs[j].active = 0;
         }
@@ -1458,7 +1528,9 @@ static int optimize_pose_kern(Frame &f, const PinholeCamera &cam, const Pyramid 
             const double z_r = f.f->depth[i];
             const double zw = (g_stereo_ba_weight_z > 0.0 && z_r > g_stereo_ba_weight_z) ? (g_stereo_ba_weight_z / z_r) : 1.0;
             const double rw_r = g_kb4_radial_weight >= 2 ? kb4_radial_weight(cam, f.f->kpr[i]) : 1.0;
-            o.u = f.f->kpr[i].x(), o.v = f.f->kpr[i].y(), o.inv_s = zw * rw_r / pyr.s[f.f->kps[i].octave];
+            const double scale = pyr.s[f.f->kps[i].octave];
+            o.u = f.f->kpr[i].x(), o.v = f.f->kpr[i].y();
+            o.inv_s = f.f->depth_sigma.empty() ? zw * rw_r / scale : depth_inv_s(cam, *f.f, i, scale);
             o.right = true;
             P.obs.push_back(o);
             ridx.push_back(i);
@@ -1537,6 +1609,10 @@ int optimize_pose(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double
                 prob.AddResidualBlock(new ReprojBearingOnly(Proj(f.f->kpu[i], rw / pyr.s[oc], cam), f.mps[i]->X), &loss, pb.x);
             else
                 prob.AddResidualBlock(new ReprojFixedPoint(Proj(f.f->kpu[i], rw / pyr.s[oc], cam), f.mps[i]->X), &loss, pb.x);
+            if (!f.mps[i]->bearing_only && has_hw_right(*f.f, i)) {
+                const Proj proj(f.f->kpr[i], depth_inv_s(cam, *f.f, i, pyr.s[oc]), cam, g_T_rl.t.x());
+                prob.AddResidualBlock(new ReprojFixedPoint(proj, f.mps[i]->X), &loss, pb.x);
+            }
             n++;
         }
         if (n < 3) break;

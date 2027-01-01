@@ -3,7 +3,7 @@
 
   depth_check.py RUN_DIR [RUN_DIR ...] [--bin 2.0] [--detail]
 
-Needs a run made with `--set diag.points=1` (points.csv) and a GT trajectory (EuRoC). For every
+Needs a run made with `--set diag.points=1` (points.csv) and a GT trajectory. For every
 new point, its depth in the creating keyframe at creation time (z_est) is compared with GT in
 the local scale of the keyframe pair (s = est baseline / GT baseline):
 
@@ -15,6 +15,8 @@ the local scale of the keyframe pair (s = est baseline / GT baseline):
 
 r < 1: the point was placed nearer than the poses imply, which shrinks the scale of the next
 tracked poses. Prints per-run summaries by pair baseline bucket and, with --detail, per time bin.
+HW depth points have no creating pair. Their separate summary uses r_true = z_measured / z_true
+and the same local trajectory scale for r_traj.
 """
 import argparse
 import bisect
@@ -31,11 +33,26 @@ import eval as ev  # noqa: E402
 FX = 458.0  # EuRoC cam0 focal length, only for the px threshold
 
 
-def read_T_bc(seq):
-    p = os.path.join(ev.DATA, "euroc", seq, "mav0", "cam0", "sensor.yaml")
-    txt = open(p).read()
-    m = re.search(r"T_BS:.*?data:\s*\[([^\]]*)\]", txt, re.S)
-    return np.array([float(v) for v in m.group(1).split(",")]).reshape(4, 4)
+def read_calibration(seq):
+    root = os.path.join(ev.DATA, "euroc", seq, "mav0", "cam0", "sensor.yaml")
+    if os.path.exists(root):
+        text = open(root).read()
+        m = re.search(r"T_BS:.*?data:\s*\[([^\]]*)\]", text, re.S)
+    else:
+        paths = [os.path.join(ev.DATA, base, name, "calib.yaml")
+                 for base in ("openloris/t265", "cid_sims", "uzhfpv")
+                 for name in (seq, "uzh_" + seq)]
+        path = next((p for p in paths if os.path.exists(p)), None)
+        if not path:
+            raise FileNotFoundError(f"cam0 calibration for {seq}")
+        text = open(path).read().split("cam0:", 1)[1].split("\ncam1:", 1)[0]
+        m = re.search(r"T_imu_cam0:\s*(\[(?:[^\[\]]|\[[^\[\]]*\])*\])", text)
+    if not m:
+        raise ValueError(f"invalid cam0 extrinsics for {seq}")
+    transform = np.fromstring(re.sub(r"[\[\],]", " ", m.group(1)), sep=" ").reshape(4, 4)
+    intrinsics = re.search(r"intrinsics:\s*\[([^\]]+)\]", text)
+    fx = float(intrinsics.group(1).split(",")[0]) if intrinsics else FX
+    return transform, fx
 
 
 class GtCam:
@@ -43,7 +60,7 @@ class GtCam:
 
     def __init__(self, seq):
         self.gt = ev.read_gt(seq)
-        self.T_bc = read_T_bc(seq)
+        self.T_bc, self.fx = read_calibration(seq)
         self.cache = {}
 
     def T_wc(self, t):
@@ -103,6 +120,8 @@ def read_points(run):
             new[key] = dict(t1=float(v[3]), t2=float(v[4]), x1=(float(v[5]), float(v[6])),
                             x2=(float(v[7]), float(v[8])), z=float(v[9]), B=float(v[10]),
                             med=float(v[11]), starved=int(v[12]))
+        elif v[0] == "d":
+            new[key] = dict(t1=float(v[3]), z=float(v[4]))
         elif v[0] == "o":
             obs[key].append((float(v[3]), (float(v[4]), float(v[5]))))
     return new, obs
@@ -140,22 +159,28 @@ def analyse(run, bin_s, detail, a_px):
     s_at = traj_scale(run, cam.gt)
     new, obs = read_points(run)
     t0 = ev.image_span(seq)[0]
-    rows = []
+    rows, measured = [], []
     for key, n in new.items():
-        T1, T2 = cam.T_wc(n["t1"]), cam.T_wc(n["t2"])
-        if T1 is None or T2 is None:
+        T1 = cam.T_wc(n["t1"])
+        if T1 is None:
             continue
-        Bg = np.linalg.norm(T1[:3, 3] - T2[:3, 3])
-        if Bg < 1e-3:
-            continue
-        s = n["B"] / Bg
-        zp = tri_pair(T1, n["x1"], T2, n["x2"])
-        r = dict(t=n["t1"] - t0, b=n["B"] / n["med"], r_pair=np.nan, r_true=np.nan, r_traj=np.nan,
-                 wrong=0, have_true=0)
-        if zp is None:
-            r["wrong"] = 1
-        else:
-            r["r_pair"] = n["z"] / (s * zp)
+        hw_depth = "t2" not in n
+        s = 1.0
+        r = dict(t=n["t1"] - t0, b=np.nan, r_pair=np.nan, r_true=np.nan, r_traj=np.nan, wrong=0, have_true=0)
+        if not hw_depth:
+            T2 = cam.T_wc(n["t2"])
+            if T2 is None:
+                continue
+            Bg = np.linalg.norm(T1[:3, 3] - T2[:3, 3])
+            if Bg < 1e-3:
+                continue
+            s = n["B"] / Bg
+            r["b"] = n["B"] / n["med"]
+            zp = tri_pair(T1, n["x1"], T2, n["x2"])
+            if zp is None:
+                r["wrong"] = 1
+            else:
+                r["r_pair"] = n["z"] / (s * zp)
         o = obs.get(key, [])
         if len(o) >= 3:
             Ts, xs = [], []
@@ -167,8 +192,8 @@ def analyse(run, bin_s, detail, a_px):
             if len(Ts) >= 3:
                 X, err = tri_multi(Ts, xs)
                 r["have_true"] = 1
-                r["err"] = err * FX
-                if X is None or err * FX > a_px:
+                r["err"] = err * cam.fx
+                if X is None or r["err"] > a_px:
                     r["wrong"] = 1
                 else:
                     zt = (np.linalg.inv(T1) @ np.append(X, 1.0))[2]
@@ -177,10 +202,19 @@ def analyse(run, bin_s, detail, a_px):
                         st = s_at(n["t1"])
                         if st:
                             r["r_traj"] = n["z"] / (st * zt)
-        rows.append(r)
+        (measured if hw_depth else rows).append(r)
+    if measured:
+        r_true = [r["r_true"] for r in measured if np.isfinite(r["r_true"])]
+        r_traj = [r["r_traj"] for r in measured if np.isfinite(r["r_traj"])]
+        print(f"\n## {run}  (HW depth points)")
+        print(f"{len(measured)} new; {len(r_true)} valid GT triangulations; "
+              f"r_true p50 {med(r_true):.3f}; r_traj p50 {med(r_traj):.3f}")
+    if not rows:
+        return
     errs = [r["err"] for r in rows if "err" in r and np.isfinite(r["err"])]
+    err_pct = np.percentile(errs, [50, 75, 90]) if errs else [np.nan] * 3
     print(f"\n## {run}  ({len(rows)} new points; GT reprojection px p50/p75/p90 "
-          f"{' / '.join(f'{v:.1f}' for v in np.percentile(errs, [50, 75, 90]))})")
+          f"{' / '.join(f'{v:.1f}' for v in err_pct)})")
     print("| pair baseline / depth | points | GT-checked | wrong (GT) | r_pair p50 | r_true p25 / p50 / p75 | r_traj p50 |")
     print("|---|---|---|---|---|---|---|")
     edges = [0, 0.03, 0.06, 0.1, 0.2, 1e9]

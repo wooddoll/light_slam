@@ -403,6 +403,14 @@ int System::klt_track(const std::vector<cv::Mat> &pyr, bool lost)
         n_mp = 0;
         for (MapPoint *mp : cur_.mps) n_mp += (mp != nullptr);
     }
+    if (p_.depth.klt_gate && depth_map_usable() && n_mp >= 10) {
+        depth_klt_gate(Tp, p_.stereo_klt_gate_px, p_.stereo_klt_gate_id);
+        n_mp = 0;
+        for (size_t i = 0; i < cur_.mps.size(); i++) {
+            if (!cur_.mps[i]) mps[i] = nullptr;
+            else n_mp++;
+        }
+    }
     const int inl = n_mp >= 10 ? opt_pose() : 0;
     if (use_snap) {
         for (size_t i = 0; i < mps.size(); i++) cur_.mps[i] = mps[i];
@@ -1324,6 +1332,7 @@ System::~System()
 {
     stop_bg();
     stop_gba();
+    if (depth_on_) set_stereo(false, SE3());
 }
 
 }  // namespace ls
