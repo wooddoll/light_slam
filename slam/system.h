@@ -563,6 +563,8 @@ private:
     } pending_depth_, depth_frame_;
     bool depth_on_ = false, depth_metric_map_ = false, prev_depth_metric_map_ = false;
     double depth_ms_ = 0.0;
+    double depth_init_cooldown_until_ = -1e9;
+    int depth_rapid_resets_ = 0;
     DepthCamera depth_sensor_;
     PinholeCamera depth_cam_;
     cv::Mat depth_rays_;  // host-only lookup for the optional Z-buffer reference

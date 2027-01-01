@@ -313,6 +313,19 @@ void system_initialization()
     cv::RNG rng(2);
     rng.fill(img, cv::RNG::UNIFORM, 0, 255);
     const cv::Mat dep(c.height, c.width, CV_16UC1, cv::Scalar(1500));
+    cv::Mat clustered = cv::Mat::zeros(c.height, c.width, CV_16UC1);
+    clustered(cv::Rect(128, 88, 64, 64)).setTo(1500);
+    {
+        SystemParams pc = p;
+        pc.depth.init_min = 8;  // ensure count passes while 2D spread (< 30 px) rejects init
+        System sys(c, pc, &out);
+        sys.set_depth_sensor(d);
+        SE3 pose;
+        sys.set_depth(clustered, 1.055);
+        out.begin_frame(1.055, false);
+        REQUIRE(!sys.track(1.055, img, &pose));  // clustered depth patch lacks spatial spread
+        out.end_frame();
+    }
     {
         System sys(c, p, &out);
         sys.set_depth_sensor(d);

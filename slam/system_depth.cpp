@@ -313,7 +313,7 @@ void System::depth_klt_gate(const SE3 &Tp, double max_px, double max_rel_id)
 {
     if (!depth_ready()) return;
     const DepthSampler sampler(p_.depth, cam_, depth_cam_, depth_sensor_, depth_transform(),
-                               depth_frame_.image, depth_frame_.confidence);
+                               depth_frame_.image, depth_frame_.confidence, depth_rays_);
     const double max_px2 = max_px * max_px;
     for (size_t i = 0; i < cur_.mps.size(); i++) {
         auto *mp = cur_.mps[i];
@@ -417,17 +417,29 @@ void System::initialize_metric_depth()
 {
     std::shared_ptr<Features> hw;
     if (depth_on_) {
+        if (cur_.t < depth_init_cooldown_until_) return;
         if (!depth_ready() || cur_.f->size() < (size_t)metric_depth_init_min()) return;
         hw = std::make_shared<Features>(*cur_.f);
         if (inject_depth(hw.get()) < metric_depth_init_min()) return;
     }
     const Features &cf = hw ? *hw : *cur_.f;
     int n = 0;
+    double su = 0.0, sv = 0.0, su2 = 0.0, sv2 = 0.0;
     for (int i = 0; i < (int)cf.size(); i++) {
         if (hw && p_.track_dyn_mask && dyn_grid_[dyn_cell(cf.kps[i].pt)] > 0) continue;
-        n += cf.has_depth(i);
+        if (!cf.has_depth(i)) continue;
+        if (hw) {
+            const double u = cf.kps[i].pt.x, v = cf.kps[i].pt.y;
+            su += u, sv += v, su2 += u * u, sv2 += v * v;
+        }
+        n++;
     }
     if (n < metric_depth_init_min()) return;
+    if (hw) {
+        const double spread = n > 1 ? std::sqrt(std::max(0.0, su2 / n - (su / n) * (su / n)) +
+                                                std::max(0.0, sv2 / n - (sv / n) * (sv / n))) : 0.0;
+        if (spread < 0.125 * std::min(cam_.width, cam_.height)) return;
+    }
     if (hw) {
         cur_.f = std::move(hw);
         depth_metric_map_ = true;

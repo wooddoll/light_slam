@@ -567,7 +567,7 @@ bool System::track(double t, const cv::Mat &img_in, SE3 *T_wb)
             return true;
         }
         if (metric_depth_on()) initialize_metric_depth();
-        if (!stereo_on_ && state_ != State::Ok) {
+        if (!stereo_on_ && !(depth_on_ && cur_.t < depth_init_cooldown_until_) && state_ != State::Ok) {
             if (p_.init_sfm) initialize_sfm(pyr, img);
             else initialize();
         }
@@ -1590,6 +1590,16 @@ void System::reset(const std::string &reason)
     loop_confirm_pending_.store(0, std::memory_order_relaxed);
     loop_confirm_t_.store(-1.0, std::memory_order_relaxed);
     out_->reset(cur_.t, reason + ", " + std::to_string(map_.n_keyframes()) + " keyframes");
+    if (depth_on_ && depth_metric_map_) {
+        if (map_.n_keyframes() <= 5) {
+            depth_rapid_resets_++;
+            const double wait_s = std::min(2.0, 0.25 * (1 << std::min(depth_rapid_resets_ - 1, 3)));
+            depth_init_cooldown_until_ = cur_.t + wait_s;
+        } else {
+            depth_rapid_resets_ = 0;
+            depth_init_cooldown_until_ = -1e9;
+        }
+    }
     const bool gate_reset = !vi_reset_.empty();
     if (p_.vi_reset_carry && vi_done_ && !gate_reset) {
         const std::vector<KeyFrame *> kfs = map_.keyframes();
