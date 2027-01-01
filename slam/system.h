@@ -130,6 +130,10 @@ struct SystemParams {
     // keyframe only when inliers < kf_dc_ratio x reference keyframe points, < kf_dc_min, or kf.max_frames
     bool kf_decouple = false;
     double kf_dc_ratio = 0.75;
+    int kf_dc_grid_mode = 0;     // 0: raw n_inliers/ref_n, 1: capped 8x6 density vs ref_kf, 2: active-texture capped density vs cur kps, 3: active-texture cell coverage, 4: sqrt density vs ref_kf, 5: sqrt density + hole guard, 6: NxN sqrt density + 3-of-4 outer sides support guard, 7: self-normalized 6x4 active-texture coverage + relative 2D spread guard, 8: 6-DoF Fisher info gain (pose_cov_gain) + 6x4 sqrt density
+    int kf_dc_grid_cap = 4;      // per-cell cap (mode 1/2/7) or min inliers per textured cell (mode 3)
+    int kf_dc_grid_n = 0;        // 0: default (8x6 + 2x2 for mode 5, 5x5 for mode 6, 6x4 for mode 7/8); >=2: NxN macro-grid
+    double kf_dc_cov_gain = 1.20; // mode 8: worst-axis 6-DoF pose std improvement ratio threshold (> 1.0)
     int kf_dc_min = 80;
     double kf_dc_max_s = 0.0;    // kf.decouple: max time between keyframes (s; 0 = off)
     int kf_dc_min_cells = 0;     // kf.decouple: min occupied 8x6 grid cells of tracked inliers (0 = off)

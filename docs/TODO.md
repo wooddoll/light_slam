@@ -12,7 +12,7 @@
 
 이미 구현·완료(`DONE.md`)됐으나 알려진 결함이 남아 있거나, 기대와 다르게 결과가 나와 구현 버그 점검 또는 개선이 필요한 항목이다.
 
-*(현재 미해결 재검증 항목 없음 — 최근 완료 항목은 [`docs/DONE.md`](DONE.md) 참조.)*
+[최적화 전 구현 검토](review.md)에 입력 누락, 지도 저장·복원, ESKF 출력, 의심 자세 처리, 인스턴스 간 설정 공유, 종료 시 지도 선택과 휠 슬립 검사을 정리했다. 각 항목의 재현 절차로 영향 범위를 확인한 뒤 수정 여부를 판단한다.
 
 ---
 
@@ -23,9 +23,9 @@
   - `Features::depth` 공통 인터페이스 재사용, `T_cam_tof` 기반 근거리(`0.3~3.5 m`) 1프레임 미터 초기화·삼각측량·BA 깊이/가상시차 잔차 연결(원거리/유리 반사 단안 폴백). 구현 완료 후 `uav_imu_mono_tof.cfg` · `ugv_wheel_imu_tof.cfg` 실측/모의 검증 수행.
   - *(2D LiDAR 실기 잔여 결합·Full Deskewing 및 코어 분리형 정수 TSDF/ESDF는 `dev_plan.md` §5.4~5.5로 이관; 고가 3D LiDAR `hw.lidar=3d`는 제품 범위에서 제외.)*
 
-- [ ] **T265 KB4 심한 어안 구형 접평면 패치 + 실효 피라미드 옥타브 매핑 (향후 탐색):**
-  - 기존 평면 핀홀 기반 `gftt.kb4_patch`는 $\theta=75^\circ\text{–}85^\circ$에서 $1/\cos^2\theta \approx 15\text{–}132\times$ 발산으로 패치가 1–2 px로 붕괴해 기각됨(`reports/M7.md` §8.29).
-  - 대신 각 광선 $\mathbf{u} \in S^2$의 **가상 구형 투영면(단위구 접평면)**에 균일 각도 패치를 투영(키포인트당 `2×2` 국소 야코비안 $J(\theta,\phi)$ 1회 계산으로 오버헤드 `<1–2 ms` 유지)하고, T265 외곽 반경 밀도 저하($d\theta_d/d\theta \approx 0.54\text{–}0.74$, 접선/반경 이방성 `1.8–2.6×`)를 **저해상도 피라미드 옥타브 오프셋**으로 대응시켜 중심↔외곽 이동 및 재방문 BRIEF 매칭률 개선을 검증.
+- [x] **T265 KB4 심한 어안 구형 접평면 패치 + 실효 피라미드 옥타브 매핑** (`gftt.kb4_spherical_patch=1`, **UGV KB4 기본 채택**)
+  - 키포인트마다 2×2 국소 야코비안으로 균일 각도 BRIEF 패치를 샘플링하고, 방사 방향 밀도에 따라 샘플링 옥타브를 선택한다(기술자 각도 스케일은 검출 옥타브와 동일).
+  - 모순된 `match_levels` 오프셋 제거 및 `fuse`/`promote_candidates`/스테레오 `right_chi2` 게이트를 `cam.kb4_spherical_residual`과 정합했다. 2027-01-01 강건성 우선 원칙으로 `ugv_wheel_imu_mono.cfg`에 `cam.kb4_max_fov_deg=168`, `cam.kb4_spherical_residual=1`, `gftt.kb4_spherical_patch=1` 기본 채택(CID-SIMS Radtan 바이트 동일). OpenLORIS 14종 Mono `s0`/LiDAR/Stereo 모두 `rst 0`, FA `0%`, weak pose −82~−96%, 인라이어 +22~+24%(단 Mono `a150` `home1-3` 스케일 점프 리셋 1회, UAV UZH-FPV는 `rst 0→2`로 `uav_imu_mono.cfg` OFF 유지). 기능별 정리: [`docs/kb4_fisheye.md`](kb4_fisheye.md) / [M7 §8.31](../reports/M7.md#831-kb4-투영-검색과-동일-보간-비교)
 
 ### 2.2 1-core DSP 스케줄링 · 실시간성 최적화 (`dev_plan.md` 2.11~2.13절)
 - [ ] **GBA·LBA 협조 스케줄링 및 연속 루프 Coalescing (`dev_plan.md` §2.13):**
@@ -33,6 +33,7 @@
   - *연속 루프 Coalescing + `gba_dirty_` 누적:* `pg_.add_loop_edge()`/`optimize()`는 즉시 반영하고, GBA 발동만 `debounce_s`(1~2 s) / `max_wait_s`(3 s) 동안 지연해 연속 루프의 `(kf, inliers)`를 `pending_gba_loops_`에 전량 투입; `gba_running_` 중 도착한 루프도 `gba_dirty_`로 누적해 commit 직후 1회 추가 실행.
 - [ ] **1-core DSP KF 절감 보조 기법 (`dev_plan.md` §2.12 #3):**
   - *T2 최소 간격(Cooldown) + 급락 예외:* T2 직후 3~4프레임(≈0.1 s) 동안 위기 조건 외 KF 생성 억제. *(1순위 `kf.decouple` 공시 창 가드 `kf.dc_min_covis=15` UAV 채택 및 2순위 선명도 유예/선점 `kf.dc_blur_ratio`/`kf.dc_sharp_pre` 1-core DSP opt-in 검증은 2026-12-31 완료, [`docs/DONE.md`](DONE.md) 참조.)*
+  - *그리드 밀도·활성 텍스처 커버리지 KF 정책 (`kf.dc_grid_mode=1/2`, `kf.dc_grid_cap`):* UZH-FPV `indoor_forward_7` 파일럿 완료(`sph m1 r=0.75`: KF `923→367`, `lm_s −65%`, `ATE_SE3 0.135→0.097 m`, `RPE5 1.36→0.89%`). UAV 16종·OpenLORIS 14종 다중 시퀀스 검증 및 `sph` 루프 급감 원인 점검 대기. 기능별 정리: [`docs/kf_decouple.md`](kf_decouple.md)
 - [ ] **`vi_ms` / `loop_ms` 유휴 양보(Yielding) (`dev_plan.md` §2.11):**
   - `sys.async=1`에서 직전 프레임 대기 발생 또는 `n_inliers / klt_seed_n_` 저하 시 `loop_step`과 비필수 `vi_check`를 1 KF 연기해 p99 tail latency 억제.
 - [ ] **`KeyFrame` 단위 `free2` 에피폴라 격자 캐시 (`dev_plan.md` §2.11):**

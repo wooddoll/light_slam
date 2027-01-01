@@ -14,6 +14,13 @@
 
 namespace ls {
 
+// A circular search in tangent-plane pixels becomes an ellipse in the raw image.
+struct SearchProjection {
+    Vec2 center;
+    Eigen::Matrix2d inverse = Eigen::Matrix2d::Identity();
+    Vec2 extent = Vec2::Ones();
+};
+
 class PinholeCamera {
 public:
     void init(const Camera &c, const std::string &kernel = "opencv", bool kb4_lut = false,
@@ -22,6 +29,15 @@ public:
 
     Vec2 project(const Vec3 &Xc) const { return Vec2(fx * Xc.x() / Xc.z() + cx, fy * Xc.y() / Xc.z() + cy); }
     Vec2 project_distorted(const Vec3 &Xc) const;
+    SearchProjection search_projection(const Vec3 &Xc) const;
+    double kb4_radial(double theta) const;
+    bool search_visible(const Vec2 &u) const
+    {
+        if (!raw_search) return in_bounds(u);
+        return u.x() >= 0 && u.x() < width && u.y() >= 0 && u.y() < height && in_valid_circle(u.x(), u.y());
+    }
+    // Also used when reconstructing the search grid of a saved keyframe.
+    bool raw_search = false;
     Vec2 normalize(const Vec2 &u) const { return Vec2((u.x() - cx) / fx, (u.y() - cy) / fy); }
     bool in_bounds(const Vec2 &u) const { return u.x() >= min_x && u.x() < max_x && u.y() >= min_y && u.y() < max_y; }
     double valid_radius_px() const { return valid_r_px_; }

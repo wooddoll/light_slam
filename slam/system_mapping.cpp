@@ -416,8 +416,8 @@ void System::promote_candidates(KeyFrame *kf)
         if (!already_in_kf) {
             const Vec3 Xc = kf->T_cw * c.X;
             if (Xc.z() > 0.0) {
-                const Vec2 u = cam_.project(Xc);
-                if (cam_.in_bounds(u)) {
+                const auto q = cam_.search_projection(Xc);
+                if (cam_.search_visible(q.center)) {
                     const Vec3 v = c.X - Ow;
                     const double dist = v.norm();
                     if (dist >= 0.8 * c.min_dist && dist <= 1.2 * c.max_dist && c.normal.dot(v) >= 0.5 * dist) {
@@ -427,14 +427,16 @@ void System::promote_candidates(KeyFrame *kf)
                             lvl = std::max(0, std::min((int)pyr_.s.size() - 1, l));
                         }
                         const double r = 3.0 * pyr_.s[kf->f->single_level ? 0 : lvl];
-                        const auto cand = kf->f->in_area(u.x(), u.y(), r);
+                        std::vector<int> cand;
+                        kf->f->in_projection(q, r, &cand, lvl - lw, lvl + lw - 1);
                         int best = 256, bi = -1;
                         for (int j : cand) {
                             if (kf->mps[j] != nullptr) continue;
                             const int o = kf->f->kps[j].octave;
-                            if (!kf->f->single_level && (o < lvl - lw || o > lvl + lw - 1)) continue;
-                            const Vec2 e = kf->f->kpu[j] - u;
-                            if (e.squaredNorm() * pyr_.inv_s2[o] > 5.991) continue;
+                            const double err2 = cam_.spherical_residual()
+                                                    ? kf->f->search_error2(j, q)
+                                                    : (kf->f->kpu[j] - cam_.project(Xc)).squaredNorm();
+                            if (err2 * pyr_.inv_s2[o] > 5.991) continue;
                             const int d = hamming(c.desc, kf->f->d(j));
                             if (d < best) best = d, bi = j;
                         }

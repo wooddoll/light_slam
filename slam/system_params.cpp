@@ -46,6 +46,9 @@ void SystemParams::declare(Config *c)
     c->declare("ba.max_fixed", "20", "fixed keyframes in local BA");
     c->declare("ba.max_pts", "0", "M5: local BA max points (0 = no cap)");
     c->declare("ba.outlier_px", "3.0", "local BA outlier threshold (level-0 px)");
+    // Kept OFF by default: scalar r under-weights the tangential axis too (needs anisotropic (r,t)),
+    // and OpenLORIS Mono s0 hit home1-3 scale spike (mode 1: 1.204) / reset 0->1 (mode 2, mode 1+out22).
+    c->declare("ba.kb4_radial_weight", "0", "KB4 spherical outer radial weight r=d(theta_d)/d(theta) quantized to 0.1 (0=off, 1=BA only, 2=BA+pose; outlier gates stay unscaled)");
     c->declare("ba.guard_move", "0.3", "BA guard: max keyframe move / median depth per BA");
     c->declare("ba.guard_rot_deg", "10", "BA guard: max keyframe rotation per BA (deg)");
     c->declare("ba.kernel", "ceres", "M7 local / global BA solver: ceres | f64 | f32 | f32c (own kernel; f32c counts ops per phase)");
@@ -134,6 +137,8 @@ void SystemParams::declare(Config *c)
     c->declare("gftt.det_ds", "0", "gftt (feat_kernel=own): 2x downsampled Shi-Tomasi detection + full-res 3x3 peak snap (0=off, 1=oct0, 2=all)");
     c->declare("gftt.grid_valid_roi", "0", "fraction of new GFTT corners selected with adaptive per-cell caps in an 8x6 grid over the KB4 valid-circle bounding box (0..1; own kernel)");
     c->declare("gftt.kb4_patch", "0", "sample own-kernel BRIEF pattern on a rectified pinhole patch for KB4 fisheye (1 = on)");
+    c->declare("gftt.kb4_match", "0", "KB4 raw search grid, Jacobian ellipse search and subpixel BRIEF (implicit with kb4_spherical_patch)");
+    c->declare("gftt.kb4_spherical_patch", "0", "sample own-kernel KB4 BRIEF on unit-ray tangent planes with density-adjusted sampling octaves (1 = on)");
     c->declare("front.klt", "0", "KLT bridge: ORB only on keyframe frames, map point KLT tracks between (1 = on)");
     c->declare("klt.fb_px", "0.5", "KLT forward-backward limit (px; 0 = no backward pass)");
     c->declare("klt.win", "21", "KLT window (px)");
@@ -281,6 +286,10 @@ void SystemParams::declare(Config *c)
     c->declare("kf.ref_ratio", "0.9", "new keyframe when inliers < ratio x reference keyframe points");
     c->declare("kf.decouple", "0", "KLT-due frames re-find map points by descriptor (pose + KLT re-seed) without forcing a keyframe; keyframe by kf.dc_ratio / kf.dc_min / kf.max_frames (1 = on, after VI init)");
     c->declare("kf.dc_ratio", "0.75", "kf.decouple: keyframe when local map inliers < ratio x reference keyframe points");
+    c->declare("kf.dc_grid_mode", "0", "kf.decouple ratio mode: 0=total count vs ref_kf, 1=capped 8x6 grid density vs ref_kf, 2=active-texture capped 8x6 density vs cur kps, 3=active-texture cell count coverage, 4=sqrt density vs ref_kf, 5=sqrt density + hole guard, 6=NxN sqrt density + 3-of-4 outer sides support guard, 7=self-normalized 6x4 active-texture coverage + relative 2D spread guard, 8=6-DoF Fisher info gain (pose_cov_gain) + 6x4 sqrt density, 9=self-normalized 6x4 active-texture soft saturation x/(x+cap) + relative 2D spread guard");
+    c->declare("kf.dc_grid_cap", "4", "kf.dc_grid_mode per-cell saturation cap (mode 1/2/7), half-saturation constant (mode 9), or min tracked inliers per textured cell (mode 3)");
+    c->declare("kf.dc_grid_n", "0", "kf.dc_grid_mode NxN grid split (0=default 8x6/2x2, 5x5 for mode 6, 6x4 for mode 7/8/9; 2..8)");
+    c->declare("kf.dc_cov_gain", "1.20", "kf.dc_grid_mode=8: worst-axis 6-DoF pose std improvement ratio threshold from uncovered textured cells");
     c->declare("kf.dc_min", "80", "kf.decouple: keyframe when local map inliers fall below this");
     c->declare("kf.dc_max_s", "0", "kf.decouple: keyframe when elapsed time since last keyframe >= this (s; 0 = off)");
     c->declare("kf.dc_min_cells", "0", "kf.decouple: keyframe when occupied 8x6 grid cells of tracked inliers < this (0 = off)");
@@ -542,6 +551,7 @@ SystemParams SystemParams::from(const Config &c)
     p.ba.max_fixed = c.integer("ba.max_fixed");
     p.ba.max_pts = c.integer("ba.max_pts");
     p.ba.outlier_px = c.num("ba.outlier_px");
+    p.ba.kb4_radial_weight = c.integer("ba.kb4_radial_weight");
     p.ba.guard_move = c.num("ba.guard_move");
     p.ba.guard_rot_deg = c.num("ba.guard_rot_deg");
     p.ba.kernel = c.str("ba.kernel");
@@ -625,6 +635,16 @@ SystemParams SystemParams::from(const Config &c)
     p.kf_ref_ratio = c.num("kf.ref_ratio");
     p.kf_decouple = c.integer("kf.decouple") != 0;
     p.kf_dc_ratio = c.num("kf.dc_ratio");
+    p.kf_dc_grid_mode = c.integer("kf.dc_grid_mode");
+    p.kf_dc_grid_cap = std::max(1, c.integer("kf.dc_grid_cap"));
+    if (p.kf_dc_grid_mode < 0 || p.kf_dc_grid_mode > 9)
+        throw std::invalid_argument("kf.dc_grid_mode must be in [0, 9]");
+    p.kf_dc_grid_n = c.integer("kf.dc_grid_n");
+    if (p.kf_dc_grid_n < 0 || p.kf_dc_grid_n == 1 || p.kf_dc_grid_n > 8)
+        throw std::invalid_argument("kf.dc_grid_n must be 0 or in [2, 8]");
+    p.kf_dc_cov_gain = c.num("kf.dc_cov_gain");
+    if (!(p.kf_dc_cov_gain > 1.0))
+        throw std::invalid_argument("kf.dc_cov_gain must be > 1.0");
     p.kf_dc_min = c.integer("kf.dc_min");
     p.kf_dc_max_s = c.num("kf.dc_max_s");
     p.kf_dc_min_cells = c.integer("kf.dc_min_cells");
@@ -1056,11 +1076,17 @@ SystemParams SystemParams::from(const Config &c)
     p.gftt_p.det_ds = std::max(0, c.integer("gftt.det_ds"));
     p.gftt_p.grid_valid_roi = std::clamp(c.num("gftt.grid_valid_roi"), 0.0, 1.0);
     p.gftt_p.kb4_patch = c.integer("gftt.kb4_patch") != 0;
+    p.gftt_p.kb4_spherical_patch = c.integer("gftt.kb4_spherical_patch") != 0;
+    p.gftt_p.kb4_match = c.integer("gftt.kb4_match") != 0 || p.gftt_p.kb4_spherical_patch;
+    if (p.gftt_p.kb4_match && (!p.gftt || p.gftt_p.kernel != "own" || p.gftt_p.kb4_patch))
+        throw std::runtime_error("KB4 matching requires front.detector=gftt, front.feat_kernel=own and gftt.kb4_patch=0");
     p.gftt_keep = c.integer("gftt.keep_tracks") != 0;
     p.gftt_radius = c.num("gftt.radius");
     p.gftt_p.levels = c.integer("gftt.levels");
     p.gftt_p.level_step = c.integer("gftt.level_step");
     p.gftt_p.scale = p.orb.scale;
+    if (p.gftt_p.kb4_match && (p.gftt_p.level_step < 1 || p.orb.levels < 1 || !(p.orb.scale > 1.0)))
+        throw std::runtime_error("KB4 matching requires gftt.level_step >= 1, orb.levels >= 1 and orb.scale > 1");
     // GFTT octaves index the shared ORB pyramid (pyr_.s, inv_s2): the top octave must exist
     if (p.gftt && p.gftt_p.levels > 1 && (p.gftt_p.levels - 1) * p.gftt_p.level_step >= p.orb.levels)
         throw std::runtime_error("gftt: (gftt.levels - 1) * gftt.level_step must be < orb.levels");

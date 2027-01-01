@@ -38,6 +38,8 @@ struct GfttParams {
     bool count_ops = false;         // M7-7: record PH_FEAT_DETECT / PH_FEAT_DESC opcounts
     float brief_angle = 0.0f;       // BRIEF pattern rotation (rad, 0 = upright; gravity-aligned when non-zero)
     bool kb4_patch = false;          // rectified-pin-hole BRIEF sampling for KB4 fisheye
+    bool kb4_spherical_patch = false;  // angular BRIEF with density-adjusted sampling octave
+    bool kb4_match = false;  // raw grid and subpixel BRIEF control
     bool use_harris = false;         // feat_kernel=own: Harris (no sqrt) instead of Shi-Tomasi
     int blur_size = 5;               // feat_kernel=own: BRIEF pre-blur size (5 | 3 | 0)
     int det_ds = 0;                  // feat_kernel=own: 2x downsampled detection (0=off, 1=oct0, 2=all)
@@ -66,6 +68,15 @@ struct Features {
     std::vector<float> depth;
     std::vector<Vec2> kpr;
 
+    bool raw_grid = false;
+    Vec2 grid_point(int i) const { return raw_grid ? Vec2(kps[i].pt.x, kps[i].pt.y) : kpu[i]; }
+    double search_error2(int i, const SearchProjection &q) const
+    {
+        const Vec2 e = grid_point(i) - q.center;
+        return raw_grid ? (q.inverse * e).squaredNorm() : e.squaredNorm();
+    }
+    void in_projection(const SearchProjection &q, double r, std::vector<int> *out,
+                       int min_level = -1, int max_level = -1) const;
     size_t size() const { return kps.size(); }
     bool has_depth(int i) const { return !depth.empty() && depth[i] > 0.0f; }
     const uint8_t *d(int i) const { return desc.ptr<uint8_t>(i); }

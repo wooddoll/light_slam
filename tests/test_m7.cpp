@@ -1,11 +1,13 @@
 // M7 unit tests: factor hooks, pose_solve, ba_solve (xyz, invdepth, visual+IMU) vs Ceres,
 // float32 vs float64, cfloat opcount, and Arena allocator.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <random>
+#include <utility>
 #include <vector>
 
 #include <ceres/ceres.h>
@@ -17,6 +19,8 @@
 #include "kernel/ba_kernel.h"
 #include "kernel/gba_kernel.h"
 #include "optimizer.h"
+#include "orb_features.h"
+#include "matcher.h"
 #include "kernel/feat_kernel.h"
 #include "kernel/klt_kernel.h"
 #include "kernel/svo_align.h"
@@ -1487,6 +1491,229 @@ void test_feat()
 }
 
 // ----------------------------------------------------------------------------
+// Rotate a textured angular patch from the optical axis to the T265 rim. The renderer
+// uses full KB4 unprojection and a 3D rotation independently of the descriptor warp.
+void test_kb4_spherical_brief()
+{
+    Camera c;
+    c.model = CamModel::KB4;
+    c.width = 848;
+    c.height = 800;
+    c.fx = 284.980896;
+    c.fy = 286.102386;
+    c.cx = 425.244385;
+    c.cy = 398.46759;
+    const double distortion[] = {-0.0073047108, 0.0434999317, -0.0412830412, 0.00765246013};
+    std::copy_n(distortion, 4, c.d);
+    c.T_bc[0] = c.T_bc[5] = c.T_bc[10] = c.T_bc[15] = 1.0;
+    PinholeCamera cam;
+    cam.init(c, "own");
+    GfttParams p;
+    p.kernel = "own";
+    p.n = 1;
+    p.blur_size = 3;
+
+    auto observe = [&](double degrees, double azimuth, double phase, double frequency = 1.0) {
+        const Vec3 axis(-std::sin(azimuth), std::cos(azimuth), 0);
+        const Mat3 R = so3_exp(axis * (degrees * M_PI / 180.0));
+        const Vec2 pos = cam.project_distorted(R.col(2));
+        // Deliberately use a non-contiguous image to exercise stride-aware sampling.
+        cv::Mat padded(c.height, c.width + 13, CV_8U, cv::Scalar(128));
+        cv::Mat img = padded.colRange(0, c.width);
+        std::vector<cv::KeyPoint> pixels;
+        for (int y = std::max(0, (int)pos.y() - 43); y < std::min(c.height, (int)pos.y() + 44); y++)
+            for (int x = std::max(0, (int)pos.x() - 43); x < std::min(c.width, (int)pos.x() + 44); x++)
+                pixels.emplace_back((float)x, (float)y, 1.0f);
+        const auto rect = cam.undistort(pixels);
+        for (size_t i = 0; i < pixels.size(); i++) {
+            const Vec2 n = cam.normalize(rect[i]);
+            const Vec3 ray = R.transpose() * Vec3(n.x(), n.y(), 1.0);
+            if (ray.z() <= 0) continue;
+            const double x = frequency * c.fx * ray.x() / ray.z();
+            const double y = frequency * c.fy * ray.y() / ray.z();
+            img.at<uint8_t>((int)pixels[i].pt.y, (int)pixels[i].pt.x) =
+                (uint8_t)std::lround(128 + 45 * std::sin(0.44 * x + 0.19 * y + phase)
+                                        + 40 * std::cos(0.26 * y - 0.35 * x + phase)
+                                        + 25 * std::sin(0.21 * x - 0.58 * y + 2 * phase));
+        }
+        return std::make_pair(img, cv::Point2f((float)pos.x(), (float)pos.y()));
+    };
+
+    auto distances_for = [&](const std::array<double, 3> &angles, double frequency, bool round_centers = false) {
+        auto track_position = [round_centers](cv::Point2f pt) {
+            if (round_centers) return cv::Point2f(std::round(pt.x), std::round(pt.y));
+            return pt;
+        };
+        std::array<std::vector<int>, 3> distances;
+        for (double angle : angles) {
+            for (double azimuth : {0.25, 0.6, 2.55, 3.65}) {
+                const double phase = angle + azimuth;
+                const auto center = observe(0.0, azimuth, phase, frequency);
+                const auto rim = observe(angle, azimuth, phase, frequency);
+                const cv::Point2f a_pt = track_position(center.second), b_pt = track_position(rim.second);
+                for (int mode = 0; mode < 3; mode++) {
+                    p.kb4_patch = mode == 1;
+                    p.kb4_spherical_patch = mode == 2;
+                    std::vector<int> ia, ib;
+                    const auto a = extract_gftt(center.first, cam, p, {a_pt}, &ia);
+                    const auto b = extract_gftt(rim.first, cam, p, {b_pt}, &ib);
+                    EXPECT(a->size() == 1 && b->size() == 1 && ia[0] == 0 && ib[0] == 0);
+                    if (a->size() != 1 || b->size() != 1) continue;
+                    distances[mode].push_back(hamming(a->d(0), b->d(0)));
+                    EXPECT(b->kps[0].octave == 0 && b->kps[0].pt == b_pt && b->single_level);
+                }
+            }
+        }
+        const char *modes[] = {"raw", "pinhole", "spherical"};
+        for (int mode = 0; mode < 3; mode++) {
+            auto &d = distances[mode];
+            EXPECT(d.size() == 12);
+            if (d.empty()) continue;
+            std::sort(d.begin(), d.end());
+            const double median = (d[(d.size() - 1) / 2] + d[d.size() / 2]) * 0.5;
+            std::printf("8 KB4 %.0f-%.0f deg frequency %.2f %s centers %s: Hamming min/median/max=%d/%.1f/%d, <=50 %zu/%zu, <=100 %zu/%zu\n",
+                        angles.front(), angles.back(), frequency, round_centers ? "rounded" : "subpixel",
+                        modes[mode], d.front(), median, d.back(),
+                        (size_t)(std::upper_bound(d.begin(), d.end(), 50) - d.begin()), d.size(),
+                        (size_t)(std::upper_bound(d.begin(), d.end(), 100) - d.begin()), d.size());
+        }
+        return distances;
+    };
+    const auto severe = distances_for({75.0, 80.0, 85.0}, 1.0);
+    EXPECT(severe[2].size() == 12 && severe[2].back() <= 50);
+    if (severe[0].size() == 12 && severe[1].size() == 12 && severe[2].size() == 12)
+        EXPECT(severe[2][6] < severe[0][6] && severe[2][6] < severe[1][6]);
+    const auto rounded = distances_for({75.0, 80.0, 85.0}, 1.0, true);
+    EXPECT(rounded[2].size() == 12 && rounded[2][6] <= 50);
+    const auto smooth = distances_for({75.0, 80.0, 85.0}, 0.25);
+    const auto moderate = distances_for({15.0, 25.0, 35.0}, 1.0);
+    EXPECT(smooth[0].size() == 12 && smooth[0][6] <= 50);
+    EXPECT(moderate[0].size() == 12 && moderate[0][6] <= 50);
+    EXPECT(moderate[1].size() == 12 && moderate[1][6] <= 50);
+
+    // Skipping the pre-blur must still honor the input row stride.
+    p.blur_size = 0;
+    const auto padded = observe(80.0, 0.6, 1.0);
+    const cv::Mat contiguous = padded.first.clone();
+    for (int mode = 0; mode < 3; mode++) {
+        p.kb4_patch = mode == 1;
+        p.kb4_spherical_patch = mode == 2;
+        std::vector<int> ia, ib;
+        const auto a = extract_gftt(padded.first, cam, p, {padded.second}, &ia);
+        const auto b = extract_gftt(contiguous, cam, p, {padded.second}, &ib);
+        EXPECT(a->size() == 1 && b->size() == 1 && ia[0] == 0 && ib[0] == 0);
+        if (a->size() == 1 && b->size() == 1) EXPECT(hamming(a->d(0), b->d(0)) == 0);
+    }
+
+    // Exercise cross-level sampling and dropped-track index alignment.
+    p.n = 40;
+    p.levels = 3;
+    p.level_step = 2;
+    p.brief_angle = 0.43f;
+    const auto rim = observe(80.0, 0.6, 1.0);
+    std::vector<int> indices;
+    const auto f = extract_gftt(rim.first, cam, p, {{0, 0}, rim.second}, &indices);
+    EXPECT(indices.size() == 2 && indices[0] == -1 && indices[1] == 0);
+    EXPECT(!f->single_level && f->desc.rows == (int)f->size());
+    EXPECT(std::any_of(f->kps.begin(), f->kps.end(), [](const auto &k) { return k.octave == 4; }));
+
+    // The pinhole coordinates of the 80 degree track lie outside the clipped grid.
+    cam.raw_search = true;
+    EXPECT(f->raw_grid && f->size() > 0);
+    if (f->size() == 0) return;
+    EXPECT(!cam.in_bounds(f->kpu[0]));
+    EXPECT(f->kps[0].octave == 0);
+    const Vec2 n = cam.normalize(f->kpu[0]);
+    const auto q = cam.search_projection(Vec3(n.x(), n.y(), 1.0));
+    EXPECT(cam.search_visible(q.center));
+    std::vector<int> hits;
+    f->in_projection(q, 0.01, &hits, 0, 0);
+    EXPECT(hits.size() == 1 && hits[0] == 0);
+    f->in_projection(q, 0.01, &hits, 2, 2);
+    EXPECT(hits.empty());
+
+    // A point seen at octave zero near the axis must remain searchable at the rim.
+    Pyramid pyr;
+    pyr.init(1.2, 8);
+    Matcher matcher(cam, pyr, MatchParams{});
+    MapPoint point;
+    point.X = Vec3(n.x(), n.y(), 1);
+    point.normal = point.X.normalized();
+    point.max_dist = point.X.norm();
+    point.track_frame = 1;
+    MapPoint::Desc descriptor;
+    descriptor.n = point.normal;
+    std::memcpy(descriptor.d, f->d(0), 32);
+    point.descs.push_back(descriptor);
+    Frame current;
+    current.id = 1;
+    current.f = f;
+    current.reset_matches();
+    EXPECT(matcher.search_local(current, {&point}, 1.0) == 1 && current.mps[0] == &point);
+
+    // Bidirectional regression: a point observed at the rim (oct=0) must remain searchable
+    // at the optical axis (oct=0) at equal distance via both search_local and search_by_projection.
+    const auto axis = observe(0.0, 0.6, 1.0);
+    std::vector<int> c_indices;
+    const auto fc = extract_gftt(axis.first, cam, p, {axis.second}, &c_indices);
+    EXPECT(fc->raw_grid && fc->size() > 0 && c_indices.size() == 1 && c_indices[0] == 0);
+    if (fc->size() > 0) {
+        EXPECT(fc->kps[0].octave == 0);
+        const Vec2 nc = cam.normalize(fc->kpu[0]);
+        MapPoint rim_pt;
+        rim_pt.X = Vec3(nc.x(), nc.y(), 1.0).normalized();
+        rim_pt.normal = rim_pt.X;
+        rim_pt.max_dist = rim_pt.X.norm() * pyr.s[f->kps[0].octave];
+        rim_pt.min_dist = rim_pt.max_dist / pyr.s.back();
+        rim_pt.track_frame = 2;
+        MapPoint::Desc rim_desc;
+        rim_desc.n = rim_pt.normal;
+        rim_desc.octave = f->kps[0].octave;
+        std::memcpy(rim_desc.d, f->d(0), 32);
+        rim_pt.descs.push_back(rim_desc);
+        Frame center_frame;
+        center_frame.id = 2;
+        center_frame.f = fc;
+        center_frame.reset_matches();
+        EXPECT(matcher.search_local(center_frame, {&rim_pt}, 1.0) == 1 && center_frame.mps[0] == &rim_pt);
+        Frame rim_frame;
+        rim_frame.id = 1;
+        rim_frame.f = f;
+        rim_frame.reset_matches();
+        rim_frame.mps[0] = &rim_pt;
+        center_frame.reset_matches();
+        EXPECT(matcher.search_by_projection(center_frame, rim_frame, 7.0) == 1 && center_frame.mps[0] == &rim_pt);
+    }
+
+    // Check the search ellipse against the forward model at a non-axis-aligned ray.
+    const Mat3 rotation = so3_exp(Vec3(-std::sin(0.6), std::cos(0.6), 0) * (80 * M_PI / 180));
+    for (int j = 0; j < 2; j++) {
+        Vec3 dx = Vec3::Zero();
+        dx[j] = 0.01 / (j == 0 ? c.fx : c.fy);
+        const Vec2 plus = cam.project_distorted(rotation * (Vec3::UnitZ() + dx));
+        const Vec2 minus = cam.project_distorted(rotation * (Vec3::UnitZ() - dx));
+        EXPECT((q.inverse * (plus - minus) / 0.02 - Vec2::Unit(j)).norm() < 1e-4);
+    }
+    // Rebuild as on map load. Every point must be reachable at its own detection octave.
+    Features restored = *f;
+    build_features_grid(&restored, cam);
+    for (int i = 0; i < (int)restored.size(); i++) {
+        const Vec2 pixel = restored.grid_point(i);
+        const int level = restored.kps[i].octave;
+        EXPECT(level >= 0 && level < (int)pyr.s.size());
+        restored.in_area(pixel.x(), pixel.y(), 0.1, &hits, level, level);
+        EXPECT(std::find(hits.begin(), hits.end(), i) != hits.end());
+    }
+    p.kb4_spherical_patch = false;
+    p.kb4_match = true;
+    const auto control = extract_gftt(rim.first, cam, p, {{0, 0}, rim.second}, &indices);
+    EXPECT(control->raw_grid && control->size() > 0);
+    if (control->size() > 0) {
+        EXPECT(control->kps[0].octave == f->kps[0].octave);
+        EXPECT(control->kps[0].pt == f->kps[0].pt);
+    }
+}
+
 // 9. cam_kernel (own pure-cmath Radtan & KB4 vs OpenCV + round-trip)
 // ----------------------------------------------------------------------------
 void test_cam()
@@ -1937,6 +2164,7 @@ int main()
     test_arena();
     test_klt();
     test_feat();
+    test_kb4_spherical_brief();
     test_cam();
     test_pnp();
     test_ba_dogleg();

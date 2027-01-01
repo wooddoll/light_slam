@@ -11,6 +11,7 @@
 
 #include <ceres/ceres.h>
 #include <Eigen/Cholesky>
+#include <Eigen/Eigenvalues>
 
 #include "ba_costs.h"
 #include "kernel/ba_kernel.h"
@@ -32,6 +33,7 @@ int g_pose_kernel = 0;  // 0 ceres, 1 f64, 2 f32, 3 f32 counted
 bool g_stereo = false;  // stereo.ba
 double g_stereo_ba_max_z = 0.0;  // stereo.ba_max_depth_b * baseline (0 = no cutoff)
 double g_stereo_ba_weight_z = 0.0;  // stereo.ba_weight_depth_b * baseline (0 = uniform)
+int g_kb4_radial_weight = 0;        // ba.kb4_radial_weight (0=off, 1=BA, 2=BA+pose)
 SE3 g_T_rl;
 
 int kernel_code(const std::string &k)
@@ -87,6 +89,22 @@ double visual_chi2(const PinholeCamera &cam, const Vec2 &u, const Vec3 &Xc, doub
     double r[2];
     proj.eval(Xc, r, nullptr);
     return r[0] * r[0] + r[1] * r[1];
+}
+
+// Experimental scalar outer-FoV down-weighting for spherical KB4 residuals (ba.kb4_radial_weight).
+// Limitations: (1) applies r to both tangent axes instead of the anisotropic (r, t) radial/tangential
+// Jacobian, so it under-weights the tangential axis (where raw-pixel noise maps to std 1/t < 1);
+// (2) quantized to 0.1 bins to fit ba_kernel's 64-entry os_lut; (3) must NOT be applied inside
+// visual_chi2 / right_chi2 outlier gates or outlier rejection gets relaxed; (4) OpenLORIS Mono s0
+// showed home1-3 sensitivity (mode 1: scale 1.204 / ATE6_SE3 41.6 cm; mode 2 & mode 1+out22: rst 0->1).
+double kb4_radial_weight(const PinholeCamera &cam, const Vec2 &u)
+{
+    if (!cam.spherical_residual()) return 1.0;
+    const Vec2 m = cam.normalize(u);
+    const double theta = std::atan(m.norm());
+    const double r = std::clamp(cam.kb4_radial(theta), 0.3, 1.0);
+    // Quantize to 0.1 steps (<= 8 bins) so ba_kernel's 64-entry os_lut never overflows.
+    return std::round(r * 10.0) * 0.1;
 }
 
 double free_ba_std(const std::vector<KeyFrame *> &free_kfs)
@@ -241,13 +259,14 @@ BaStats run_ba(Map &map, const std::vector<KeyFrame *> &free_kfs, const std::vec
             }
             const int oc = o.first->f->kps[o.second].octave;
             const Vec2 &u = o.first->f->kpu[o.second];
+            const double rw = p.kb4_radial_weight > 0 ? kb4_radial_weight(cam, u) : 1.0;
             PoseBlock *pb = it->second.get();
             ceres::ResidualBlockId id;
             if (inv) {
                 PoseBlock *hb = poses[host[i]].get();
-                id = prob.AddResidualBlock(new ReprojInvDepth(Proj(u, 1.0 / pyr.s[oc], cam), bearing[i]), loss, hb->x, pb->x, &rho[i]);
+                id = prob.AddResidualBlock(new ReprojInvDepth(Proj(u, rw / pyr.s[oc], cam), bearing[i]), loss, hb->x, pb->x, &rho[i]);
             } else {
-                id = prob.AddResidualBlock(new ReprojXYZ(Proj(u, 1.0 / pyr.s[oc], cam)), loss, pb->x, X[i].data());
+                id = prob.AddResidualBlock(new ReprojXYZ(Proj(u, rw / pyr.s[oc], cam)), loss, pb->x, X[i].data());
             }
             obs.push_back({id, mp, o.first, o.second});
             n_res++;
@@ -559,8 +578,9 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             }
             const int oc = o.first->f->kps[o.second].octave;
             const Vec2 &u = o.first->f->kpu[o.second];
+            const double rw = p.kb4_radial_weight > 0 ? kb4_radial_weight(cam, u) : 1.0;
             kern::KObs ko;
-            ko.pt = pi, ko.cam = it->second, ko.u = u.x(), ko.v = u.y(), ko.inv_s = 1.0 / pyr.s[oc];
+            ko.pt = pi, ko.cam = it->second, ko.u = u.x(), ko.v = u.y(), ko.inv_s = rw / pyr.s[oc];
             if (!host_obs) {
                 P.obs.push_back(ko);
                 obs.push_back({mp, o.first, o.second, i});
@@ -572,7 +592,8 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
                 const Vec2 &ur = o.first->f->kpr[o.second];
                 const double z_r = o.first->f->depth[o.second];
                 const double zw = (g_stereo_ba_weight_z > 0.0 && z_r > g_stereo_ba_weight_z) ? (g_stereo_ba_weight_z / z_r) : 1.0;
-                ko.u = ur.x(), ko.v = ur.y(), ko.right = 1, ko.inv_s = zw / pyr.s[oc];
+                const double rw_r = p.kb4_radial_weight > 0 ? kb4_radial_weight(cam, ur) : 1.0;
+                ko.u = ur.x(), ko.v = ur.y(), ko.right = 1, ko.inv_s = zw * rw_r / pyr.s[oc];
                 P.obs.push_back(ko);
                 obs.push_back({mp, o.first, o.second, i});
                 obs_right.push_back(1);
@@ -927,17 +948,16 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
         if (inv) return pose_of(host[i]).inv() * Vec3(Vec3(q.b[0], q.b[1], q.b[2]) / q.rho);
         return Vec3(q.X[0], q.X[1], q.X[2]);
     };
-    auto right_err2 = [&](const SE3 &T, const Vec3 &X, KeyFrame *k, int idx) {
+    auto right_chi2 = [&](const SE3 &T, const Vec3 &X, KeyFrame *k, int idx, double inv_s) {
         const Vec3 Xr = g_T_rl * (T * X);
-        return Xr.z() <= 0 ? 1e18 : (cam.project(Xr) - k->f->kpr[idx]).squaredNorm();
+        return Xr.z() <= 0 ? 1e18 : visual_chi2(cam, k->f->kpr[idx], Xr, inv_s);
     };
     auto is_outlier = [&](size_t j) {
         const ORef &o = obs[j];
         const Vec3 Xc = pose_of(o.k) * point_of(o.pi_idx);
         if (Xc.z() <= 0) return true;
         const int oc = o.k->f->kps[o.idx].octave;
-        const double th = p.outlier_px * pyr.s[oc];
-        if (obs_right[j]) return right_err2(pose_of(o.k), point_of(o.pi_idx), o.k, o.idx) > th * th;
+        if (obs_right[j]) return right_chi2(pose_of(o.k), point_of(o.pi_idx), o.k, o.idx, 1.0 / pyr.s[oc]) > p.outlier_px * p.outlier_px;
         return visual_chi2(cam, o.k->f->kpu[o.idx], Xc, 1.0 / pyr.s[oc]) > p.outlier_px * p.outlier_px;
     };
 
@@ -1054,9 +1074,8 @@ BaStats run_ba_kern(Map &map, const std::vector<KeyFrame *> &free_kfs, const std
             const SE3 T = pose(o.k);
             const Vec3 Xc = T * point;
             const int oc = o.k->f->kps[o.idx].octave;
-            const double th = p.outlier_px * pyr.s[oc];
             const bool bad = Xc.z() <= 0 || (obs_right[j]
-                ? right_err2(T, point, o.k, o.idx) > th * th
+                ? right_chi2(T, point, o.k, o.idx, 1.0 / pyr.s[oc]) > p.outlier_px * p.outlier_px
                 : visual_chi2(cam, o.k->f->kpu[o.idx], Xc, 1.0 / pyr.s[oc]) > p.outlier_px * p.outlier_px);
             if (bad) trial.obs[j].active = 0;
         }
@@ -1397,6 +1416,7 @@ void set_pose_kernel(const std::string &k) { g_pose_kernel = kernel_code(k); }
 void set_stereo(bool on, const SE3 &T_rl) { g_stereo = on, g_T_rl = T_rl; }
 void set_stereo_ba_max_depth(double max_z) { g_stereo_ba_max_z = max_z > 0.0 ? max_z : 0.0; }
 void set_stereo_ba_weight_depth(double w_z) { g_stereo_ba_weight_z = w_z > 0.0 ? w_z : 0.0; }
+void set_kb4_radial_weight(int mode) { g_kb4_radial_weight = mode; }
 
 static int optimize_pose_kern(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double huber2, const PosePrior *prior, int passes)
 {
@@ -1419,7 +1439,9 @@ static int optimize_pose_kern(Frame &f, const PinholeCamera &cam, const Pyramid 
         kern::KPoseObs o;
         const Vec3 &X = f.mps[i]->X;
         o.X[0] = X.x(), o.X[1] = X.y(), o.X[2] = X.z();
-        o.u = f.f->kpu[i].x(), o.v = f.f->kpu[i].y(), o.inv_s = 1.0 / pyr.s[f.f->kps[i].octave];
+        o.u = f.f->kpu[i].x(), o.v = f.f->kpu[i].y();
+        const double rw = g_kb4_radial_weight >= 2 ? kb4_radial_weight(cam, f.f->kpu[i]) : 1.0;
+        o.inv_s = rw / pyr.s[f.f->kps[i].octave];
         o.bearing_only = f.mps[i]->bearing_only;
         P.obs.push_back(o);
     }
@@ -1435,7 +1457,8 @@ static int optimize_pose_kern(Frame &f, const PinholeCamera &cam, const Pyramid 
             o.X[0] = X.x(), o.X[1] = X.y(), o.X[2] = X.z();
             const double z_r = f.f->depth[i];
             const double zw = (g_stereo_ba_weight_z > 0.0 && z_r > g_stereo_ba_weight_z) ? (g_stereo_ba_weight_z / z_r) : 1.0;
-            o.u = f.f->kpr[i].x(), o.v = f.f->kpr[i].y(), o.inv_s = zw / pyr.s[f.f->kps[i].octave];
+            const double rw_r = g_kb4_radial_weight >= 2 ? kb4_radial_weight(cam, f.f->kpr[i]) : 1.0;
+            o.u = f.f->kpr[i].x(), o.v = f.f->kpr[i].y(), o.inv_s = zw * rw_r / pyr.s[f.f->kps[i].octave];
             o.right = true;
             P.obs.push_back(o);
             ridx.push_back(i);
@@ -1509,10 +1532,11 @@ int optimize_pose(Frame &f, const PinholeCamera &cam, const Pyramid &pyr, double
         for (int i : idx) {
             if (outl[i]) continue;
             const int oc = f.f->kps[i].octave;
+            const double rw = g_kb4_radial_weight >= 2 ? kb4_radial_weight(cam, f.f->kpu[i]) : 1.0;
             if (f.mps[i]->bearing_only)
-                prob.AddResidualBlock(new ReprojBearingOnly(Proj(f.f->kpu[i], 1.0 / pyr.s[oc], cam), f.mps[i]->X), &loss, pb.x);
+                prob.AddResidualBlock(new ReprojBearingOnly(Proj(f.f->kpu[i], rw / pyr.s[oc], cam), f.mps[i]->X), &loss, pb.x);
             else
-                prob.AddResidualBlock(new ReprojFixedPoint(Proj(f.f->kpu[i], 1.0 / pyr.s[oc], cam), f.mps[i]->X), &loss, pb.x);
+                prob.AddResidualBlock(new ReprojFixedPoint(Proj(f.f->kpu[i], rw / pyr.s[oc], cam), f.mps[i]->X), &loss, pb.x);
             n++;
         }
         if (n < 3) break;
@@ -1587,6 +1611,73 @@ bool compute_pose_cov(const Frame &f, const PinholeCamera &cam, const Pyramid &p
     A.bottomRightCorner<3, 3>() = -Mat3::Identity();
     *cov_wb = s2 * (A * cov_cw * A.transpose());
     return cov_wb->allFinite() && (cov_wb->diagonal().array() >= 0.0).all();
+}
+
+double pose_cov_gain(const Frame &f, const PinholeCamera &cam, const Pyramid &pyr,
+                     const std::vector<int> &extra_kps, double d_med)
+{
+    if (!f.f || extra_kps.empty() || !(d_med > 0.05)) return 1.0;
+    const Mat3 &R = f.T_cw.R;
+    const Vec3 &t = f.T_cw.t;
+    Mat6 H_cur = Mat6::Zero();
+    int n_inl = 0;
+    for (int i = 0; i < (int)f.mps.size(); i++) {
+        if (!f.mps[i] || f.mps[i]->bad || f.outlier[i]) continue;
+        const Vec3 &Xw = f.mps[i]->X;
+        const bool is_bo = f.mps[i]->bearing_only;
+        const Vec3 Xc = is_bo ? Vec3(R * Xw) : Vec3(R * Xw + t);
+        if (Xc.z() < 1e-6) continue;
+        const int oc = f.f->kps[i].octave;
+        const Proj proj(f.f->kpu[i], 1.0 / pyr.s[oc], cam);
+        double r[2];
+        Eigen::Matrix<double, 2, 3> Jp;
+        proj.eval(Xc, r, &Jp);
+        Eigen::Matrix<double, 2, 6> J;
+        // Camera-frame tangent: dXc = dt_c - skew(Xc) * dtheta_c
+        if (is_bo) J.leftCols<3>().setZero();
+        else J.leftCols<3>() = Jp;
+        J.rightCols<3>() = -Jp * skew(Xc);
+        H_cur.noalias() += J.transpose() * J;
+        n_inl++;
+    }
+    if (n_inl < 6) return 1e9;
+    Mat6 H_pot = H_cur;
+    int n_add = 0;
+    for (int j : extra_kps) {
+        if (j < 0 || j >= (int)f.f->kpu.size()) continue;
+        const Vec2 m = cam.normalize(f.f->kpu[j]);
+        const Vec3 Xc = Vec3(m.x(), m.y(), 1.0).normalized() * d_med;
+        if (Xc.z() < 1e-6) continue;
+        const int oc = f.f->kps[j].octave;
+        const Proj proj(f.f->kpu[j], 1.0 / pyr.s[oc], cam);
+        double r[2];
+        Eigen::Matrix<double, 2, 3> Jp;
+        proj.eval(Xc, r, &Jp);
+        Eigen::Matrix<double, 2, 6> J;
+        J.leftCols<3>() = Jp;
+        J.rightCols<3>() = -Jp * skew(Xc);
+        H_pot.noalias() += J.transpose() * J;
+        n_add++;
+    }
+    if (n_add == 0) return 1.0;
+    const Mat6 reg = Mat6::Identity() * 1e-9;
+    Eigen::LDLT<Mat6> ldlt_c(H_cur + reg), ldlt_p(H_pot + reg);
+    if (ldlt_c.info() != Eigen::Success || ldlt_p.info() != Eigen::Success) return 1.0;
+    const Mat6 cov_c = ldlt_c.solve(Mat6::Identity());
+    const Mat6 cov_p = ldlt_p.solve(Mat6::Identity());
+    if (!cov_c.allFinite() || !cov_p.allFinite()) return 1.0;
+    Eigen::SelfAdjointEigenSolver<Mat3> ep_c(cov_c.topLeftCorner<3, 3>(), Eigen::EigenvaluesOnly);
+    Eigen::SelfAdjointEigenSolver<Mat3> ep_p(cov_p.topLeftCorner<3, 3>(), Eigen::EigenvaluesOnly);
+    Eigen::SelfAdjointEigenSolver<Mat3> er_c(cov_c.bottomRightCorner<3, 3>(), Eigen::EigenvaluesOnly);
+    Eigen::SelfAdjointEigenSolver<Mat3> er_p(cov_p.bottomRightCorner<3, 3>(), Eigen::EigenvaluesOnly);
+    if (ep_c.info() != Eigen::Success || ep_p.info() != Eigen::Success ||
+        er_c.info() != Eigen::Success || er_p.info() != Eigen::Success) return 1.0;
+    const double lp_c = ep_c.eigenvalues().maxCoeff(), lp_p = ep_p.eigenvalues().maxCoeff();
+    const double lr_c = er_c.eigenvalues().maxCoeff(), lr_p = er_p.eigenvalues().maxCoeff();
+    const double gp = (lp_c > 0.0 && lp_p > 0.0) ? std::sqrt(lp_c / lp_p) : 1.0;
+    const double gr = (lr_c > 0.0 && lr_p > 0.0) ? std::sqrt(lr_c / lr_p) : 1.0;
+    const double g = std::max(gp, gr);
+    return std::isfinite(g) ? g : 1.0;
 }
 
 BaStats local_ba(Map &map, KeyFrame *kf, const PinholeCamera &cam, const Pyramid &pyr, const BaParams &p, const ImuBa *imu)

@@ -22,6 +22,8 @@ struct FeatOptions {
     float grid_valid_roi = 0.0f;  // fraction selected with per-cell caps in the valid-circle bounding box
     float brief_angle = 0.0f;  // BRIEF patch rotation angle (rad, 0 = upright; gravity-aligned when non-zero)
     bool kb4_patch = false;     // sample BRIEF pairs on a rectified pinhole patch
+    bool kb4_spherical_patch = false;  // angular BRIEF with density-adjusted sampling octave
+    bool kb4_match = false;  // same interpolation, identity warp for the control
     float cam_fx = 0.0f, cam_fy = 0.0f, cam_cx = 0.0f, cam_cy = 0.0f;
     float cam_d[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float mask_cx = 0.0f, mask_cy = 0.0f, mask_r = 0.0f;  // circular lens mask at level 0 (mask_r <= 0 = off)

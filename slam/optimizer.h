@@ -34,6 +34,18 @@ struct BaParams {
     int max_fixed = 20;          // fixed keyframes (all their observations of local points)
     int max_pts = 0;             // M5: > 0 caps local_ba points for O(1) runtime in repeated visits
     double outlier_px = 3.0;     // level-0 pixels, scaled by the octave
+    // Experimental opt-in (default 0): scales spherical BA (1) or BA+pose (2) inv_s by quantized
+    // radial density r = d(theta_d)/d(theta) while keeping outlier chi2 gates unscaled.
+    // Known issues / why OFF by default (OpenLORIS Mono s0 14 seqs, 2027-01-01):
+    //  1) Scalar r down-weights both radial and tangential axes equally; true isotropic raw-pixel
+    //     noise has radial std 1/r (noisier) and tangential std 1/t (tighter, t = theta_d/sin(theta) > 1),
+    //     so scalar r under-weights the tangential axis too.
+    //  2) Quantized to 0.1 steps ([0.3, 1.0]) so ba_kernel's 64-entry os_lut never overflows.
+    //  3) On 13 non-home1-3 seqs rwt=1 improved ATE6_SE3 (10.34->9.52 cm), RPE5 (4.96->4.12%),
+    //     |ln s| (0.0352->0.0289), loops (25->30, FA 0%), and rwt=1 + outlier_px=2.2 reached
+    //     8.77 cm / RPE5 3.74%; however, home1-3 regressed sharply (rwt=1: ATE6_SE3 15.2->41.6 cm,
+    //     scale 1.204; rwt=2 and rwt=1+out22: reset 0->1), and ms50 rose (10.39->11.56 ms).
+    int kb4_radial_weight = 0;   // 0: off, 1: BA outer radial weight r=d(theta_d)/d(theta), 2: BA+pose
     int iters1 = 5, iters2 = 10;
     double huber2 = 5.991;
     // divergence guard (dev_plan 0, principle 1): the update is rejected (map left unchanged)
@@ -149,6 +161,7 @@ void set_pose_kernel(const std::string &k);
 void set_stereo(bool on, const SE3 &T_rl);
 void set_stereo_ba_max_depth(double max_z);  // <=0: no cutoff; >0: add right kpr residual only when depth <= max_z
 void set_stereo_ba_weight_depth(double w_z);  // <=0: uniform weight; >0: multiply kpr inv_s by min(1, w_z / depth)
+void set_kb4_radial_weight(int mode);         // 0: off, 1: BA outer radial weight r=d(theta_d)/d(theta), 2: BA+pose
 
 // M7 own-kernel counters, accumulated until the caller resets them (per frame in System)
 struct KernelStats {
@@ -163,6 +176,10 @@ KernelStats &kernel_stats();
 // or fewer than 6 inliers.
 using Mat6 = Eigen::Matrix<double, 6, 6>;
 bool compute_pose_cov(const Frame &f, const PinholeCamera &cam, const Pyramid &pyr, const PosePrior *prior, Mat6 *cov_wb);
+// 6-DoF worst-axis pose std improvement factor sqrt(lambda_max(cov_cur) / lambda_max(cov_pot))
+// when adding untracked keypoints `extra_kps` at depth `d_med` to the current tracked inliers.
+double pose_cov_gain(const Frame &f, const PinholeCamera &cam, const Pyramid &pyr,
+                     const std::vector<int> &extra_kps, double d_med);
 
 // covisibility local BA around kf (free: kf + best covisible up to max_free; fixed: other
 // keyframes observing the local points, up to max_fixed by shared count)

@@ -46,8 +46,10 @@ System::System(const Camera &cam, const SystemParams &p, Output *out) : p_(p), m
 {
     cam_.init(cam, p_.cam_kernel, p_.cam_kb4_lut, p_.cam_kb4_max_r, p_.cam_kb4_max_fov_deg,
               p_.cam_kb4_spherical_residual);
+    cam_.raw_search = cam_.is_kb4() && (p.gftt_p.kb4_spherical_patch || p.gftt_p.kb4_match);
     pyr_.init(p.orb.scale, p.orb.levels);
     set_pose_kernel(p_.pose_kernel);
+    set_kb4_radial_weight(p_.ba.kb4_radial_weight);
     if (p_.sys_async && p_.sys_async_sim_ms <= 0) bg_thread_ = std::thread(&System::bg_worker_loop, this);
     if (gba_use_thread()) gba_thread_ = std::thread(&System::gba_worker_loop, this);
     map_.params = p.map;

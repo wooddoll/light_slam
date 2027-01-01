@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <memory>
+#include <optional>
 
 #include "kernel/arena.h"
 #include "kernel/opcount.h"
@@ -155,7 +157,7 @@ inline void compute_brief(const uint8_t *blur, int w, int ix, int iy, const Brie
     }
 }
 
-inline void compute_brief_kb4(const uint8_t *blur, int w, int h, int ix, int iy, const BriefPattern &P,
+inline void compute_brief_kb4(const uint8_t *blur, int w, int h, int stride, int ix, int iy, const BriefPattern &P,
                              float fx, float fy, float cx, float cy, const float d[4], uint8_t desc[32])
 {
     auto sample = [&](float x, float y) -> float {
@@ -163,9 +165,9 @@ inline void compute_brief_kb4(const uint8_t *blur, int w, int h, int ix, int iy,
         const int y0 = std::max(0, std::min(h - 2, (int)std::floor(y)));
         const float ax = std::max(0.0f, std::min(1.0f, x - (float)x0));
         const float ay = std::max(0.0f, std::min(1.0f, y - (float)y0));
-        const uint8_t *p = blur + (size_t)y0 * w + x0;
+        const uint8_t *p = blur + (size_t)y0 * stride + x0;
         const float a = (float)p[0] + ax * (float)(p[1] - p[0]);
-        const float b = (float)p[w] + ax * (float)(p[w + 1] - p[w]);
+        const float b = (float)p[stride] + ax * (float)(p[stride + 1] - p[stride]);
         return a + ay * (b - a);
     };
     auto to_rect = [&](float x, float y, float &rx, float &ry) {
@@ -214,6 +216,132 @@ inline void compute_brief_kb4(const uint8_t *blur, int w, int h, int ix, int iy,
         }
         desc[b] = byte;
     }
+}
+
+struct BriefLevel {
+    std::unique_ptr<uint8_t[]> storage;
+    const uint8_t *pixels = nullptr;
+    int w = 0, h = 0, stride = 0;
+};
+
+// Many BRIEF pairs share an endpoint. Interpolate each distinct offset once per keypoint.
+struct BriefSamples {
+    int8_t dx[512], dy[512];
+    uint16_t first[256], second[256];
+    int count = 0, extent = 0;
+
+    explicit BriefSamples(const BriefPattern &pat)
+    {
+        constexpr int radius = 22, width = 2 * radius + 1;
+        uint16_t indices[width * width] = {};
+        auto add = [&](int x, int y) {
+            uint16_t &id = indices[(y + radius) * width + x + radius];
+            if (id == 0) {
+                dx[count] = (int8_t)x;
+                dy[count] = (int8_t)y;
+                extent = std::max({extent, std::abs(x), std::abs(y)});
+                id = (uint16_t)++count;
+            }
+            return (uint16_t)(id - 1);
+        };
+        for (int i = 0; i < 256; i++) {
+            first[i] = add(pat.dx1[i], pat.dy1[i]);
+            second[i] = add(pat.dx2[i], pat.dy2[i]);
+        }
+    }
+};
+
+bool compute_brief_spherical(const std::vector<BriefLevel> &pyr, int level, float scale, float log_step,
+                             const FeatOptions &opt, const BriefSamples &pat, FeatKp &kp)
+{
+    const float mx = (kp.x - opt.cam_cx) / opt.cam_fx;
+    const float my = (kp.y - opt.cam_cy) / opt.cam_fy;
+    const float td = std::sqrt(mx * mx + my * my);
+    const float *d = opt.cam_d;
+    float radial = 1.0f, tangent = 1.0f;
+    float ax = 0.0f, ay = 0.0f;
+    if (td > 1e-6f) {
+        // Invert the forward-facing branch of the KB4 angle polynomial.
+        constexpr float max_theta = 1.57079632679f;
+        float theta = std::min(td, max_theta);
+        bool converged = false;
+        for (int i = 0; i < 15; i++) {
+            const float t2 = theta * theta;
+            const float projected = theta * (1.0f + t2 * (d[0] + t2 * (d[1] + t2 * (d[2] + t2 * d[3]))));
+            radial = 1.0f + t2 * (3.0f * d[0] + t2 * (5.0f * d[1] + t2 * (7.0f * d[2] + t2 * 9.0f * d[3])));
+            if (!(radial > 1e-6f)) return false;
+            const float error = projected - td;
+            if (std::abs(error) < 1e-6f) {
+                converged = true;
+                break;
+            }
+            const float next = std::clamp(theta - error / radial, 0.0f, max_theta);
+            if (next == theta) break;
+            theta = next;
+        }
+        if (!converged) return false;
+        tangent = td / std::sin(theta);
+        ax = mx / td;
+        ay = my / td;
+    }
+
+    if (!opt.kb4_spherical_patch) {
+        radial = 1.0f;
+        tangent = 1.0f;
+    }
+    // A raw octave at the rim is effectively coarser by log(1/radial)/log(scale).
+    // Invert that mapping to find the closest active image octave for the desired angular patch.
+    int sample_level = level;
+    if (level > 0 && log_step > 0.0f) {
+        const float offset = std::clamp(-std::log(radial) / log_step, 0.0f, (float)level);
+        sample_level -= (int)std::lround(offset);
+    }
+    const BriefLevel &src = pyr[sample_level];
+    const float sx = (float)src.w / pyr[0].w;
+    const float sy = (float)src.h / pyr[0].h;
+    const float x = (kp.x + 0.5f) * sx - 0.5f;
+    const float y = (kp.y + 0.5f) * sy - 0.5f;
+
+    // Parallel-transport the camera X/Y axes to the unit ray along its meridian.
+    // In that basis J = diag(fx,fy) [t I + (r-t) a a^T] diag(1/fx,1/fy).
+    // r = d(theta_d)/d(theta), t = theta_d/sin(theta), a = radial direction in the image.
+    const float delta = radial - tangent;
+    const float xy = delta * ax * ay;
+    const float j00 = scale * sx * (tangent + delta * ax * ax);
+    const float j01 = scale * sx * xy * (opt.cam_fx / opt.cam_fy);
+    const float j10 = scale * sy * xy * (opt.cam_fy / opt.cam_fx);
+    const float j11 = scale * sy * (tangent + delta * ay * ay);
+    const float rx = pat.extent * (std::abs(j00) + std::abs(j01));
+    const float ry = pat.extent * (std::abs(j10) + std::abs(j11));
+    // Keep a pixel of slack for bilinear taps and float rounding at the footprint boundary.
+    if (!(x - rx >= 1.0f && y - ry >= 1.0f && x + rx < src.w - 2 && y + ry < src.h - 2))
+        return false;
+
+    // Quantize the affine warp once, then use 8-bit bilinear weights in the hot loop.
+    // Keep the interpolated values at full precision for the BRIEF comparisons.
+    constexpr int frac_bits = 12, one = 1 << frac_bits;
+    const int xq = (int)std::lround(x * one), yq = (int)std::lround(y * one);
+    const int j00q = (int)std::lround(j00 * one), j01q = (int)std::lround(j01 * one);
+    const int j10q = (int)std::lround(j10 * one), j11q = (int)std::lround(j11 * one);
+    auto sample = [&](int dx, int dy) {
+        const int u = xq + j00q * dx + j01q * dy, v = yq + j10q * dx + j11q * dy;
+        const int fx = (u >> (frac_bits - 8)) & 255, fy = (v >> (frac_bits - 8)) & 255;
+        const uint8_t *p = src.pixels + (size_t)(v >> frac_bits) * src.stride + (u >> frac_bits);
+        const int a = p[0] * 256 + fx * (p[1] - p[0]);
+        const int b = p[src.stride] * 256 + fx * (p[src.stride + 1] - p[src.stride]);
+        return a * 256 + fy * (b - a);
+    };
+    int values[512];
+    for (int i = 0; i < pat.count; i++) values[i] = sample(pat.dx[i], pat.dy[i]);
+    for (int b = 0; b < 32; b++) {
+        uint8_t byte = 0;
+        for (int k = 0; k < 8; k++) {
+            const int i = b * 8 + k;
+            if (values[pat.first[i]] < values[pat.second[i]]) byte |= (uint8_t)(1u << k);
+        }
+        kp.desc[b] = byte;
+    }
+    return true;
 }
 
 inline BriefPattern rotate_brief_pattern(const BriefPattern &src, float angle_rad, int max_off)
@@ -715,6 +843,16 @@ void feat_extract_gftt_brief(const uint8_t *img, int w, int h, int stride, const
 
     out->reserve((size_t)(n_tracks + need));
     std::vector<Cand> cands;
+    const bool subpixel = (opt.kb4_spherical_patch || opt.kb4_match) && opt.cam_fx > 0.0f && opt.cam_fy > 0.0f;
+    const float log_step = subpixel ? opt.level_step * std::log(opt.scale) : 0.0f;
+    std::vector<BriefLevel> brief_pyr(subpixel ? L : 0);
+    std::optional<BriefSamples> rotated_samples;
+    const BriefSamples *samples = nullptr;
+    if (subpixel) {
+        static const BriefSamples upright(brief_pattern());
+        samples = &upright;
+        if (opt.brief_angle != 0.0f) samples = &rotated_samples.emplace(*pat_ptr);
+    }
 
     for (int l = 0; l < L; l++) {
         const int oct = l * opt.level_step;
@@ -778,18 +916,50 @@ void feat_extract_gftt_brief(const uint8_t *img, int w, int h, int stride, const
         }
 
         // Blur active level once for upright 256-bit BRIEF (or skip if blur_size == 0)
-        const bool need_blur = (!cands.empty()) || (oct == 0 && n_tracks > 0);
+        const bool keep_blur = subpixel && opt.kb4_spherical_patch && need > 0 && l + 1 < L;
+        const bool need_blur = keep_blur || !cands.empty() || (oct == 0 && n_tracks > 0);
         if (need_blur) {
             const uint8_t *blur = lim;
             int bstr = lstr;
             if (opt.blur_size > 0) {
-                uint8_t *bb = A.array<uint8_t>((size_t)lw * (size_t)lh);
+                const size_t pixels = (size_t)lw * lh;
+                uint8_t *bb;
+                if (keep_blur) {
+                    brief_pyr[l].storage.reset(new uint8_t[pixels]);
+                    bb = brief_pyr[l].storage.get();
+                } else {
+                    bb = A.array<uint8_t>(pixels);
+                }
                 uint16_t *tmp = A.array<uint16_t>((size_t)lw * (size_t)lh);
                 if (opt.blur_size == 3) blur3x3(lim, lw, lh, lstr, bb, tmp, p_desc);
                 else blur5x5(lim, lw, lh, lstr, bb, tmp, p_desc);
                 blur = bb;
                 bstr = lw;
+            } else if (keep_blur && oct > 0) {
+                const size_t pixels = (size_t)lw * lh;
+                brief_pyr[l].storage.reset(new uint8_t[pixels]);
+                std::memcpy(brief_pyr[l].storage.get(), lim, pixels);
+                blur = brief_pyr[l].storage.get();
             }
+            if (subpixel) {
+                brief_pyr[l].pixels = blur;
+                brief_pyr[l].w = lw;
+                brief_pyr[l].h = lh;
+                brief_pyr[l].stride = bstr;
+            }
+
+            auto describe = [&](FeatKp &kp, int ix, int iy) {
+                if (subpixel) {
+                    if (!compute_brief_spherical(brief_pyr, l, sc, log_step, opt, *samples, kp)) return;
+                } else if (opt.kb4_patch) {
+                    compute_brief_kb4(blur, lw, lh, bstr, ix, iy, *pat_ptr, opt.cam_fx * inv_sc, opt.cam_fy * inv_sc,
+                                     opt.cam_cx * inv_sc, opt.cam_cy * inv_sc, opt.cam_d, kp.desc);
+                } else {
+                    compute_brief(blur, bstr, ix, iy, *pat_ptr, kp.desc);
+                }
+                out->push_back(kp);
+                if (p_desc) *p_desc += subpixel ? 256ULL + 18ULL * samples->count : 256ULL;
+            };
 
             // Surviving tracks at octave 0
             if (oct == 0 && n_tracks > 0) {
@@ -810,13 +980,7 @@ void feat_extract_gftt_brief(const uint8_t *img, int w, int h, int stride, const
                     kp.response = 0.0f;
                     kp.octave = 0;
                     kp.track_id = i;
-                    if (opt.kb4_patch)
-                        compute_brief_kb4(blur, lw, lh, ix, iy, *pat_ptr, opt.cam_fx * inv_sc, opt.cam_fy * inv_sc,
-                                         opt.cam_cx * inv_sc, opt.cam_cy * inv_sc, opt.cam_d, kp.desc);
-                    else
-                        compute_brief(blur, bstr, ix, iy, *pat_ptr, kp.desc);
-                    out->push_back(kp);
-                    if (p_desc) *p_desc += 256ULL;
+                    describe(kp, ix, iy);
                 }
             }
 
@@ -825,17 +989,15 @@ void feat_extract_gftt_brief(const uint8_t *img, int w, int h, int stride, const
                 FeatKp kp;
                 kp.x = (float)c.x * sc;
                 kp.y = (float)c.y * sc;
+                if (subpixel) {
+                    kp.x = ((float)c.x + 0.5f) * ((float)w / lw) - 0.5f;
+                    kp.y = ((float)c.y + 0.5f) * ((float)h / lh) - 0.5f;
+                }
                 kp.size = 31.0f * sc;
                 kp.response = c.resp;
                 kp.octave = oct;
                 kp.track_id = -1;
-                if (opt.kb4_patch)
-                    compute_brief_kb4(blur, lw, lh, c.x, c.y, *pat_ptr, opt.cam_fx * inv_sc, opt.cam_fy * inv_sc,
-                                     opt.cam_cx * inv_sc, opt.cam_cy * inv_sc, opt.cam_d, kp.desc);
-                else
-                    compute_brief(blur, bstr, c.x, c.y, *pat_ptr, kp.desc);
-                out->push_back(kp);
-                if (p_desc) *p_desc += 256ULL;
+                describe(kp, c.x, c.y);
             }
         }
 

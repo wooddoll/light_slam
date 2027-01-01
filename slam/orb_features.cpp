@@ -31,9 +31,19 @@ int hamming(const uint8_t *a, const uint8_t *b)
 
 void Features::in_area(double x, double y, double r, std::vector<int> *out, int min_level, int max_level) const
 {
+    SearchProjection q;
+    q.center = Vec2(x, y);
+    in_projection(q, r, out, min_level, max_level);
+}
+
+void Features::in_projection(const SearchProjection &q, double r, std::vector<int> *out, int min_level, int max_level) const
+{
     out->clear();
-    const int c0 = std::max(0, (int)std::floor((x - gx0 - r) * ginv_w)), c1 = std::min(GW - 1, (int)std::floor((x - gx0 + r) * ginv_w));
-    const int r0 = std::max(0, (int)std::floor((y - gy0 - r) * ginv_h)), r1 = std::min(GH - 1, (int)std::floor((y - gy0 + r) * ginv_h));
+    const Vec2 lo = q.center - r * q.extent, hi = q.center + r * q.extent;
+    const int c0 = std::max(0, (int)std::floor((lo.x() - gx0) * ginv_w));
+    const int c1 = std::min(GW - 1, (int)std::floor((hi.x() - gx0) * ginv_w));
+    const int r0 = std::max(0, (int)std::floor((lo.y() - gy0) * ginv_h));
+    const int r1 = std::min(GH - 1, (int)std::floor((hi.y() - gy0) * ginv_h));
     if (c0 > GW - 1 || c1 < 0 || r0 > GH - 1 || r1 < 0) return;
     const double r2 = r * r;
     for (int gy = r0; gy <= r1; gy++)
@@ -41,8 +51,7 @@ void Features::in_area(double x, double y, double r, std::vector<int> *out, int 
             for (int i : grid[gy * GW + gx]) {
                 const int o = kps[i].octave;
                 if (!single_level && ((min_level >= 0 && o < min_level) || (max_level >= 0 && o > max_level))) continue;
-                const double dx = kpu[i].x() - x, dy = kpu[i].y() - y;
-                if (dx * dx + dy * dy <= r2) out->push_back(i);
+                if (search_error2(i, q) <= r2) out->push_back(i);
             }
 }
 
@@ -53,16 +62,25 @@ std::vector<int> Features::in_area(double x, double y, double r, int min_level, 
     return out;
 }
 
-void build_features_grid(Features *f, const PinholeCamera &cam)
+static void make_grid(Features *f, const PinholeCamera &cam, bool raw)
 {
-    f->gx0 = cam.min_x, f->gy0 = cam.min_y;
-    f->ginv_w = Features::GW / (cam.max_x - cam.min_x), f->ginv_h = Features::GH / (cam.max_y - cam.min_y);
+    f->raw_grid = raw;
+    f->gx0 = raw ? 0 : cam.min_x;
+    f->gy0 = raw ? 0 : cam.min_y;
+    f->ginv_w = Features::GW / (raw ? cam.width : cam.max_x - cam.min_x);
+    f->ginv_h = Features::GH / (raw ? cam.height : cam.max_y - cam.min_y);
     f->grid.assign(Features::GW * Features::GH, {});
     for (int i = 0; i < (int)f->kps.size(); i++) {
-        const int gx = (int)std::floor((f->kpu[i].x() - f->gx0) * f->ginv_w), gy = (int)std::floor((f->kpu[i].y() - f->gy0) * f->ginv_h);
+        const Vec2 point = f->grid_point(i);
+        const int gx = (int)std::floor((point.x() - f->gx0) * f->ginv_w), gy = (int)std::floor((point.y() - f->gy0) * f->ginv_h);
         if (gx < 0 || gx >= Features::GW || gy < 0 || gy >= Features::GH) continue;
         f->grid[gy * Features::GW + gx].push_back(i);
     }
+}
+
+void build_features_grid(Features *f, const PinholeCamera &cam)
+{
+    make_grid(f, cam, cam.raw_search);
 }
 
 static void finish_features(Features *f, const PinholeCamera &cam)
@@ -170,6 +188,8 @@ std::shared_ptr<Features> extract_gftt(const cv::Mat &img, const PinholeCamera &
         fo.grid_valid_roi = (float)p.grid_valid_roi;
         fo.brief_angle = p.brief_angle;
         fo.kb4_patch = p.kb4_patch && cam.is_kb4();
+        fo.kb4_spherical_patch = p.kb4_spherical_patch && cam.is_kb4();
+        fo.kb4_match = p.kb4_match && cam.is_kb4();
         fo.use_harris = p.use_harris;
         fo.blur_size = p.blur_size;
         fo.fast_th = p.fast;
@@ -198,7 +218,8 @@ std::shared_ptr<Features> extract_gftt(const cv::Mat &img, const PinholeCamera &
             if (k.track_id >= 0 && k.track_id < (int)tracks.size()) (*track_idx)[k.track_id] = i;
         }
         f->single_level = fo.levels == 1;
-        finish_features(f.get(), cam);
+        f->kpu = cam.undistort(f->kps);
+        make_grid(f.get(), cam, fo.kb4_match || fo.kb4_spherical_patch);
         return f;
     }
     auto f = std::make_shared<Features>();

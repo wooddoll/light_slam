@@ -489,7 +489,10 @@ bool System::track_seeded(const std::vector<MapPoint *> &seeds)
                 nf->kpu[i] = it->second.second;
             }
         }
-        if (nf) cur_.f = nf;
+        if (nf) {
+            if (nf->raw_grid) build_features_grid(nf.get(), cam_);
+            cur_.f = nf;
+        }
     }
     klt_obs_pref_.clear();
     out_->value("n_seed", (double)seeds.size());
@@ -735,7 +738,8 @@ void System::search_local_points()
         if (p->last_frame_seen == cur_.id || p->bad) continue;
         const Vec3 Xc = p->bearing_only ? Vec3(cur_.T_cw.R * p->X) : (cur_.T_cw * p->X);
         if (Xc.z() <= 0) continue;
-        if (!cam_.in_bounds(cam_.project(Xc))) continue;
+        const Vec2 pixel = cam_.raw_search ? cam_.project_distorted(Xc) : cam_.project(Xc);
+        if (!cam_.search_visible(pixel)) continue;
         if (!p->bearing_only) {
             const Vec3 v = p->X - Ow;
             const double d = v.norm();
@@ -897,6 +901,270 @@ bool System::need_keyframe_dc(double sharp_scale) const
     }
     if (p_.kf_dc_ratio <= 0.0) return false;
     const int min_obs = map_.n_keyframes() <= 2 ? 2 : 3;
+    if (p_.kf_dc_grid_mode == 1 && cur_.f) {
+        if (!ref_kf_ || !ref_kf_->f) return false;
+        int cur_cnt[48] = {}, ref_cnt[48] = {};
+        for (size_t i = 0; i < cur_.mps.size(); i++) {
+            const MapPoint *p = cur_.mps[i];
+            if (!p || p->bad || cur_.outlier[i]) continue;
+            cur_cnt[dyn_cell(cur_.f->kps[i].pt)]++;
+        }
+        for (size_t i = 0; i < ref_kf_->mps.size(); i++) {
+            const MapPoint *p = ref_kf_->mps[i];
+            if (!p || p->bad || (int)p->obs.size() < min_obs) continue;
+            ref_cnt[dyn_cell(ref_kf_->f->kps[i].pt)]++;
+        }
+        const int cap = p_.kf_dc_grid_cap;
+        int cur_sum = 0, ref_sum = 0;
+        for (int c = 0; c < 48; c++) {
+            cur_sum += std::min(cur_cnt[c], cap);
+            ref_sum += std::min(ref_cnt[c], cap);
+        }
+        return ref_sum > 0 && cur_sum < p_.kf_dc_ratio * ref_sum;
+    }
+    if ((p_.kf_dc_grid_mode == 2 || p_.kf_dc_grid_mode == 3) && cur_.f) {
+        int inl_cnt[48] = {}, kp_cnt[48] = {};
+        for (size_t i = 0; i < cur_.f->kps.size(); i++) {
+            const int c = dyn_cell(cur_.f->kps[i].pt);
+            kp_cnt[c]++;
+            if (i < cur_.mps.size()) {
+                const MapPoint *p = cur_.mps[i];
+                if (p && !p->bad && !cur_.outlier[i]) inl_cnt[c]++;
+            }
+        }
+        const int cap = p_.kf_dc_grid_cap;
+        if (p_.kf_dc_grid_mode == 2) {
+            int inl_sum = 0, kp_sum = 0;
+            for (int c = 0; c < 48; c++) {
+                inl_sum += std::min(inl_cnt[c], cap);
+                kp_sum += std::min(kp_cnt[c], cap);
+            }
+            return kp_sum > 0 && inl_sum < p_.kf_dc_ratio * kp_sum;
+        }
+        const int kp_min = std::max(cap, 3);
+        int ok_cells = 0, tex_cells = 0;
+        for (int c = 0; c < 48; c++) {
+            if (kp_cnt[c] >= kp_min) {
+                tex_cells++;
+                if (inl_cnt[c] >= cap) ok_cells++;
+            }
+        }
+        return tex_cells > 0 && ok_cells < p_.kf_dc_ratio * tex_cells;
+    }
+    if ((p_.kf_dc_grid_mode == 4 || p_.kf_dc_grid_mode == 5 || p_.kf_dc_grid_mode == 6) && cur_.f) {
+        if (!ref_kf_ || !ref_kf_->f) return false;
+        const bool use_nxn = p_.kf_dc_grid_mode == 6 || p_.kf_dc_grid_n >= 2;
+        if (!use_nxn) {
+            int cur_cnt[48] = {}, ref_cnt[48] = {};
+            for (size_t i = 0; i < cur_.mps.size(); i++) {
+                const MapPoint *p = cur_.mps[i];
+                if (!p || p->bad || cur_.outlier[i]) continue;
+                cur_cnt[dyn_cell(cur_.f->kps[i].pt)]++;
+            }
+            for (size_t i = 0; i < ref_kf_->mps.size(); i++) {
+                const MapPoint *p = ref_kf_->mps[i];
+                if (!p || p->bad || (int)p->obs.size() < min_obs) continue;
+                ref_cnt[dyn_cell(ref_kf_->f->kps[i].pt)]++;
+            }
+            double cur_sum = 0.0, ref_sum = 0.0;
+            for (int c = 0; c < 48; c++) {
+                if (cur_cnt[c] > 0) cur_sum += std::sqrt((double)cur_cnt[c]);
+                if (ref_cnt[c] > 0) ref_sum += std::sqrt((double)ref_cnt[c]);
+            }
+            if (ref_sum > 0.0 && cur_sum < p_.kf_dc_ratio * ref_sum) return true;
+            if (p_.kf_dc_grid_mode == 5) {
+                // 4-quadrant (4x3 cells each) uncovered-texture hole guard.
+                int kp_q[4] = {}, inl_q[4] = {}, ref_q[4] = {};
+                for (size_t i = 0; i < cur_.f->kps.size(); i++) {
+                    const int c = dyn_cell(cur_.f->kps[i].pt);
+                    const int q = ((c / 8) >= 3 ? 2 : 0) + ((c % 8) >= 4 ? 1 : 0);
+                    kp_q[q]++;
+                }
+                for (int c = 0; c < 48; c++) {
+                    const int q = ((c / 8) >= 3 ? 2 : 0) + ((c % 8) >= 4 ? 1 : 0);
+                    inl_q[q] += cur_cnt[c];
+                    ref_q[q] += ref_cnt[c];
+                }
+                const bool can_new = cur_.id - last_kf_frame_ >= 4;
+                for (int q = 0; q < 4; q++) {
+                    if (kp_q[q] >= 50 && ((ref_q[q] >= 12 && inl_q[q] * 10 < 3 * ref_q[q]) || (inl_q[q] < 6 && can_new)))
+                        return true;
+                }
+            }
+            return false;
+        }
+        const int N = (p_.kf_dc_grid_mode == 6) ? (p_.kf_dc_grid_n >= 3 ? p_.kf_dc_grid_n : 5) : p_.kf_dc_grid_n;
+        const int cells = N * N;
+        const int w = std::max(1, cam_.width);
+        const int h = std::max(1, cam_.height);
+        auto cell_of = [&](const cv::Point2f &pt) {
+            const int gx = std::max(0, std::min(N - 1, (int)(pt.x * (float)N / (float)w)));
+            const int gy = std::max(0, std::min(N - 1, (int)(pt.y * (float)N / (float)h)));
+            return gy * N + gx;
+        };
+        int cur_cnt[64] = {}, ref_cnt[64] = {}, kp_cnt[64] = {};
+        for (size_t i = 0; i < cur_.mps.size(); i++) {
+            const MapPoint *p = cur_.mps[i];
+            if (!p || p->bad || cur_.outlier[i]) continue;
+            cur_cnt[cell_of(cur_.f->kps[i].pt)]++;
+        }
+        for (size_t i = 0; i < ref_kf_->mps.size(); i++) {
+            const MapPoint *p = ref_kf_->mps[i];
+            if (!p || p->bad || (int)p->obs.size() < min_obs) continue;
+            ref_cnt[cell_of(ref_kf_->f->kps[i].pt)]++;
+        }
+        double cur_sum = 0.0, ref_sum = 0.0;
+        for (int c = 0; c < cells; c++) {
+            if (cur_cnt[c] > 0) cur_sum += std::sqrt((double)cur_cnt[c]);
+            if (ref_cnt[c] > 0) ref_sum += std::sqrt((double)ref_cnt[c]);
+        }
+        if (ref_sum > 0.0 && cur_sum < p_.kf_dc_ratio * ref_sum) return true;
+        if (p_.kf_dc_grid_mode == 4) return false;
+        for (size_t i = 0; i < cur_.f->kps.size(); i++) kp_cnt[cell_of(cur_.f->kps[i].pt)]++;
+        const bool can_new = cur_.id - last_kf_frame_ >= 4;
+        if (p_.kf_dc_grid_mode == 5) {
+            const int kp_min = std::max(6, 200 / cells);
+            const int ref_min = std::max(2, 48 / cells);
+            const int inl_min = std::max(2, 24 / cells);
+            int starved = 0;
+            for (int c = 0; c < cells; c++) {
+                if (kp_cnt[c] >= kp_min && ((ref_cnt[c] >= ref_min && cur_cnt[c] * 10 < 3 * ref_cnt[c]) || (cur_cnt[c] < inl_min && can_new)))
+                    starved++;
+            }
+            return starved >= std::max(1, cells / 4);
+        }
+        // mode 6: 3-of-4 outer border sides support guard on the NxN grid.
+        int side_kp[4] = {}, side_inl[4] = {}, side_ref[4] = {}, side_cells_ok[4] = {};
+        for (int gy = 0; gy < N; gy++) {
+            for (int gx = 0; gx < N; gx++) {
+                const int c = gy * N + gx;
+                auto add_side = [&](int s) {
+                    side_kp[s] += kp_cnt[c];
+                    side_inl[s] += cur_cnt[c];
+                    side_ref[s] += ref_cnt[c];
+                    if (cur_cnt[c] >= 2) side_cells_ok[s]++;
+                };
+                if (gy == 0) add_side(0);
+                if (gy == N - 1) add_side(1);
+                if (gx == 0) add_side(2);
+                if (gx == N - 1) add_side(3);
+            }
+        }
+        int tex_sides = 0, ok_sides = 0;
+        for (int s = 0; s < 4; s++) {
+            if (side_kp[s] < 30) continue;
+            tex_sides++;
+            const bool ok_now = (side_cells_ok[s] >= 2 || side_inl[s] >= 6) && (side_ref[s] < 12 || side_inl[s] * 4 >= side_ref[s]);
+            if (ok_now || (side_ref[s] < 12 && !can_new)) ok_sides++;
+        }
+        return tex_sides > 0 && ok_sides < std::min(3, tex_sides);
+    }
+    if ((p_.kf_dc_grid_mode == 7 || p_.kf_dc_grid_mode == 8 || p_.kf_dc_grid_mode == 9) && cur_.f) {
+        if (!ref_kf_ || !ref_kf_->f) return false;
+        const int nx = p_.kf_dc_grid_n >= 2 ? p_.kf_dc_grid_n : 6;
+        const int ny = p_.kf_dc_grid_n >= 2 ? p_.kf_dc_grid_n : 4;
+        const int cells = nx * ny;
+        const int w = std::max(1, cam_.width);
+        const int h = std::max(1, cam_.height);
+        const float inv_w = 1.0f / (float)w, inv_h = 1.0f / (float)h;
+        auto cell_of = [&](const cv::Point2f &pt) {
+            const int gx = std::max(0, std::min(nx - 1, (int)(pt.x * (float)nx * inv_w)));
+            const int gy = std::max(0, std::min(ny - 1, (int)(pt.y * (float)ny * inv_h)));
+            return gy * nx + gx;
+        };
+        const int kp_min = std::max(4, 150 / cells);
+        const bool can_new = cur_.id - last_kf_frame_ >= 4;
+        int kp_cnt[64] = {}, inl_cnt[64] = {}, ref_cnt[64] = {};
+        for (size_t i = 0; i < cur_.f->kps.size(); i++) kp_cnt[cell_of(cur_.f->kps[i].pt)]++;
+        for (size_t i = 0; i < cur_.mps.size(); i++) {
+            const MapPoint *p = cur_.mps[i];
+            if (!p || p->bad || cur_.outlier[i]) continue;
+            inl_cnt[cell_of(cur_.f->kps[i].pt)]++;
+        }
+        for (size_t i = 0; i < ref_kf_->mps.size(); i++) {
+            const MapPoint *p = ref_kf_->mps[i];
+            if (!p || p->bad || (int)p->obs.size() < min_obs) continue;
+            ref_cnt[cell_of(ref_kf_->f->kps[i].pt)]++;
+        }
+        if (p_.kf_dc_grid_mode == 7 || p_.kf_dc_grid_mode == 9) {
+            int ref_kp_cnt[64] = {};
+            for (size_t i = 0; i < ref_kf_->f->kps.size(); i++) ref_kp_cnt[cell_of(ref_kf_->f->kps[i].pt)]++;
+            const int cap = p_.kf_dc_grid_cap;
+            const bool soft_sat = p_.kf_dc_grid_mode == 9;
+            auto cell_cov = [&](int cnt) {
+                return soft_sat ? ((double)cnt / (double)(cnt + cap)) : (std::min(cnt, cap) / (double)cap);
+            };
+            double cur_cov = 0.0, ref_cov = 0.0;
+            int cur_tex = 0, ref_tex = 0;
+            for (int c = 0; c < cells; c++) {
+                if (kp_cnt[c] >= kp_min) {
+                    cur_tex++;
+                    cur_cov += cell_cov(inl_cnt[c]);
+                }
+                if (ref_kp_cnt[c] >= kp_min) {
+                    ref_tex++;
+                    ref_cov += cell_cov(ref_cnt[c]);
+                }
+            }
+            if (cur_tex > 0 && ref_tex > 0 && ref_cov > 0.0 && (cur_cov / cur_tex) < p_.kf_dc_ratio * (ref_cov / ref_tex))
+                return true;
+            // Relative 2D minor-axis spread guard (anti-collinearity).
+            auto minor_std = [&](bool only_inl) {
+                double sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0, syy = 0.0;
+                int n = 0;
+                const size_t N = only_inl ? std::min(cur_.mps.size(), cur_.f->kps.size()) : cur_.f->kps.size();
+                for (size_t i = 0; i < N; i++) {
+                    if (only_inl) {
+                        const MapPoint *p = cur_.mps[i];
+                        if (!p || p->bad || cur_.outlier[i]) continue;
+                    }
+                    const double x = cur_.f->kps[i].pt.x * inv_w;
+                    const double y = cur_.f->kps[i].pt.y * inv_h;
+                    sx += x, sy += y, sxx += x * x, sxy += x * y, syy += y * y;
+                    n++;
+                }
+                if (n < 6) return -1.0;
+                const double inv_n = 1.0 / n;
+                const double mx = sx * inv_n, my = sy * inv_n;
+                const double cxx = sxx * inv_n - mx * mx;
+                const double cyy = syy * inv_n - my * my;
+                const double cxy = sxy * inv_n - mx * my;
+                const double tr = cxx + cyy;
+                const double disc = std::sqrt(std::max(0.0, (cxx - cyy) * (cxx - cyy) + 4.0 * cxy * cxy));
+                return std::sqrt(std::max(0.0, 0.5 * (tr - disc)));
+            };
+            const double smin_kp = minor_std(false);
+            const double smin_cur = minor_std(true);
+            return can_new && smin_kp >= 0.12 && smin_cur >= 0.0 && smin_cur < 0.65 * smin_kp;
+        }
+        // mode 8: 6-DoF Fisher info gain (pose_cov_gain) + sqrt density backstop.
+        double cur_sum = 0.0, ref_sum = 0.0;
+        for (int c = 0; c < cells; c++) {
+            if (inl_cnt[c] > 0) cur_sum += std::sqrt((double)inl_cnt[c]);
+            if (ref_cnt[c] > 0) ref_sum += std::sqrt((double)ref_cnt[c]);
+        }
+        if (ref_sum > 0.0 && cur_sum < p_.kf_dc_ratio * ref_sum) return true;
+        int cell_taken[64] = {};
+        std::vector<int> extra_kps;
+        extra_kps.reserve(cells * 3);
+        for (size_t i = 0; i < cur_.f->kps.size(); i++) {
+            const bool tracked = i < cur_.mps.size() && cur_.mps[i] && !cur_.mps[i]->bad && !cur_.outlier[i];
+            if (tracked) continue;
+            const int c = cell_of(cur_.f->kps[i].pt);
+            if (kp_cnt[c] >= kp_min && inl_cnt[c] < 2 && (ref_cnt[c] >= 2 || can_new) && cell_taken[c] < 3) {
+                cell_taken[c]++;
+                extra_kps.push_back((int)i);
+            }
+        }
+        if (!extra_kps.empty()) {
+            double d_med = ref_kf_->median_depth();
+            if (!(d_med > 0.1)) d_med = (last_kf_ && !last_kf_->bad) ? last_kf_->median_depth() : 2.0;
+            if (!(d_med > 0.1)) d_med = 2.0;
+            const double g = pose_cov_gain(cur_, cam_, pyr_, extra_kps, d_med);
+            if (g >= p_.kf_dc_cov_gain) return true;
+        }
+        return false;
+    }
     const int ref_n = ref_kf_ ? ref_kf_->n_tracked(min_obs) : 0;
     return n_inliers_ < p_.kf_dc_ratio * ref_n;
 }

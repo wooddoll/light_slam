@@ -11,6 +11,7 @@ namespace ls {
 void PinholeCamera::init(const Camera &c, const std::string &kernel, bool kb4_lut, double kb4_max_r, double kb4_max_fov_deg,
                          bool spherical_residual)
 {
+    raw_search = false;
     model_ = c.model;
     kernel_ = kernel;
     kb4_lut_on_ = (kb4_lut && model_ == CamModel::KB4);
@@ -191,6 +192,39 @@ std::vector<Vec2> PinholeCamera::undistort(const std::vector<cv::KeyPoint> &kps)
     else cv::undistortPoints(in, und, K_, D_, cv::noArray(), K_);
     for (size_t i = 0; i < kps.size(); i++) out[i] = Vec2(und[i].x, und[i].y);
     return out;
+}
+
+double PinholeCamera::kb4_radial(double theta) const
+{
+    const double t2 = theta * theta;
+    return 1 + t2 * (3 * d_[0] + t2 * (5 * d_[1] + t2 * (7 * d_[2] + 9 * t2 * d_[3])));
+}
+
+SearchProjection PinholeCamera::search_projection(const Vec3 &Xc) const
+{
+    SearchProjection q;
+    if (!raw_search) {
+        q.center = project(Xc);
+        return q;
+    }
+    q.center = project_distorted(Xc);
+    const double rho = Xc.head<2>().norm();
+    if (rho < 1e-9 * Xc.z()) return q;
+    const double theta = std::atan2(rho, Xc.z());
+    const double radial = kb4_radial(theta);
+    const double tangent = normalize(q.center).norm() / std::sin(theta);
+    if (!(radial > 1e-6 && tangent > 1e-6)) {
+        q.center.setConstant(-1);
+        return q;
+    }
+    const double x = Xc.x() / rho, y = Xc.y() / rho;
+    const double delta = radial - tangent;
+    Eigen::Matrix2d J;
+    J << tangent + delta*x*x, delta*x*y*fx/fy,
+         delta*x*y*fy/fx, tangent + delta*y*y;
+    q.extent = J.rowwise().norm();
+    q.inverse = J.inverse();
+    return q;
 }
 
 Vec2 PinholeCamera::project_distorted(const Vec3 &Xc) const
